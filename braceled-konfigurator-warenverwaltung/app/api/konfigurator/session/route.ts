@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server"
 import { z } from "zod"
+import { hasLocalDesignerTestSession, LOCAL_TEST_EMAIL } from "@/lib/konfigurator/local-designer-test"
 import { getLeadSession } from "@/lib/konfigurator/lead-auth"
 import { getVerifiedLead } from "@/lib/actions/leads"
 import { checkKonfiguratorSessionRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
@@ -20,6 +21,9 @@ const sessionBodySchema = z.object({
 })
 
 export async function GET(request: NextRequest) {
+  if (await hasLocalDesignerTestSession()) {
+    return Response.json({ verified: true, email: LOCAL_TEST_EMAIL, localPreview: true })
+  }
   const session = await getLeadSession()
   const lead = await getVerifiedLead()
 
@@ -38,8 +42,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const lead = await getVerifiedLead()
-  if (!lead) {
+  const localPreview = await hasLocalDesignerTestSession()
+  const lead = localPreview ? null : await getVerifiedLead()
+  if (!lead && !localPreview) {
     return Response.json({ error: "Nicht verifiziert" }, { status: 401 })
   }
 
@@ -73,6 +78,10 @@ export async function POST(request: NextRequest) {
       kanalanzahl != null ? { ...rawConfig, kanalanzahl } : rawConfig
     const price = rechnePreis(config as Parameters<typeof rechnePreis>[0])
     return Response.json({ ...price, kanalanzahl })
+  }
+
+  if (localPreview) {
+    return Response.json({ error: "Lagerprüfung ist im lokalen Testzugang deaktiviert." }, { status: 503 })
   }
 
   const kanalanzahl = usesArmbandLager(rawConfig.produkt)

@@ -12,8 +12,11 @@ function Slider({
   min = 0,
   max = 100,
   style,
+  thumbProps,
   ...props
-}: React.ComponentProps<typeof SliderPrimitive.Root>) {
+}: React.ComponentProps<typeof SliderPrimitive.Root> & {
+  thumbProps?: (index: number) => React.ComponentProps<typeof SliderPrimitive.Thumb>
+}) {
   const _values = React.useMemo(
     () =>
       Array.isArray(value)
@@ -48,13 +51,20 @@ function Slider({
           className="bg-primary absolute data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full"
         />
       </SliderPrimitive.Track>
-      {Array.from({ length: _values.length }, (_, index) => (
-        <SliderPrimitive.Thumb
-          data-slot="slider-thumb"
-          key={index}
-          className="border-primary ring-ring/50 relative block size-8 shrink-0 rounded-full border-2 bg-white shadow-md transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50 after:absolute after:-inset-3 after:content-['']"
-        />
-      ))}
+      {Array.from({ length: _values.length }, (_, index) => {
+        const { className: thumbClassName, ...extra } = thumbProps?.(index) ?? {}
+        return (
+          <SliderPrimitive.Thumb
+            {...extra}
+            data-slot="slider-thumb"
+            key={index}
+            className={cn(
+              "border-primary ring-ring/50 relative block size-8 shrink-0 rounded-full border-2 bg-white shadow-md transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50 after:absolute after:-inset-3 after:content-['']",
+              thumbClassName,
+            )}
+          />
+        )
+      })}
     </SliderPrimitive.Root>
   )
 }

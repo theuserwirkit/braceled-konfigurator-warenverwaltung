@@ -1,3 +1,4 @@
+import type { VerificationTarget } from "@/lib/konfigurator/verification-target"
 import { Resend } from "resend"
 import { EMAIL_KONFIGURATOR, EMAIL_TECH, RESEND_FROM_DEFAULT } from "@/lib/contact-emails"
 import { buildEmailBodies } from "@/lib/konfigurator/email-html"
@@ -100,13 +101,16 @@ export async function renderEmailPreview(params: {
   }
 }
 
-export async function sendVerificationEmail(email: string, token: string) {
-  const verifyUrl = `${getAppBaseUrl()}/konfigurator/verify?token=${token}`
+export async function sendVerificationEmail(email: string, token: string, target: VerificationTarget) {
+  const verifyUrl = new URL("/konfigurator/verify", getAppBaseUrl())
+  verifyUrl.searchParams.set("token", token)
+  if (target === "designer") verifyUrl.searchParams.set("target", target)
+  const destination = target === "designer" ? "BraceLED Armband-Designer" : "WIRKUNG Wristlink Konfigurator"
   const apiKey = process.env.RESEND_API_KEY
 
   if (!apiKey) {
     if (process.env.NODE_ENV !== "production") {
-      console.warn("[DEV] RESEND_API_KEY fehlt – Bestätigungslink:", verifyUrl)
+      console.warn("[DEV] RESEND_API_KEY fehlt – Bestätigungslink:", verifyUrl.href)
       return
     }
     throw new Error("RESEND_API_KEY nicht gesetzt")
@@ -114,7 +118,7 @@ export async function sendVerificationEmail(email: string, token: string) {
 
   const body = `Hallo,
 
-bitte bestätige deine E-Mail-Adresse, um den WIRKUNG Wristlink Konfigurator zu nutzen:
+bitte bestätige deine E-Mail-Adresse, um den ${destination} zu nutzen:
 
 ${verifyUrl}
 

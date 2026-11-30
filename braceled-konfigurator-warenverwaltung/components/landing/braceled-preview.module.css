@@ -1,0 +1,395 @@
+.preview {
+  color-scheme: dark;
+  width: 100%;
+  max-width: 600px;
+  min-width: 0;
+  color: #f4efff;
+}
+
+.preview button {
+  cursor: pointer;
+}
+
+.preview button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.preview :is(button, input):focus-visible {
+  outline: 2px solid #92dbff;
+  outline-offset: 2px;
+}
+
+.stage {
+  position: relative;
+  height: clamp(260px, 31vw, 352px);
+  scroll-margin-top: 82px;
+  overflow: hidden;
+}
+
+.canvas,
+.fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas {
+  opacity: 0;
+  touch-action: pan-y pinch-zoom;
+}
+
+.stage[data-state="ready"] .canvas {
+  opacity: 1;
+  cursor: grab;
+}
+
+.stage[data-state="ready"] .canvas:active {
+  cursor: grabbing;
+}
+
+.stage[data-state="ready"] .fallback {
+  visibility: hidden;
+}
+
+.fallback {
+  width: min(100%, 350px);
+  margin-inline: auto;
+  mask-image: radial-gradient(ellipse 63% 55% at 50% 50%, #000 43%, transparent 85%);
+}
+
+.fallback img {
+  object-fit: contain;
+}
+
+.dragHint,
+.stageMessage {
+  position: absolute;
+  bottom: 3px;
+  left: 0;
+  margin: 0;
+  color: #bfb7d2;
+  font-size: 0.8125rem;
+  pointer-events: none;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+  padding: 7px 0 11px;
+  border-bottom: 1px solid #b6a4e531;
+}
+
+.zoom {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.zoomLabel {
+  flex: 0 0 auto;
+  min-width: 101px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.zoomTools {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.zoomTools input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  accent-color: #b39aff;
+  cursor: pointer;
+}
+
+.iconButtons {
+  display: flex;
+  gap: 3px;
+}
+
+.iconButtons button,
+.zoomTools button {
+  display: inline-grid;
+  min-width: 34px;
+  min-height: 34px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  color: #e7dbfa;
+  background: transparent;
+}
+
+.iconButtons button:enabled:hover,
+.zoomTools button:enabled:hover {
+  color: #fff;
+  background: #a982f525;
+}
+
+.presets + .presets {
+  margin-top: 12px;
+}
+
+.presets h2 {
+  margin: 0 0 5px;
+  color: #f6f0ff;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px 5px;
+}
+
+.options button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #d8d0e8;
+  background: transparent;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  line-height: 1.18;
+  text-align: left;
+}
+
+.options button:not(:disabled):hover {
+  color: #fff;
+  background: #a982f520;
+}
+
+.options button[aria-pressed="true"] {
+  border-color: #b19be68c;
+  background: #9b76e626;
+  color: #fff;
+}
+
+.options button > :first-child {
+  flex: 0 0 auto;
+}
+
+.printOptions button {
+  display: grid;
+  gap: 4px;
+  min-height: 53px;
+  align-content: center;
+  justify-items: start;
+}
+
+.printSwatch {
+  display: block;
+  width: 58px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.effectCue {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 1px solid #baa1ef55;
+  border-radius: 7px;
+  color: #f6ebff;
+  background: #211333df;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.vote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: #d8d0e8;
+  font-size: 0.8125rem;
+}
+
+.vote button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid #b39cd75e;
+  border-radius: 7px;
+}
+
+.vote button:enabled:hover {
+  background: #a982f520;
+}
+
+.vote p {
+  margin: 0 0 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.yesDot,
+.noDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #40e59a;
+}
+
+.noDot {
+  background: #ff4f67;
+}
+
+@media (max-width: 620px) {
+  .stage {
+    height: clamp(226px, 62vw, 305px);
+  }
+}
+
+@media (max-width: 490px) {
+  .tools {
+    gap: 7px;
+  }
+
+  .zoom {
+    gap: 4px;
+  }
+
+  .zoomLabel {
+    min-width: 86px;
+    font-size: 0.8125rem;
+  }
+
+  .zoomTools {
+    gap: 2px;
+  }
+
+  .iconButtons button,
+  .zoomTools button {
+    min-width: 27px;
+  }
+
+  .options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .options button {
+    min-height: 39px;
+    font-size: 0.875rem;
+  }
+
+  .printOptions button {
+    min-height: 48px;
+  }
+}
+
+@media (max-width: 360px) {
+  .tools {
+    flex-wrap: wrap;
+  }
+
+  .zoom {
+    flex-basis: 100%;
+  }
+
+  .iconButtons {
+    margin-left: auto;
+  }
+}
+
+.presetHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.presetHeading span {
+  color: #b9adce;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.designerLink {
+  margin-bottom: 16px;
+}
+
+.designerLink:focus-visible {
+  outline: 2px solid #92dbff;
+  outline-offset: 3px;
+}
+
+.demoArea {
+  position: relative;
+  isolation: isolate;
+}
+
+.blurredDemo {
+  filter: blur(4px);
+  opacity: 0.46;
+  user-select: none;
+}
+
+.demoUnlock {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  background: radial-gradient(ellipse at center, #161028e6 13%, #1610289c 56%, transparent 100%);
+  text-align: center;
+}
+
+.demoUnlock .designerLink {
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  text-wrap: balance;
+  white-space: normal;
+}
+
+.demoUnlock p {
+  margin: 0;
+  color: #e1d6f1;
+  background: #17112a8c;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 490px) {
+  .designerLink {
+    width: 100%;
+  }
+
+  .demoUnlock .designerLink {
+    padding-inline: 11px;
+    font-size: 0.9375rem;
+  }
+
+}

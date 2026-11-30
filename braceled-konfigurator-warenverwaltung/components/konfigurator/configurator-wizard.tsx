@@ -90,6 +90,9 @@ import { GruppenVerteilungsSlider } from "@/components/konfigurator/gruppen-vert
 import { WristbandMockup } from "@/components/konfigurator/wristband-mockup"
 import { readMockupCalibrateFromLocation } from "@/lib/konfigurator/mockup-calibration"
 
+import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
+import { showScenesForGroups, showStationProblem } from "@/lib/konfigurator/show-design"
+
 const STEPS = [
   { label: "Event", question: "Was planen Sie?" },
   { label: "Umfang", question: "Wie viele LED-Produkte benötigen Sie?" },
@@ -144,12 +147,14 @@ export function ConfiguratorWizard({
   userEmail,
   initialContact,
   editMode = false,
+  localPreview = false,
   editToken,
   initialConfig,
 }: {
   userEmail: string
   initialContact?: Pick<QuoteConfig, "kontaktName" | "kontaktFirma" | "kontaktTelefon">
   editMode?: boolean
+  localPreview?: boolean
   editToken?: string
   initialConfig?: QuoteConfig
 }) {
@@ -157,7 +162,13 @@ export function ConfiguratorWizard({
   const [step, setStep] = useState(0)
   const [config, setConfig] = useState<QuoteConfig>(
     initialConfig
-      ? { ...DEFAULT_CONFIG, ...initialConfig }
+      ? {
+          ...DEFAULT_CONFIG,
+          kontaktName: initialContact?.kontaktName || "",
+          kontaktFirma: initialContact?.kontaktFirma || "",
+          kontaktTelefon: initialContact?.kontaktTelefon || "",
+          ...initialConfig,
+        }
       : {
           ...DEFAULT_CONFIG,
           kontaktName: initialContact?.kontaktName || "",
@@ -237,6 +248,9 @@ export function ConfiguratorWizard({
       }
       if (patch.techniker === true && next.technikerSteuerpult == null) {
         next.technikerSteuerpult = "vorhanden"
+      }
+      if (next.showDesign && next.gruppen > 0 && next.gruppen !== prev.gruppen) {
+        next.showDesign = showScenesForGroups(next.showDesign, next.gruppen)
       }
       const syncedGroessen = syncGruppenGroessen(prev, patch)
       if (syncedGroessen !== undefined) {
@@ -517,12 +531,16 @@ export function ConfiguratorWizard({
 
   useEffect(() => {
     if (config.logoId && !logoPreviewUrl) {
-      setLogoPreviewUrl(`/api/konfigurator/logo/${config.logoId}`)
+      if (localPreview && config.logoId === LOCAL_DRAFT_LOGO_ID) {
+        try { setLogoPreviewUrl(localStorage.getItem(LOCAL_DRAFT_LOGO_KEY)) } catch { /* optional storage */ }
+      } else {
+        setLogoPreviewUrl(`/api/konfigurator/logo/${config.logoId}`)
+      }
     }
     if (!config.logoId && logoPreviewUrl) {
       setLogoPreviewUrl(null)
     }
-  }, [config.logoId, logoPreviewUrl])
+  }, [config.logoId, logoPreviewUrl, localPreview])
 
   const requestConfig = useMemo<QuoteConfig>(
     () => ({
@@ -540,9 +558,11 @@ export function ConfiguratorWizard({
     requestAbortRef.current = controller
     const timer = window.setTimeout(() => {
       void fetchPrice(requestConfig, controller.signal)
-      void fetchAvailability(requestConfig, controller.signal)
-      void fetchStationAvailability(requestConfig, controller.signal)
-      void fetchGroupAvailability(requestConfig, controller.signal)
+      if (!localPreview) {
+        void fetchAvailability(requestConfig, controller.signal)
+        void fetchStationAvailability(requestConfig, controller.signal)
+        void fetchGroupAvailability(requestConfig, controller.signal)
+      }
     }, 400)
 
     return () => {
@@ -551,6 +571,7 @@ export function ConfiguratorWizard({
     }
   }, [
     requestConfig,
+    localPreview,
     fetchPrice,
     fetchAvailability,
     fetchStationAvailability,
@@ -567,6 +588,8 @@ export function ConfiguratorWizard({
   const kurzeLieferzeit =
     tageBisEvent !== null && tageBisEvent >= 0 && tageBisEvent < SHORT_DELIVERY_WARNING_DAYS
   const lieferpaketWarning = getLieferpaketWarning(werktageBisEvent)
+
+  const stationProblem = showStationProblem(config.showDesign, config.station, config.gruppen)
 
   const canNext = () => {
     if (step === 0) {
@@ -593,6 +616,7 @@ export function ConfiguratorWizard({
       return true
     }
     if (step === 2) {
+      if (stationProblem) return false
       if (!config.von) return false
       if (config.station === "pro" && config.gruppen < GRUPPEN_MIN) return false
       if (config.gruppen > 0 && config.station !== "pro") return false
@@ -646,6 +670,11 @@ export function ConfiguratorWizard({
   }
 
   async function handleSubmit() {
+    if (localPreview) return
+    if (stationProblem) {
+      setError(stationProblem)
+      return
+    }
     if (!price || !price.gueltig) {
       setError("Preis konnte nicht berechnet werden")
       return
@@ -775,6 +804,23 @@ export function ConfiguratorWizard({
             Du änderst eine bestehende Anfrage. Nach dem Absenden prüfen wir erneut.
           </AlertDescription>
         </Alert>
+      )}
+      {!editMode && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
+          <div className="text-sm">
+            {config.showDesign
+              ? <><strong>{config.showDesign.name}</strong> · {config.showDesign.scenes.length} Show-Szenen</>
+              : "Deine Armbänder und Lichteffekte in 3D gestalten"}
+            {localPreview && <p className="text-muted-foreground">Lokaler Test · keine Übermittlung oder Lagerprüfung</p>}
+          </div>
+          <Button type="button" variant="outline" onClick={() => {
+            if (!saveDesignerDraft(userEmail, config)) {
+              setError("Der Browser konnte den Entwurf nicht speichern.")
+              return
+            }
+            router.push("/konfigurator/designer")
+          }}>Zum Designer</Button>
+        </div>
       )}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <p className="text-sm text-muted-foreground">Angemeldet als {userEmail}</p>
@@ -1283,6 +1329,7 @@ export function ConfiguratorWizard({
             {/* Schritt 2: Steuerung */}
             {step === 2 && (
               <div className="space-y-6">
+                {stationProblem && <p className="text-sm text-muted-foreground">{stationProblem}</p>}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <Label>Basis-Station / Fernsteuerung</Label>
@@ -1889,7 +1936,7 @@ export function ConfiguratorWizard({
                   className="w-full"
                   size="lg"
                   onClick={handleSubmit}
-                  disabled={submitting || !price?.gueltig}
+                  disabled={localPreview || submitting || !price?.gueltig}
                 >
                   {submitting ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

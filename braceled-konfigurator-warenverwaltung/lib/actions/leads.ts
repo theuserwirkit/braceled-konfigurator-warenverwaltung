@@ -13,6 +13,7 @@ import { CONSENT_TEXT_VERSION } from "@/lib/konfigurator/consent"
 import { EMAIL_TESTMODE_DEFAULT } from "@/lib/contact-emails"
 import { sendVerificationEmail } from "@/lib/konfigurator/email"
 import type { Lead } from "@/lib/konfigurator/types"
+import type { VerificationTarget } from "@/lib/konfigurator/verification-target"
 
 function safeEqual(a: string, b: string): boolean {
   const aBuf = Buffer.from(a, "utf8")
@@ -30,15 +31,16 @@ export async function requestEmailVerification(
   consentIp?: string,
   contact?: { name?: string; firma?: string; telefon?: string },
   b2bConfirmed?: boolean,
+  target: VerificationTarget = "konfigurator",
 ): Promise<{ success: boolean; error?: string }> {
   const normalized = email.trim().toLowerCase()
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     return { success: false, error: "Ungültige E-Mail-Adresse" }
   }
 
-  const contactName = contact?.name?.trim() || null
-  const contactFirma = contact?.firma?.trim() || null
-  const contactTelefon = contact?.telefon?.trim() || null
+  const contactName = typeof contact?.name === "string" ? contact.name.trim() : ""
+  const contactFirma = typeof contact?.firma === "string" ? contact.firma.trim() : ""
+  const contactTelefon = typeof contact?.telefon === "string" ? contact.telefon.trim() : ""
   if (!contactName || !contactFirma || !contactTelefon) {
     return { success: false, error: "Bitte Name, Firma und Telefon angeben" }
   }
@@ -64,23 +66,28 @@ export async function requestEmailVerification(
 
   let leadId: number
   if (existing.length > 0) {
-    leadId = existing[0].id
-    await sql`
-      UPDATE leads SET
-        name = ${contactName},
-        firma = ${contactFirma},
-        telefon = ${contactTelefon},
-        b2b_confirmed = true,
-        consent_text_version = ${CONSENT_TEXT_VERSION},
-        consent_ip = ${consentIp || null},
-        updated_at = NOW()
-      WHERE id = ${leadId}
-    `
-    if (existing[0].verified_at) {
+    const lead = existing[0]
+    leadId = lead.id
+    const session = lead.verified_at ? await getLeadSession() : null
+    const sameSession = session?.leadId === leadId && session.email === normalized
+
+    if (!lead.verified_at || sameSession) {
+      await sql`
+        UPDATE leads SET
+          name = ${contactName},
+          firma = ${contactFirma},
+          telefon = ${contactTelefon},
+          b2b_confirmed = true,
+          consent_text_version = ${CONSENT_TEXT_VERSION},
+          consent_ip = ${consentIp || null},
+          updated_at = NOW()
+        WHERE id = ${leadId}
+      `
+    }
+    if (sameSession) {
       if (marketingConsent) {
         await sql`UPDATE leads SET marketing_consent = true, updated_at = NOW() WHERE id = ${leadId}`
       }
-      await setLeadSession(leadId, normalized)
       return { success: true }
     }
   } else {
@@ -102,7 +109,7 @@ export async function requestEmailVerification(
   `
 
   try {
-    await sendVerificationEmail(normalized, token)
+    await sendVerificationEmail(normalized, token, target)
   } catch (err) {
     console.error("Verification email failed:", err)
     return { success: false, error: "E-Mail konnte nicht gesendet werden" }
@@ -120,7 +127,7 @@ export async function verifyEmailToken(
   const sql = getDb()
 
   const rows = await sql`
-    SELECT evt.id AS token_id, evt.lead_id, evt.expires_at, evt.used_at, evt.marketing_consent_pending, l.email
+    SELECT evt.id AS token_id, evt.lead_id, evt.expires_at, evt.used_at, l.email
     FROM email_verification_tokens evt
     JOIN leads l ON l.id = evt.lead_id
     WHERE evt.token_hash = ${tokenHash}
@@ -132,30 +139,30 @@ export async function verifyEmailToken(
   }
 
   const row = rows[0]
-  if (row.used_at) {
-    const leadRows = await sql`
-      SELECT verified_at FROM leads WHERE id = ${row.lead_id} LIMIT 1
-    `
-    if (leadRows[0]?.verified_at) {
-      await setLeadSession(row.lead_id, row.email)
-      return { success: true }
-    }
-    return { success: false, error: "Link wurde bereits verwendet" }
-  }
   if (new Date(row.expires_at) < new Date()) {
     return { success: false, error: "Link ist abgelaufen" }
   }
 
-  await sql`
-    UPDATE email_verification_tokens SET used_at = NOW() WHERE id = ${row.token_id}
+  if (!row.used_at) {
+    await sql`
+      WITH consumed AS (
+        UPDATE email_verification_tokens SET used_at = NOW()
+        WHERE id = ${row.token_id} AND used_at IS NULL AND expires_at > NOW()
+        RETURNING lead_id, marketing_consent_pending
+      )
+      UPDATE leads
+      SET verified_at = COALESCE(leads.verified_at, NOW()),
+          marketing_consent = COALESCE(leads.marketing_consent, false) OR COALESCE(consumed.marketing_consent_pending, false),
+          updated_at = NOW()
+      FROM consumed
+      WHERE leads.id = consumed.lead_id
+    `
+  }
+
+  const leadRows = await sql`
+    SELECT verified_at FROM leads WHERE id = ${row.lead_id} LIMIT 1
   `
-  await sql`
-    UPDATE leads SET
-      verified_at = NOW(),
-      marketing_consent = ${Boolean(row.marketing_consent_pending)},
-      updated_at = NOW()
-    WHERE id = ${row.lead_id}
-  `
+  if (!leadRows[0]?.verified_at) return { success: false, error: "Bestätigung fehlgeschlagen" }
 
   await setLeadSession(row.lead_id, row.email)
   return { success: true }

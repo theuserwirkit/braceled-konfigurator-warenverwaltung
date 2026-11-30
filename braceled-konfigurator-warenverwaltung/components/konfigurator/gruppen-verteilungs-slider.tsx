@@ -15,6 +15,8 @@ type GruppenVerteilungsSliderProps = {
   groessen: number[]
   onChange: (next: number[]) => void
   disabled?: boolean
+  compact?: boolean
+  onPreviewGroup?: (index: number | null) => void
 }
 
 export function GruppenVerteilungsSlider({
@@ -22,29 +24,32 @@ export function GruppenVerteilungsSlider({
   groessen,
   onChange,
   disabled = false,
+  compact = false,
+  onPreviewGroup,
 }: GruppenVerteilungsSliderProps) {
   const n = groessen.length
   if (n === 0) return null
 
   const boundaries = groessenToBoundaries(groessen)
   const sum = groessen.reduce((a, b) => a + b, 0)
+  const color = (index: number) => GRUPPEN_SEGMENT_COLORS[index % GRUPPEN_SEGMENT_COLORS.length]
 
   return (
     <div className="space-y-3">
       <Label>Bänder aufteilen</Label>
       <div
-        className="grid gap-2 text-center text-xs"
-        style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
+        className={cn("grid gap-2 text-center text-xs", compact && "grid-cols-[repeat(auto-fit,minmax(70px,1fr))]")}
+        style={compact ? undefined : { gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
       >
         {groessen.map((groesse, index) => (
           <div key={index}>
             <div
               className="font-medium"
-              style={{ color: GRUPPEN_SEGMENT_COLORS[index % GRUPPEN_SEGMENT_COLORS.length] }}
+              style={{ color: color(index) }}
             >
               Gruppe {index + 1}
             </div>
-            <div className="text-muted-foreground">{groesse} Stück</div>
+            <div className={compact ? "text-violet-200" : "text-muted-foreground"}>{groesse} Stück</div>
           </div>
         ))}
       </div>
@@ -61,7 +66,7 @@ export function GruppenVerteilungsSlider({
                 className="h-full min-w-0"
                 style={{
                   flex: Math.max(groesse, 1),
-                  backgroundColor: GRUPPEN_SEGMENT_COLORS[index % GRUPPEN_SEGMENT_COLORS.length],
+                  backgroundColor: color(index),
                 }}
               />
             ))}
@@ -79,6 +84,16 @@ export function GruppenVerteilungsSlider({
               onChange(boundariesToGroessen(nextBoundaries, menge))
             }}
             disabled={disabled}
+            onPointerUp={() => onPreviewGroup?.(null)}
+            onPointerCancel={() => onPreviewGroup?.(null)}
+            thumbProps={onPreviewGroup && ((index) => ({
+              "aria-label": `Grenze für Gruppe ${index + 2}`,
+              style: { borderColor: color(index + 1), background: color(index + 1) },
+              onFocus: () => onPreviewGroup(index + 1),
+              onBlur: () => onPreviewGroup(null),
+              onPointerDown: () => onPreviewGroup(index + 1),
+              onKeyDown: () => onPreviewGroup(index + 1),
+            }))}
             className={cn(
               "relative z-10",
               "**:data-[slot=slider-track]:bg-transparent",
@@ -93,7 +108,7 @@ export function GruppenVerteilungsSlider({
       <p
         className={cn(
           "text-xs",
-          sum !== menge ? "text-destructive" : "text-muted-foreground",
+          sum !== menge ? "text-destructive" : compact ? "text-violet-200" : "text-muted-foreground",
         )}
       >
         {sum} von {menge} Bändern auf {n} Gruppe(n) verteilt

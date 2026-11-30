@@ -4,6 +4,7 @@ import { formatPriceSummary } from "@/lib/pricing/display"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
 import { getProbedruckLabel, normalizeProbedruckOption } from "@/lib/konfigurator/product-info"
+import { SHOW_EFFECTS, SHOW_MODES } from "@/lib/konfigurator/show-design"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import type { QuoteVersionRow } from "@/lib/konfigurator/quote-versions"
 import { QuoteVersionTimeline } from "@/components/angebot/quote-version-timeline"
@@ -30,6 +31,35 @@ type AuftragInfoTabProps = {
 export function AuftragInfoTab({ quote, config, price, versions = [] }: AuftragInfoTabProps) {
   return (
     <div className="space-y-4">
+      {config.showDesign && (
+        <Card>
+          <CardHeader><CardTitle>Lichtshow · {config.showDesign.name}</CardTitle></CardHeader>
+          <CardContent className="grid gap-3 text-sm">
+            <p>{config.gruppen > 0 ? `${config.gruppen} Gruppen` : "Alle Bänder gemeinsam"} · {config.showDesign.scenes.length} Szenen</p>
+            {config.showDesign.placement && config.druck && config.logoId && (
+              <p>Logoplatzierung · Größe {config.showDesign.placement.size} % · Position {config.showDesign.placement.horizontal} / {config.showDesign.placement.vertical} %</p>
+            )}
+            {config.showDesign.scenes.map((scene, index) => (
+              <details className="rounded-md border p-3" key={index}>
+                <summary className="cursor-pointer font-medium">{index + 1}. {scene.name} · {scene.seconds} s</summary>
+                <p className="my-2 text-muted-foreground">{SHOW_MODES[scene.mode]}</p>
+                {scene.mode === "vote" && <p>{scene.voteOptions ?? 2} Antwortfarben</p>}
+                {scene.winnerGroup != null && <p>Gewinner-Gruppe {scene.winnerGroup + 1}</p>}
+                <ul className="grid gap-1">
+                  {scene.commands.map((command) => (
+                    <li key={command.group}>
+                      Gruppe {command.group + 1} · {SHOW_EFFECTS[command.effect]} · {command.color}
+                      {(command.effect === "fade" || command.effect === "crossfade") && ` → ${command.nextColor}`}
+                      {command.effect === "vote" && ` · ${command.voteOptions ?? 2} Antwortfarben`}
+                      {command.effect !== "off" && ` · Tempo ${command.speed}/10 · Helligkeit ${command.intensity ?? 100} %`}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ))}
+          </CardContent>
+        </Card>
+      )}
       <Card>
         <CardHeader>
           <CardTitle>Status & Verknüpfungen</CardTitle>

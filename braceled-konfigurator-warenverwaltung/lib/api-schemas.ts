@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { showDesignSchema } from "./konfigurator/show-design"
 
 /**
  * Locker gehaltene Validierungsschemas für externe/interne API-Grenzen.
@@ -26,6 +27,7 @@ export const quoteConfigSchema = z
     probedruckOption: z.enum(["none", "fotos", "versand"]).optional(),
     probedruck: z.boolean().optional(),
     logoId: z.string().max(200).optional(),
+    showDesign: showDesignSchema.optional(),
     lieferpaket: z.enum(["regulaer", "express", "eil"]).optional(),
     flexRueckgabe: z.boolean().optional(),
     lieferart: z.enum(["standard", "flex", "overnight"]).optional(),

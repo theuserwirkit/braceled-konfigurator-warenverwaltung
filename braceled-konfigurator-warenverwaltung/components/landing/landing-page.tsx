@@ -15,6 +15,7 @@ import {
 import { AiGeneratedCaption } from "@/components/landing/ai-generated-caption"
 import { Counter } from "@/components/landing/counter"
 import { LedParticles } from "@/components/landing/led-particles"
+import { BraceledPreview } from "@/components/landing/braceled-preview"
 import { BraceledLogo } from "@/components/landing/braceled-logo"
 import { LandingFaq } from "@/components/landing/landing-faq"
 import { LandingReveal } from "@/components/landing/landing-reveal"
@@ -110,18 +111,7 @@ function HeroSection() {
         </div>
 
         <div className="lp-hero-ref-visual">
-          <figure className="lp-hero-image-frame lp-media-figure">
-            <Image
-              src={LANDING_IMAGES.hero}
-              alt="BraceLED LED Armband in der Crowd"
-              width={730}
-              height={878}
-              priority
-              className="lp-hero-main-img"
-            />
-            <div className="lp-hero-image-ring" />
-            <AiGeneratedCaption src={LANDING_IMAGES.hero} />
-          </figure>
+          <BraceledPreview fallback={LANDING_IMAGES.front} />
         </div>
       </div>
 

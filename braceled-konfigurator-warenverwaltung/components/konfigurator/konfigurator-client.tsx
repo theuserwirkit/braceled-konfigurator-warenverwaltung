@@ -5,16 +5,21 @@ import { Loader2 } from "lucide-react"
 import { EmailGateForm } from "@/components/konfigurator/email-gate-form"
 import { ConfiguratorWizard } from "@/components/konfigurator/configurator-wizard"
 import { TrackCheckoutStarted } from "@/components/cookie-consent/track-checkout-started"
+import { loadDesignerDraft } from "@/lib/konfigurator/designer-draft"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 
 export function KonfiguratorClient({
   initialVerified,
   initialEmail,
+  initialLocalPreview = false,
+  localTestEnabled = false,
   initialContact,
   editToken,
 }: {
   initialVerified: boolean
   initialEmail?: string
+  initialLocalPreview?: boolean
+  localTestEnabled?: boolean
   initialContact?: {
     name?: string | null
     firma?: string | null
@@ -24,6 +29,8 @@ export function KonfiguratorClient({
 }) {
   const [verified, setVerified] = useState(initialVerified)
   const [email, setEmail] = useState(initialEmail || "")
+  const [localPreview, setLocalPreview] = useState(initialLocalPreview)
+  const [draft, setDraft] = useState<{ email: string; config: QuoteConfig | null } | null>(null)
   const [contact, setContact] = useState(initialContact)
   const [editLoading, setEditLoading] = useState(Boolean(editToken))
   const [editError, setEditError] = useState<string | null>(null)
@@ -78,12 +85,24 @@ export function KonfiguratorClient({
     }
   }, [editToken])
 
+  useEffect(() => {
+    if (!verified || !email || editToken) return
+    const draft = loadDesignerDraft(email)
+    const config = draft ? {
+      ...draft,
+      ...(draft.station !== "pro" ? { gruppen: 0, gruppenGroessen: [] } : {}),
+      showDesign: draft.showDesign?.scenes.length ? draft.showDesign : undefined,
+    } : null
+    setDraft({ email, config })
+  }, [verified, email, editToken])
+
   async function handleVerified() {
     const res = await fetch("/api/konfigurator/session")
     if (res.ok) {
       const data = await res.json()
       if (data.verified) {
         setVerified(true)
+        setLocalPreview(Boolean(data.localPreview))
         setEmail(data.email)
         setContact({
           name: data.name,
@@ -140,14 +159,20 @@ export function KonfiguratorClient({
   }
 
   if (!verified) {
-    return <EmailGateForm onVerified={handleVerified} />
+    return <EmailGateForm localTestEnabled={localTestEnabled} onVerified={handleVerified} />
+  }
+
+  if (email && draft?.email !== email) {
+    return <p role="status" className="text-center py-12">Entwurf wird geladen …</p>
   }
 
   return (
     <>
-      <TrackCheckoutStarted active />
+      {!localPreview && <TrackCheckoutStarted active />}
       <ConfiguratorWizard
         userEmail={email}
+        initialConfig={draft?.config ?? undefined}
+        localPreview={localPreview}
         initialContact={{
           kontaktName: contact?.name || "",
           kontaktFirma: contact?.firma || "",

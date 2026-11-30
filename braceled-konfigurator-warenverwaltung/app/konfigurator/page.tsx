@@ -1,3 +1,4 @@
+import { hasLocalDesignerTestSession, localDesignerTestEnabled, LOCAL_TEST_EMAIL } from "@/lib/konfigurator/local-designer-test"
 import { getVerifiedLead } from "@/lib/actions/leads"
 import { KonfiguratorClient } from "@/components/konfigurator/konfigurator-client"
 
@@ -8,7 +9,8 @@ export default async function KonfiguratorPage({
 }: {
   searchParams: Promise<{ edit?: string }>
 }) {
-  const lead = await getVerifiedLead()
+  const localPreview = await hasLocalDesignerTestSession()
+  const lead = localPreview ? null : await getVerifiedLead()
   const { edit } = await searchParams
 
   return (
@@ -23,8 +25,10 @@ export default async function KonfiguratorPage({
       </header>
       <main className="container mx-auto px-4 py-8">
         <KonfiguratorClient
-          initialVerified={Boolean(lead) || Boolean(edit)}
-          initialEmail={lead?.email}
+          initialVerified={Boolean(lead) || localPreview || Boolean(edit)}
+          initialEmail={localPreview ? LOCAL_TEST_EMAIL : lead?.email}
+          initialLocalPreview={localPreview}
+          localTestEnabled={localDesignerTestEnabled()}
           initialContact={{
             name: lead?.name,
             firma: lead?.firma,

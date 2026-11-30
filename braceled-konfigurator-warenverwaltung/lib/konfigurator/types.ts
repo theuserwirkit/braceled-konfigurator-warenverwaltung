@@ -1,3 +1,4 @@
+import type { ShowDesign } from "./show-design"
 export type QuoteStatus =
   | "draft"
   | "submitted"
@@ -75,6 +76,7 @@ export type QuoteConfig = {
   /** @deprecated – wird aus probedruckOption abgeleitet */
   probedruck?: boolean
   logoId?: string
+  showDesign?: ShowDesign
   lieferpaket?: "regulaer" | "express" | "eil"
   flexRueckgabe?: boolean
   /** Standard-Anlieferung, Flex-Lieferung oder Overnight (48 Std.) – aus lieferpaket abgeleitet */

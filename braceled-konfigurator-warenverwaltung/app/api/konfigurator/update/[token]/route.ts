@@ -9,6 +9,7 @@ import { mergeCustomerEditConfig } from "@/lib/konfigurator/quote-customer-edit"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanzahl"
+import { showStationProblem } from "@/lib/konfigurator/show-design"
 import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 import { checkSubmitRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
@@ -71,6 +72,8 @@ export async function POST(
   // kanalanzahl sind Locked-Felder und dürfen nicht aus dem (potenziell manipulierten)
   // Client-Body kommen (Spec: Verfügbarkeitsprüfung darf nicht auf ungeprüften Werten laufen).
   const merged = mergeCustomerEditConfig(quote.config_json, config)
+  const stationProblem = showStationProblem(merged.showDesign, merged.station, merged.gruppen)
+  if (stationProblem) return Response.json({ error: stationProblem }, { status: 400 })
 
   // Availability-Ampel darf die Kundenänderung nicht blockieren (Spec): schlägt die
   // Prüfung fehl, wird konservativ mit "yellow" ohne Label weitergemacht.

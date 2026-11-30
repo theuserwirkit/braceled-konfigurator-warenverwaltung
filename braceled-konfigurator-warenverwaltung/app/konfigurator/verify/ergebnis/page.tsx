@@ -1,3 +1,4 @@
+import { getVerificationDestination, getVerificationTarget } from "@/lib/konfigurator/verification-target"
 import { redirect } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -9,12 +10,14 @@ export const dynamic = "force-dynamic"
 export default async function VerifyErgebnisPage({
   searchParams,
 }: {
-  searchParams: Promise<{ success?: string; error?: string }>
+  searchParams: Promise<{ success?: string; error?: string; target?: string }>
 }) {
-  const { success, error } = await searchParams
+  const { success, error, target } = await searchParams
+  const verificationTarget = getVerificationTarget(target)
+  const destination = getVerificationDestination(verificationTarget)
 
   if (!success && !error) {
-    redirect("/konfigurator")
+    redirect(destination)
   }
 
   const isSuccess = success === "1"
@@ -33,16 +36,25 @@ export default async function VerifyErgebnisPage({
           </CardTitle>
           <CardDescription>
             {isSuccess
-              ? "Sie können jetzt den Konfigurator nutzen."
+              ? "Konfigurator und Armband-Designer sind jetzt freigeschaltet."
               : error || "Bestätigung fehlgeschlagen"}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Button asChild className="w-full">
-            <Link href="/konfigurator">
-              {isSuccess ? "Zum Konfigurator" : "Zurück"}
-            </Link>
-          </Button>
+          {isSuccess ? (
+            <nav aria-label="Konfiguration und Design" className="grid gap-2 sm:grid-cols-2">
+              <Button asChild variant={verificationTarget === "konfigurator" ? "default" : "outline"}>
+                <Link href={getVerificationDestination("konfigurator")}>Zum Konfigurator</Link>
+              </Button>
+              <Button asChild variant={verificationTarget === "designer" ? "default" : "outline"}>
+                <Link href={getVerificationDestination("designer")}>Zum Designer</Link>
+              </Button>
+            </nav>
+          ) : (
+            <Button asChild className="w-full">
+              <Link href={destination}>Zurück</Link>
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>

@@ -10,8 +10,17 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Mail, Loader2 } from "lucide-react"
 import { CRM_CONSENT_TEXT, MARKETING_CONSENT_TEXT, B2B_CONFIRMATION_TEXT } from "@/lib/konfigurator/consent"
 import Link from "next/link"
+import type { VerificationTarget } from "@/lib/konfigurator/verification-target"
 
-export function EmailGateForm({ onVerified }: { onVerified?: () => void }) {
+export function EmailGateForm({
+  onVerified,
+  target = "konfigurator",
+  localTestEnabled = false,
+}: {
+  onVerified?: () => void
+  target?: VerificationTarget
+  localTestEnabled?: boolean
+}) {
   const [name, setName] = useState("")
   const [firma, setFirma] = useState("")
   const [telefon, setTelefon] = useState("")
@@ -62,6 +71,7 @@ export function EmailGateForm({ onVerified }: { onVerified?: () => void }) {
     }
   }
 
+  const localAlias = localTestEnabled && email.trim().toLowerCase() === "bptestmail"
   const showTestmode = process.env.NODE_ENV !== "production"
 
   async function handleSubmit(e: React.FormEvent) {
@@ -81,11 +91,16 @@ export function EmailGateForm({ onVerified }: { onVerified?: () => void }) {
           telefon,
           marketingConsent: marketing,
           b2bConfirmed,
+          target,
         }),
       })
       const data = await res.json()
       if (!res.ok) {
         setError(data.error || "Fehler beim Senden")
+        return
+      }
+      if (data.localPreview) {
+        await checkSession()
         return
       }
       setSent(true)
@@ -123,7 +138,7 @@ export function EmailGateForm({ onVerified }: { onVerified?: () => void }) {
       <CardHeader>
         <CardTitle>E-Mail bestätigen</CardTitle>
         <CardDescription>
-          Bestätigen Sie Ihre E-Mail, um den Konfigurator zu nutzen.
+          Bestätigen Sie Ihre geschäftliche E-Mail, um den {target === "designer" ? "Armband-Designer" : "Konfigurator"} zu nutzen.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -164,7 +179,8 @@ export function EmailGateForm({ onVerified }: { onVerified?: () => void }) {
               <Label htmlFor="email">Geschäftliche E-Mail-Adresse</Label>
               <Input
                 id="email"
-                type="email"
+                type={localTestEnabled ? "text" : "email"}
+                inputMode="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -209,11 +225,15 @@ export function EmailGateForm({ onVerified }: { onVerified?: () => void }) {
             </Alert>
           )}
 
-          <Button type="submit" className="w-full" disabled={loading || !b2bConfirmed}>
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Bestätigungslink senden"}
+          <Button type="submit" className="w-full" formNoValidate={localAlias} disabled={loading || (!b2bConfirmed && !localAlias)}>
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : localAlias ? "Lokale Vorschau öffnen" : "Bestätigungslink senden"}
           </Button>
 
-          {showTestmode && (
+          {localTestEnabled && (
+            <p className="text-xs text-muted-foreground">Lokaler Testzugang: bptestmail in das E-Mail-Feld eingeben.</p>
+          )}
+
+          {showTestmode && !localTestEnabled && (
             <Button
               type="button"
               variant="outline"

@@ -11,9 +11,10 @@ import { formatEur } from "@/lib/pricing/preis-engine"
 
 type ModeOption = { mode: EmailOfferMode; total?: number; errors?: string[] }
 
-export function EmailOfferDraftDialog({ disabled, options, suggestedMode, onCreate }: {
+export function EmailOfferDraftDialog({ disabled, options, reviseModes, suggestedMode, onCreate }: {
   disabled: boolean
   options: ModeOption[]
+  reviseModes: EmailOfferMode[]
   suggestedMode?: EmailOfferMode | null
   onCreate: (modes: EmailOfferMode[]) => Promise<string | undefined>
 }) {
@@ -21,6 +22,7 @@ export function EmailOfferDraftDialog({ disabled, options, suggestedMode, onCrea
   const [selected, setSelected] = useState<EmailOfferMode[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
+  const revising = reviseModes.length > 0
   const selectedModes = selected.filter((mode) => options.some((option) => option.mode === mode && option.total != null))
 
   function changeOpen(next: boolean) {
@@ -52,12 +54,13 @@ export function EmailOfferDraftDialog({ disabled, options, suggestedMode, onCrea
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button type="button" disabled={disabled || options.length === 0}>Angebotsentwurf erstellen</Button>
+        <Button type="button" disabled={disabled || options.length === 0}>{revising ? "Angebotsentwürfe aktualisieren" : "Angebotsentwurf erstellen"}</Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md" showCloseButton={!pending}>
         <DialogHeader>
           <DialogTitle>Angebotsentwürfe auswählen</DialogTitle>
-          <DialogDescription>Jedes ausgewählte Angebot erhält einen eigenen sevDesk-Entwurf mit PDF.</DialogDescription>
+          <DialogDescription>{revising ? "Die ausgewählten Entwürfe erhalten ein PDF mit den akzeptierten Daten."
+            : "Jedes ausgewählte Angebot erhält einen eigenen sevDesk-Entwurf mit PDF."}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
           {EMAIL_OFFER_MODES.map((mode) => {
@@ -83,7 +86,7 @@ export function EmailOfferDraftDialog({ disabled, options, suggestedMode, onCrea
           <Button type="button" variant="outline" disabled={pending} onClick={() => changeOpen(false)}>Schließen</Button>
           <Button type="button" disabled={pending || !selectedModes.length} onClick={create}>
             {pending && <Loader2 className="size-4 animate-spin" />}
-            {selectedModes.length === 2 ? "Beide Entwürfe erstellen" : "Entwurf erstellen"}
+            {revising ? "Ausgewählte Entwürfe aktualisieren" : selectedModes.length === 2 ? "Beide Entwürfe erstellen" : "Entwurf erstellen"}
           </Button>
         </DialogFooter>
       </DialogContent>

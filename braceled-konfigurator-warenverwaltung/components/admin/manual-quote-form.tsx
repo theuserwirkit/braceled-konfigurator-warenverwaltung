@@ -130,6 +130,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     subject: string
     saved: Omit<AcceptedEmailOfferData, "requestIds"> | null
     availableModes: EmailOfferMode[]
+    reviseModes: EmailOfferMode[]
     hasOffers: boolean
     source: ReactNode
     questions: ReactNode
@@ -206,17 +207,23 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     const fields = new FormData(event.currentTarget)
     const field = (name: string) => String(fields.get(name) || "").trim()
     const file = fields.get("logo")
+    const submittedStation = field("station") || station
+    const submittedSizes = fields.getAll("gruppengroesse").map(Number)
     const data = {
       email: field("email"), notes: field("notes"), paymentMode,
       config: {
         ...config,
+        variante: textil ? "standard" : field("variante") || variante,
+        station: submittedStation,
+        stationModus: submittedStation === "pro" ? "miete" : ecoModus,
+        gruppen: submittedStation === "pro" ? submittedSizes.length : 0,
         kontaktName: field("kontaktName"), kontaktFirma: field("kontaktFirma"),
         kontaktTelefon: field("kontaktTelefon"), kontaktStrasse: field("kontaktStrasse"),
         kontaktPlz: field("kontaktPlz"), kontaktOrt: field("kontaktOrt"),
         szenario: field("szenario"), bis: field("bis") || undefined,
         technikerAdresse: field("technikerAdresse"),
-        gruppenGroessen: fields.getAll("gruppengroesse").map(Number),
-        repeaterBasisstation: pro && fields.has("repeater"),
+        gruppenGroessen: submittedSizes,
+        repeaterBasisstation: submittedStation === "pro" && fields.has("repeater"),
       },
     }
     requestId.current ??= crypto.randomUUID()
@@ -257,7 +264,8 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
       })
       router.refresh()
       if (!result.success) return result.error || "Ein Angebot konnte nicht erstellt werden."
-      toast({ title: modes.length === 2 ? "Zwei Angebotsentwürfe erstellt" : "Angebotsentwurf erstellt" })
+      toast({ title: modes.some((mode) => emailReview.reviseModes.includes(mode))
+        ? "Angebotsentwürfe aktualisiert" : modes.length === 2 ? "Zwei Angebotsentwürfe erstellt" : "Angebotsentwurf erstellt" })
       document.getElementById("anfragen-angebote")?.scrollIntoView({ block: "start" })
       return undefined
     } finally {
@@ -317,7 +325,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             <Field label="Produkt"><select className={selectClass} value={produkt} onChange={(event) => setProdukt(event.target.value)} required>{emailReview && <option value="">Bitte auswählen</option>}<Options options={products} /></select></Field>
             {!emailReview && <Field label="Miete oder Kauf"><select className={selectClass} value={modus} onChange={(event) => setModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>}
             <Field label="Menge"><Input type="number" value={menge} onChange={(event) => setMenge(event.target.value)} min={MIN_MENGE} max={MAX_MENGE} step={MENGE_STEP} required /></Field>
-            {!textil && <Field label="Variante"><select className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
+            {!textil && <Field label="Variante"><select name="variante" className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
             {(emailReview || modus === "kauf") && <Field label={emailReview ? "Druck (Kaufangebot)" : "Druck"}>
               <select className={selectClass} value={druck} onChange={(event) => setDruck(event.target.value as typeof druck)}>
                 <option value="none">Kein Druck</option>
@@ -336,7 +344,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
         <Card>
           <CardHeader><CardTitle>Steuerung und Technik</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
-            <Field label="Basis-Station"><select className={selectClass} value={station} onChange={(event) => setStation(event.target.value)}><Options options={STATION_OPTIONS} /></select></Field>
+            <Field label="Basis-Station"><select name="station" className={selectClass} value={station} onChange={(event) => setStation(event.target.value)}><Options options={STATION_OPTIONS} /></select></Field>
             {station === "eco" && <Field label="ECO Handcontroller"><select className={selectClass} value={ecoModus} onChange={(event) => setEcoModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>}
             {pro && <>
               <Field label="Anzahl Gruppen"><Input type="number" min={1} max={groupLimit} value={groupCount} onChange={(event) => setGruppen(event.target.valueAsNumber || 1)} required /></Field>
@@ -418,7 +426,8 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
           Daten akzeptieren
         </Button>
         <EmailOfferDraftDialog disabled={!revision || dirty || submitting || Boolean(configurationError)}
-          options={options} suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />
+          options={options} reviseModes={emailReview.reviseModes}
+          suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />
         {emailReview.hasOffers && <a className="text-sm underline underline-offset-2" href="#anfragen-angebote">Zu den Angeboten</a>}
         {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
         {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
@@ -432,7 +441,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
           {emailReview.questions}
           <div className="space-y-1">
             <h3 className="text-lg font-semibold">Erkannte Daten</h3>
-            {saved && <p className="text-sm text-muted-foreground">Änderungen gelten für neue Entwürfe.</p>}
+            {saved && <p className="text-sm text-muted-foreground">Nach einer Datenänderung kannst du Entwurfs-PDFs aktualisieren.</p>}
           </div>
           {fields}
         </div>

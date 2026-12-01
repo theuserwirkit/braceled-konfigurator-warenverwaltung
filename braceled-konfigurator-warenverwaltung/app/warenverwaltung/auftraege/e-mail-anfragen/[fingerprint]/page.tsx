@@ -35,8 +35,10 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
 
   const config = intake.extracted_config
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
+  const reviseModes = EMAIL_OFFER_MODES.filter((mode) =>
+    intake.offers.some((offer) => offer.modus === mode && offer.revisable && offer.revise_pending))
   const availableModes = intake.status === "preparing" ? [] : EMAIL_OFFER_MODES.filter((mode) =>
-    !intake.offers.some((offer) => offer.modus === mode && offer.status !== "cancelled" && offer.status !== "expired"))
+    reviseModes.includes(mode) || !intake.offers.some((offer) => offer.modus === mode && offer.status !== "cancelled" && offer.status !== "expired"))
   const accepted = intake.accepted_data
   const saved = accepted ? {
     revision: accepted.revision, acceptedAt: accepted.acceptedAt,
@@ -104,7 +106,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
           emailReview={{
-            fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, hasOffers: intake.offers.length > 0,
+            fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes, hasOffers: intake.offers.length > 0,
             source: <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />,
             questions,
           }}

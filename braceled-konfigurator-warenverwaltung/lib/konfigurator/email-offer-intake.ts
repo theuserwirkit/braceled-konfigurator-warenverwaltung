@@ -86,6 +86,9 @@ export type LinkedOffer = {
   sevdesk_order_number: string | null
   has_pdf: boolean
   rental_hold_pending: boolean
+  revise_pending: boolean
+  revisable: boolean
+  manual_request_id: string | null
   status: QuoteRequest["status"]
   recipient: string
   email_dispatch_key: string | null
@@ -154,7 +157,10 @@ export async function getEmailOfferIntake(fingerprint: string) {
     sql`
       SELECT qr.id, qr.config_json->>'modus' AS modus, qr.sevdesk_order_number,
         qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
-        qr.status, l.email AS recipient, qr.email_dispatch_key,
+        qr.status, l.email AS recipient, qr.email_dispatch_key, qr.manual_submission_id AS manual_request_id,
+        (qr.source = 'manual' AND qr.status = 'submitted' AND qr.booking_id IS NULL
+          AND qr.offer_email_sent_at IS NULL AND qr.email_dispatch_key IS NULL AND qr.manual_submission_id IS NOT NULL
+          AND qr.sevdesk_order_id IS NOT NULL) AS revisable,
         (qr.config_json->>'modus' = 'miete' AND qr.status = 'submitted' AND qr.booking_id IS NULL) AS rental_hold_pending,
         (qr.offer_email_sent_at IS NOT NULL OR (qr.source = 'n8n_email' AND qr.email_dispatch_key IS NULL
           AND qr.status IN ('approved', 'payment_pending', 'paid'))) AS email_sent,
@@ -165,7 +171,16 @@ export async function getEmailOfferIntake(fingerprint: string) {
       ORDER BY qr.id
     `,
   ])
-  return intake ? { ...(intake as EmailOfferIntake), offers: offers as LinkedOffer[] } : null
+  if (!intake) return null
+  const draftRequestIds = (intake.accepted_data as AcceptedEmailOfferData | null)?.requestIds
+  return {
+    ...(intake as EmailOfferIntake),
+    offers: offers.map((offer) => ({
+      ...offer,
+      revise_pending: Boolean(offer.manual_request_id && !offer.email_sent && draftRequestIds?.[offer.modus as "miete" | "kauf"] &&
+        draftRequestIds[offer.modus as "miete" | "kauf"] !== offer.manual_request_id),
+    })) as LinkedOffer[],
+  }
 }
 
 export async function setEmailOfferReviewClosed(fingerprint: string, closed: boolean) {

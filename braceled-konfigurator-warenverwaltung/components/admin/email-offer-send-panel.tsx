@@ -20,7 +20,7 @@ export function EmailOfferSendPanel({ fingerprint, offers }: { fingerprint: stri
   const outstanding = offers.find((offer) => offer.email_dispatch_key && (!offer.email_sent || !offer.sevdesk_synced))
   const dispatchOffers = outstanding ? offers.filter((offer) => offer.email_dispatch_key === outstanding.email_dispatch_key) : []
   const syncOnly = dispatchOffers.length > 0 && dispatchOffers.every((offer) => offer.email_sent)
-  const selectable = (offer: LinkedOffer) => offer.status === "submitted" && offer.has_pdf && !offer.email_sent && !offer.email_dispatch_key
+  const selectable = (offer: LinkedOffer) => offer.status === "submitted" && offer.has_pdf && !offer.email_sent && !offer.email_dispatch_key && !offer.revise_pending
   const selected = outstanding ? dispatchOffers : offers.filter((offer) => selectable(offer) && selectedIds.includes(offer.id))
   const recipients = [...new Set(selected.map((offer) => offer.recipient.trim().toLowerCase()))]
   const canSend = recipients.length === 1 && !!recipients[0] && (syncOnly || reviewed)
@@ -72,6 +72,7 @@ export function EmailOfferSendPanel({ fingerprint, offers }: { fingerprint: stri
                 <p className="text-sm text-muted-foreground">
                   {!offer ? "Entwurf ausstehend" : offer.email_sent ? "Versendet"
                     : offer.email_dispatch_key ? "Versand zur Bestätigung offen"
+                    : offer.revise_pending ? "PDF mit akzeptierten Daten aktualisieren"
                     : offer.has_pdf && offer.status === "submitted" ? "PDF zur Prüfung"
                     : offer.status === "submitted" ? "PDF ausstehend" : "Auftragsstatus prüfen"}
                 </p>

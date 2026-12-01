@@ -9,7 +9,7 @@ import { computeOfferExpiry } from "./angebot-annahme"
 import { sendCustomerApprovedEmail, sendTemplatedEmail, type EmailAttachment } from "./email"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
 import { getAppBaseUrl } from "./lead-auth"
-import { ensureManualOfferHold, getManualOfferConfigurationError } from "./manual-offer"
+import { emailOfferDraftIsStale, ensureManualOfferHold, getManualOfferConfigurationError } from "./manual-offer"
 import { markSevdeskOfferAsEmailed } from "./sevdesk-offer"
 import { isStripeConfigured } from "./stripe"
 import type { OfferPaymentMode, QuoteRequest } from "./types"
@@ -89,6 +89,9 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
   }
 
   if (offers.some((offer) => !offer.emailSent)) {
+    if (!reserved && (await Promise.all(ids.map(emailOfferDraftIsStale))).some(Boolean)) {
+      return { success: false, error: "Bitte zuerst die Entwurfs-PDFs mit den akzeptierten Daten aktualisieren." }
+    }
     const configurationError = getManualOfferConfigurationError("send")
     if (configurationError) return { success: false, error: configurationError }
     if (offers.some((offer) => offer.emailSent)) {

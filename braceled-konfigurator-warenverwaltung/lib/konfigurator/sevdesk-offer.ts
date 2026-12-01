@@ -29,6 +29,7 @@ type SevdeskRef = { id: number | string; objectName: string }
 
 type OrderPosPayload = {
   objectName: "OrderPos"
+  id?: string
   mapAll: true
   name: string
   quantity: number
@@ -41,7 +42,8 @@ type OrderPosPayload = {
   text?: string
 }
 
-type SevdeskOrderRef = { id: string; orderNumber: string; customerInternalNote?: string }
+type SevdeskOrderRef = { id: string; orderNumber: string; customerInternalNote?: string; status?: string | number }
+type SavedOrderPosition = { id: string; positionNumber: string | number; name: string; quantity: string | number }
 
 type SaveOrderResponse = {
   objects: {
@@ -500,6 +502,7 @@ export async function markSevdeskOfferAsEmailed(orderId: string) {
 export async function createSevdeskOrderForQuote(
   quote: QuoteRequest,
   requestedOrderNumber?: string,
+  existingOrderId?: string,
 ): Promise<{ orderId: string; orderNumber: string }> {
   if (!isSevdeskConfigured()) {
     throw new Error("SEVDESK_API_TOKEN nicht gesetzt")
@@ -530,6 +533,24 @@ export async function createSevdeskOrderForQuote(
     })))
   }
 
+  let previousPositions: SavedOrderPosition[] = []
+  if (existingOrderId) {
+    const [order, positions] = await Promise.all([
+      sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order/${existingOrderId}`),
+      sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${existingOrderId}/getPositions?limit=1000`),
+    ])
+    const draft = order.objects?.[0]
+    if (!draft || String(draft.id) !== existingOrderId || Number(draft.status) !== 100 ||
+        draft.customerInternalNote !== `Wristlink Auftrag #${quote.id}` || draft.orderNumber !== requestedOrderNumber) {
+      throw new Error("Der sevDesk-Entwurf gehört nicht zu diesem Auftrag oder wurde bereits freigegeben.")
+    }
+    previousPositions = [...(positions.objects ?? [])].sort((a, b) => Number(a.positionNumber) - Number(b.positionNumber))
+    positionen.forEach((position, index) => {
+      if (previousPositions[index]) position.id = previousPositions[index].id
+      position.optional ??= false
+    })
+  }
+
   const [contactId, contactPersonId, orderNumber] = await Promise.all([
     resolveContactId(quote),
     resolveContactPersonId(),
@@ -545,6 +566,7 @@ export async function createSevdeskOrderForQuote(
     method: "POST",
     body: JSON.stringify({
       order: {
+        ...(existingOrderId ? { id: existingOrderId } : {}),
         objectName: "Order",
         mapAll: true,
         orderNumber,
@@ -573,7 +595,22 @@ export async function createSevdeskOrderForQuote(
 
   const orderId = saved.objects?.order?.id
   const savedOrderNumber = saved.objects?.order?.orderNumber || orderNumber
-  if (!orderId) throw new Error("sevDesk Angebot wurde nicht erstellt")
+  if (!orderId) throw new Error("sevDesk Angebot wurde nicht gespeichert")
+  if (existingOrderId) {
+    if (String(orderId) !== existingOrderId || savedOrderNumber !== requestedOrderNumber) {
+      throw new Error("sevDesk hat eine andere Entwurfsreferenz zurückgegeben.")
+    }
+    for (const extra of previousPositions.slice(positionen.length)) {
+      await sevdeskJson(`OrderPos/${extra.id}`, { method: "DELETE" })
+    }
+    const verified = await sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${existingOrderId}/getPositions?limit=1000`)
+    const savedPositions = [...(verified.objects ?? [])].sort((a, b) => Number(a.positionNumber) - Number(b.positionNumber))
+    if (savedPositions.length !== positionen.length ||
+        positionen.some((position, index) => savedPositions[index].name !== position.name ||
+          Number(savedPositions[index].quantity) !== position.quantity)) {
+      throw new Error("Die sevDesk-Positionen konnten nach der Aktualisierung nicht bestätigt werden.")
+    }
+  }
 
   return { orderId: String(orderId), orderNumber: savedOrderNumber }
 }

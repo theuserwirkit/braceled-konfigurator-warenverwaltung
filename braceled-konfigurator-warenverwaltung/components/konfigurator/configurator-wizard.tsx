@@ -1456,7 +1456,7 @@ export function ConfiguratorWizard({
                   >
                     <div className="space-y-3">
                       <Label>
-                        {GRUPPEN_INFO.title}: {config.gruppen} Gruppe{config.gruppen === 1 ? "" : "n"}
+                        {config.gruppen === 1 ? "Steuerung" : GRUPPEN_INFO.title}: {config.gruppen} Gruppe{config.gruppen === 1 ? "" : "n"}
                       </Label>
                       <p className="text-xs text-muted-foreground leading-relaxed">
                         {GRUPPEN_INFO.description}
@@ -1471,8 +1471,10 @@ export function ConfiguratorWizard({
                         aria-label="Anzahl Gruppen"
                       />
                       <p className="text-xs text-muted-foreground">
-                        Je Gruppe {GRUPPEN_INFO.preisProGruppeNetto} EUR netto · max.{" "}
-                        {MAX_PHYSICAL_GROUPS} physische Lagergruppen pro Gruppe
+                        {config.gruppen === 1
+                          ? "Bei einer Gruppe entfällt die Programmierung."
+                          : `Je Gruppe ${GRUPPEN_INFO.preisProGruppeNetto} EUR netto.`}{" "}
+                        Max. {MAX_PHYSICAL_GROUPS} physische Lagergruppen pro Gruppe
                         {maxGruppen < 20
                           ? ` · bei ${config.menge} Bändern max. ${maxGruppen} Gruppen (je min. ${GRUPPEN_SLIDER_STEP} Stück)`
                           : ""}
@@ -1497,13 +1499,13 @@ export function ConfiguratorWizard({
                             <div className="rounded-md border p-3 space-y-2">
                               {groupAvailability.verfuegbar ? (
                                 <p className="text-sm text-green-700 font-medium">
-                                  Gruppenprogrammierung voraussichtlich möglich
+                                  Gruppenbestand voraussichtlich verfügbar
                                   {groupAvailability.physischeGruppen > 0 &&
                                     ` (über ${groupAvailability.physischeGruppen} physische Lagergruppe${groupAvailability.physischeGruppen === 1 ? "" : "n"})`}
                                 </p>
                               ) : (
                                 <p className="text-sm text-destructive font-medium rounded-lg border border-destructive/30 bg-destructive/5 p-3">
-                                  Gruppenprogrammierung voraussichtlich nicht vollständig möglich. Wir
+                                  Gruppenbestand voraussichtlich zu gering. Wir
                                   prüfen natürlich trotzdem, ob wir Dir helfen können.
                                 </p>
                               )}

@@ -16,7 +16,7 @@ import {
   normalizeProbedruckOption,
 } from "@/lib/konfigurator/product-info"
 import { formatVersandCarrierPhrase } from "@/lib/konfigurator/versand-dienstleister"
-import { isSevdeskConfigured, sevdeskJson } from "@/lib/konfigurator/sevdesk"
+import { isSevdeskConfigured, sevdeskFetch, sevdeskJson } from "@/lib/konfigurator/sevdesk"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
@@ -29,7 +29,6 @@ type SevdeskRef = { id: number | string; objectName: string }
 
 type OrderPosPayload = {
   objectName: "OrderPos"
-  id?: string
   mapAll: true
   name: string
   quantity: number
@@ -43,7 +42,15 @@ type OrderPosPayload = {
 }
 
 type SevdeskOrderRef = { id: string; orderNumber: string; customerInternalNote?: string; status?: string | number }
-type SavedOrderPosition = { id: string; positionNumber: string | number; name: string; quantity: string | number }
+type SavedOrderPosition = {
+  id: string
+  positionNumber: string | number
+  name: string
+  quantity: string | number
+  price: string | number
+  priceNet?: string | number | null
+  optional?: boolean | string | number
+}
 
 type SaveOrderResponse = {
   objects: {
@@ -247,15 +254,9 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
 
 function mapPricePositions(positionen: PreisPosition[], config: QuoteConfig): OrderPosPayload[] {
   const partId = getDefaultPartId()
-  const ordered = positionen.filter((p) =>
+  const visible = positionen.filter((p) =>
     p.summe > 0 || p.pos.startsWith("Versand") || p.pos.startsWith("Lieferpaket") || p.pos === getProbedruckLabel("kostenfrei"))
-  const packageIndex = ordered.findIndex((p) => p.pos.startsWith("Lieferpaket "))
-  if (packageIndex >= 0 && ordered.some((p) => p.pos.startsWith("Versand "))) {
-    const [deliveryPackage] = ordered.splice(packageIndex, 1)
-    const shippingIndex = ordered.findIndex((p) => p.pos.startsWith("Versand "))
-    ordered.splice(shippingIndex, 0, deliveryPackage)
-  }
-  return ordered.map((p, index) => {
+  return visible.map((p, index) => {
     const quantity = p.menge > 0 ? p.menge : 1
     const unitPrice = p.menge > 0 ? p.einzel : p.summe
     const text = buildPositionText(p.pos, config)
@@ -337,7 +338,7 @@ function buildHeadText(quote: QuoteRequest, optionalPrintPrice?: number): string
   }
   const probedruckLabel = getProbedruckLabel(normalizeProbedruckOption(config))
   if (probedruckLabel) konfiguration.push(`Probedruck: ${probedruckLabel}`)
-  if ((config.gruppen ?? 0) > 0) {
+  if ((config.gruppen ?? 0) > 1) {
     konfiguration.push(`Gruppenprogrammierung: ${config.gruppen} Gruppe(n)`)
   }
   if (config.station && config.station !== "keine") {
@@ -518,6 +519,27 @@ export async function markSevdeskOfferAsEmailed(orderId: string) {
   })
 }
 
+async function loadSevdeskOrderPositions(orderId: string): Promise<SavedOrderPosition[]> {
+  const { objects } = await sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${orderId}/getPositions?limit=1000`)
+  return [...(objects ?? [])].sort((a, b) => Number(a.positionNumber) - Number(b.positionNumber))
+}
+
+function sevdeskPositionsMatch(expected: OrderPosPayload[], actual: SavedOrderPosition[]) {
+  return actual.length === expected.length && expected.every((position, index) => {
+    const saved = actual[index]
+    const optional = saved.optional === true || String(saved.optional) === "1"
+    return Number(saved.positionNumber) === position.positionNumber && saved.name === position.name &&
+      Number(saved.quantity) === position.quantity && optional === Boolean(position.optional) &&
+      Math.round(Number(saved.priceNet ?? saved.price) * 100) === Math.round(position.price * 100)
+  })
+}
+
+async function deleteSevdeskPositions(positions: SavedOrderPosition[]) {
+  for (const { id } of positions) {
+    await sevdeskFetch(`OrderPos/${encodeURIComponent(id)}`, { method: "DELETE" })
+  }
+}
+
 export async function createSevdeskOrderForQuote(
   quote: QuoteRequest,
   requestedOrderNumber?: string,
@@ -543,37 +565,40 @@ export async function createSevdeskOrderForQuote(
     if (!printPrice.gueltig) throw new Error("Optionaler Logo-Druck konnte nicht kalkuliert werden")
     const printPositions = printPrice.positionen.filter((position) => position.pos.startsWith("Druck –"))
     optionalPrintPrice = printPositions.reduce((sum, position) => sum + position.summe, 0)
-    const offset = positionen.length
-    positionen.push(...mapPricePositions(printPositions, printConfig).map((position, index) => ({
+    positionen.push(...mapPricePositions(printPositions, printConfig).map((position) => ({
       ...position,
       name: `Optional: ${position.name}`,
       optional: true,
-      positionNumber: offset + index,
     })))
   }
 
-  let previousPositions: SavedOrderPosition[] = []
+  const isDelivery = (name: string) => name.startsWith("Lieferpaket ")
+  const isShipping = (name: string) => name.startsWith("Versand ")
+  const orderedPositions = [
+    ...positionen.filter(({ name }) => !isDelivery(name) && !isShipping(name)),
+    ...positionen.filter(({ name }) => isDelivery(name)),
+    ...positionen.filter(({ name }) => isShipping(name)),
+  ].map((position, positionNumber) => ({ ...position, positionNumber }))
+
+  let previousIds = new Set<string>()
   if (existingOrderId) {
     const [order, positions] = await Promise.all([
       sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order/${existingOrderId}`),
-      sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${existingOrderId}/getPositions?limit=1000`),
+      loadSevdeskOrderPositions(existingOrderId),
     ])
     const draft = order.objects?.[0]
     if (!draft || String(draft.id) !== existingOrderId || Number(draft.status) !== 100 ||
         draft.customerInternalNote !== `Wristlink Auftrag #${quote.id}` || draft.orderNumber !== requestedOrderNumber) {
       throw new Error("Der sevDesk-Entwurf gehört nicht zu diesem Auftrag oder wurde bereits freigegeben.")
     }
-    previousPositions = [...(positions.objects ?? [])].sort((a, b) => Number(a.positionNumber) - Number(b.positionNumber))
-    positionen.forEach((position, index) => {
-      if (previousPositions[index]) position.id = previousPositions[index].id
-      position.optional ??= false
-    })
+    // Existing order positions can retain their previously stored unit prices.
+    previousIds = new Set(positions.map(({ id }) => String(id)))
   }
 
   const [contactId, contactPersonId, orderNumber] = await Promise.all([
     resolveContactId(quote),
     resolveContactPersonId(),
-      requestedOrderNumber ?? getNextSevdeskOfferNumber(),
+    requestedOrderNumber ?? getNextSevdeskOfferNumber(),
   ])
 
   const orderDate = new Date().toLocaleDateString("de-DE")
@@ -608,7 +633,7 @@ export async function createSevdeskOrderForQuote(
         showNet: true,
         customerInternalNote: `Wristlink Auftrag #${quote.id}`,
       },
-      orderPosSave: positionen,
+      orderPosSave: orderedPositions,
     }),
   })
 
@@ -619,15 +644,16 @@ export async function createSevdeskOrderForQuote(
     if (String(orderId) !== existingOrderId || savedOrderNumber !== requestedOrderNumber) {
       throw new Error("sevDesk hat eine andere Entwurfsreferenz zurückgegeben.")
     }
-    for (const extra of previousPositions.slice(positionen.length)) {
-      await sevdeskJson(`OrderPos/${extra.id}`, { method: "DELETE" })
+    const stored = await loadSevdeskOrderPositions(existingOrderId)
+    const newPositions = stored.filter(({ id }) => !previousIds.has(String(id)))
+    const positionError = "sevDesk hat Positionsfolge, Mengen oder Einzelpreise abweichend gespeichert."
+    if (!sevdeskPositionsMatch(orderedPositions, newPositions)) {
+      await deleteSevdeskPositions(newPositions)
+      throw new Error(positionError)
     }
-    const verified = await sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${existingOrderId}/getPositions?limit=1000`)
-    const savedPositions = [...(verified.objects ?? [])].sort((a, b) => Number(a.positionNumber) - Number(b.positionNumber))
-    if (savedPositions.length !== positionen.length ||
-        positionen.some((position, index) => savedPositions[index].name !== position.name ||
-          Number(savedPositions[index].quantity) !== position.quantity)) {
-      throw new Error("Die sevDesk-Positionen konnten nach der Aktualisierung nicht bestätigt werden.")
+    await deleteSevdeskPositions(stored.filter(({ id }) => previousIds.has(String(id))))
+    if (!sevdeskPositionsMatch(orderedPositions, await loadSevdeskOrderPositions(existingOrderId))) {
+      throw new Error(positionError)
     }
   }
 

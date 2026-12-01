@@ -6,6 +6,7 @@ const testCases = [
   { produkt: "armband", modus: "miete", menge: 500, druck: false, gruppen: 0, station: "eco", stationModus: "miete", lieferzeit: "express", land: "DE" },
   { produkt: "armband", modus: "kauf", menge: 300, druck: false, gruppen: 0, station: "eco", stationModus: "kauf", lieferzeit: "standard", land: "DE" },
   { produkt: "armband", modus: "kauf", menge: 500, druck: false, gruppen: 2, station: "pro", stationModus: "miete", lieferzeit: "standard", land: "DE" },
+  { produkt: "armband", modus: "kauf", menge: 500, druck: false, gruppen: 1, station: "pro", stationModus: "miete", lieferzeit: "standard", land: "DE" },
   { produkt: "licht", modus: "miete", menge: 150, druck: false, gruppen: 0, station: "keine", stationModus: "miete", lieferzeit: "hyperexpress", land: "DE", expectInvalid: true },
   { produkt: "armband", modus: "miete", menge: 75, druck: false, gruppen: 0, station: "keine", stationModus: "miete", lieferzeit: "standard", land: "DE" },
   { produkt: "armband", modus: "kauf", menge: 300, druck: false, gruppen: 0, station: "pro", stationModus: "kauf", lieferzeit: "standard", land: "DE" },
@@ -33,7 +34,7 @@ function jsReference(input: typeof testCases[0]) {
   const spalte = modus === "kauf" ? 2 : 3
   const stueck = tier(PREISE_FULL[produkt], menge, spalte)!
   let netto = menge * stueck
-  if (input.gruppen > 0) netto += input.gruppen * 65
+  if (input.gruppen > 1) netto += input.gruppen * 65
   const lieferpaketPreis: Record<string, number> = {
     standard: 0,
     express: 349,
@@ -58,6 +59,14 @@ for (const input of testCases) {
     continue
   }
   if (ts.gueltig && js.gueltig) {
+    const positions = ts.positionen
+    const hasProgramming = positions.some(({ pos }) => pos === "Gruppenprogrammierung")
+    const hasDeliveryAtEnd = positions.at(-2)?.pos.startsWith("Lieferpaket ") && positions.at(-1)?.pos.startsWith("Versand ")
+    if (hasProgramming !== (input.gruppen > 1) || !hasDeliveryAtEnd) {
+      console.error("FAIL positions", input, positions)
+      failed++
+      continue
+    }
     if (ts.gesamt_netto !== js.gesamt_netto || ts.gesamt_brutto !== js.gesamt_brutto) {
       console.error("FAIL sums", input, ts, js)
       failed++

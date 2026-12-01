@@ -253,14 +253,6 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
     })
   }
 
-  const paketPreis = LIEFERPAKET_PREIS[lieferpaket as Lieferpaket]
-  positionen.push({
-    pos: `Lieferpaket ${getLieferpaketLabel(lieferpaket as Lieferpaket)}`,
-    menge: 1,
-    einzel: paketPreis,
-    summe: paketPreis,
-  })
-
   if (flexRueckgabe) {
     positionen.push({
       pos: "Flex-Rückgabe",
@@ -270,7 +262,7 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
     })
   }
 
-  if (gruppen > 0) {
+  if (gruppen > 1) {
     positionen.push({
       pos: "Gruppenprogrammierung",
       menge: gruppen,
@@ -292,16 +284,6 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
       summe: stationPreis,
     })
   }
-
-  const versandPreis = VERSAND[land] ?? 0
-  positionen.push({
-    pos: VERSAND_NACH_ABSPRACHE.has(land)
-      ? `Versand ${land} (nach Absprache)`
-      : `Versand ${land}`,
-    menge: 1,
-    einzel: versandPreis,
-    summe: versandPreis,
-  })
 
   if (techniker && technikerTage >= 1) {
     positionen.push({
@@ -342,6 +324,24 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
       summe: VORPROGRAMMIERT_INFO.preisNetto,
     })
   }
+
+  const paketPreis = LIEFERPAKET_PREIS[lieferpaket as Lieferpaket]
+  positionen.push({
+    pos: `Lieferpaket ${getLieferpaketLabel(lieferpaket as Lieferpaket)}`,
+    menge: 1,
+    einzel: paketPreis,
+    summe: paketPreis,
+  })
+
+  const versandPreis = VERSAND[land] ?? 0
+  positionen.push({
+    pos: VERSAND_NACH_ABSPRACHE.has(land)
+      ? `Versand ${land} (nach Absprache)`
+      : `Versand ${land}`,
+    menge: 1,
+    einzel: versandPreis,
+    summe: versandPreis,
+  })
 
   const gesamt_netto = eur(positionen.reduce((s, p) => s + p.summe, 0))
   const mwst_19 = eur(gesamt_netto * 0.19)

@@ -234,7 +234,7 @@ export const STATION_DETAIL: Record<"eco" | "pro", StationDetail> = {
     ],
     limitations: [
       "Nur zur Miete verfügbar (kein Kauf).",
-      "Gruppenprogrammierung: 65 EUR netto pro Gruppe.",
+      "Ab zwei Gruppen kostet die Programmierung 65 EUR netto je Gruppe.",
     ],
     idealFor: "Große Shows, Konzerte, Corporate Events mit synchronen Lichteffekten und Gruppeneinteilung.",
   },

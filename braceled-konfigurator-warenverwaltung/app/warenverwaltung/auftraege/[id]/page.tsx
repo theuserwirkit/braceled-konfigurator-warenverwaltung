@@ -21,7 +21,7 @@ import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, Mail } from "lucide-react"
 import { AuftragDetailView } from "@/components/admin/auftrag-detail-view"
 import { AuftragInfoTab } from "@/components/admin/auftrag-info-tab"
 import { getQuoteStatusLabel, SOURCE_LABELS, statusBadgeVariant } from "@/lib/konfigurator/quote-status"
@@ -29,6 +29,7 @@ import { loadPackingSheetForQuote } from "@/lib/konfigurator/packing-sheet-loade
 import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status"
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
+import { EMAIL_OFFER_INBOX, emailFingerprintPattern, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { ManualOfferReview } from "@/components/admin/manual-quote-form"
 
 export const dynamic = "force-dynamic"
@@ -49,6 +50,9 @@ export default async function AuftragDetailPage({
 
   const [quote, quoteStats] = await Promise.all([getQuoteById(quoteId), getQuoteRequestStats()])
   if (!quote) notFound()
+
+  const emailFingerprint = userCanAdmin && quote.external_ref && isForwardedEmailReference(quote.external_ref)
+    ? getEmailFingerprint(quote.external_ref) : null
 
   const config = quote.config_json ?? ({} as NonNullable<typeof quote.config_json>)
 
@@ -168,6 +172,11 @@ export default async function AuftragDetailPage({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {emailFingerprint && emailFingerprintPattern.test(emailFingerprint) && (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`${EMAIL_OFFER_INBOX}/${emailFingerprint}`}><Mail /> Zur E-Mail-Anfrage</Link>
+              </Button>
+            )}
             <Badge variant="outline">{SOURCE_LABELS[quote.source]}</Badge>
             <Badge variant={statusBadgeVariant(quote.status)}>
               {getQuoteStatusLabel(quote)}

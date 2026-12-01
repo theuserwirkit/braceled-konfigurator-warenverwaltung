@@ -8,7 +8,7 @@ import { createQuoteHoldBooking, linkQuoteToBooking } from "@/lib/actions/quote-
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { createQuoteWithHold, getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
-import { forwardedEmailReference } from "./email-offer-reference"
+import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, workdaysUntilEvent } from "./lieferpaket"
 import { checkGroupProgrammingAvailability } from "./group-allocation"
 import { gruppenVerteilungGueltig, normalizeGruppenGroessen } from "./gruppen-config"
@@ -26,7 +26,7 @@ import type { QuoteConfig, QuoteRequest } from "./types"
 const optionalText = (max: number) => z.string().trim().max(max).nullish()
 
 export const forwardedEmailSchema = z.object({
-  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  fingerprint: z.string().regex(emailFingerprintPattern),
   email: z.string().trim().toLowerCase().max(255).pipe(z.email()).nullish(),
   subject: z.string().trim().max(500),
   review: z.array(z.string().trim().min(1).max(300)).max(12).default([]),
@@ -62,25 +62,91 @@ export const forwardedEmailSchema = z.object({
 type ForwardedEmail = z.infer<typeof forwardedEmailSchema>
 type IntakeStatus = "preparing" | "needs_review" | "ready" | "error"
 
-export async function listOpenEmailOfferIntakes() {
+export type EmailOfferFields = ForwardedEmail["config"]
+
+type EmailOfferIntake = {
+  subject: string
+  customer_email: string | null
+  reasons: string[]
+  external_ref: string
+  status: IntakeStatus
+  extracted_config: EmailOfferFields
+  review_closed_at: string | null
+  created_at: string
+}
+
+type LinkedOffer = {
+  id: number
+  modus: "kauf" | "miete"
+  sevdesk_order_number: string | null
+  has_pdf: boolean
+}
+
+const reviewFilter = `review_closed_at IS NULL AND (
+  status IN ('needs_review', 'error') OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes')
+)`
+const closedFilter = "review_closed_at IS NOT NULL OR status = 'ready'"
+
+export async function countOpenEmailOfferIntakes() {
+  const [row] = await getDb().query(`SELECT COUNT(*)::int AS count FROM email_offer_intakes WHERE ${reviewFilter}`)
+  return Number(row.count)
+}
+
+export async function listEmailOfferIntakes(closed: boolean, offset: number, limit: number) {
+  return await getDb().query(`
+    SELECT intake.*, (
+      SELECT COUNT(*)::int FROM quote_requests AS quote
+      WHERE quote.external_ref = intake.external_ref AND quote.source IN ('manual', 'n8n_email')
+        AND quote.archived_at IS NULL AND quote.status NOT IN ('cancelled', 'expired')
+    ) AS offer_count
+    FROM (
+      SELECT subject, customer_email, external_ref, extracted_config, created_at, status
+      FROM email_offer_intakes WHERE ${closed ? closedFilter : reviewFilter}
+      ORDER BY created_at DESC, external_ref LIMIT $1 OFFSET $2
+    ) AS intake
+    ORDER BY created_at DESC, external_ref
+  `, [limit, offset]) as (
+    Pick<EmailOfferIntake, "subject" | "customer_email" | "external_ref" | "extracted_config" | "created_at" | "status"> &
+    { offer_count: number }
+  )[]
+}
+
+export async function getEmailOfferIntake(fingerprint: string) {
+  if (!emailFingerprintPattern.test(fingerprint)) return null
+  const reference = forwardedEmailReference(fingerprint)
   const sql = getDb()
-  const rows = await sql`
-    SELECT subject, customer_email,
-      CASE WHEN status = 'preparing' THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
-      quote_id, external_ref, CASE WHEN status = 'preparing' THEN 'error' ELSE status END AS status
-    FROM email_offer_intakes
-    WHERE status IN ('needs_review', 'error')
-      OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes')
-    ORDER BY updated_at DESC LIMIT 25
-  `
-  return rows as {
-    subject: string
-    customer_email: string | null
-    reasons: string[]
-    quote_id: number | null
-    external_ref: string
-    status: "needs_review" | "error"
-  }[]
+  const [[intake], offers] = await Promise.all([
+    sql`
+      SELECT subject, customer_email, external_ref, extracted_config, created_at, review_closed_at,
+        CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+          THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
+        CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+          THEN 'error' ELSE status END AS status
+      FROM email_offer_intakes WHERE external_ref = ${reference}
+    `,
+    sql`
+      SELECT id, config_json->>'modus' AS modus, sevdesk_order_number, offer_pdf_filename IS NOT NULL AS has_pdf
+      FROM quote_requests WHERE external_ref = ${reference} AND source IN ('manual', 'n8n_email')
+        AND archived_at IS NULL AND status NOT IN ('cancelled', 'expired')
+      ORDER BY id
+    `,
+  ])
+  return intake ? { ...(intake as EmailOfferIntake), offers: offers as LinkedOffer[] } : null
+}
+
+export async function setEmailOfferReviewClosed(fingerprint: string, closed: boolean) {
+  if (!emailFingerprintPattern.test(fingerprint)) return
+  const reference = forwardedEmailReference(fingerprint)
+  await withInteractiveTransaction(async (query) => {
+    await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [reference])
+    await query(`
+      UPDATE email_offer_intakes SET review_closed_at = CASE WHEN $2 THEN COALESCE(review_closed_at, NOW()) ELSE NULL END
+      WHERE external_ref = $1 AND status <> 'ready'
+    `, [reference, closed])
+  })
+  revalidatePath("/warenverwaltung/auftraege")
+  revalidatePath(EMAIL_OFFER_INBOX)
+  revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
 }
 
 export async function retryEmailOfferIntake(externalRef: string) {
@@ -88,6 +154,7 @@ export async function retryEmailOfferIntake(externalRef: string) {
   const [row] = await sql`
     SELECT subject, customer_email, extracted_config
     FROM email_offer_intakes WHERE external_ref = ${externalRef}
+      AND review_closed_at IS NULL
       AND (status = 'error' OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'))
   `
   if (!row) return
@@ -223,9 +290,19 @@ export async function importForwardedEmail(input: ForwardedEmail) {
     if (!lock?.acquired) return { status: "busy" as const }
 
     const [existingIntake] = await sql`
-      SELECT status, quote_id FROM email_offer_intakes WHERE external_ref = ${externalRef}
+      SELECT status, quote_id, review_closed_at FROM email_offer_intakes WHERE external_ref = ${externalRef}
     `
     if (existingIntake?.status === "ready") return { status: "ready" as const, quoteId: existingIntake.quote_id as number | null }
+    if (existingIntake?.review_closed_at) return { status: "needs_review" as const }
+
+    if (existingIntake) {
+      const [manualDraft] = await sql`
+        SELECT id FROM quote_requests WHERE source = 'manual' AND external_ref = ${externalRef}
+          AND archived_at IS NULL AND status NOT IN ('cancelled', 'expired') LIMIT 1
+      `
+      if (manualDraft) return { status: "needs_review" as const, quoteId: Number(manualDraft.id) }
+    }
+
 
     await sql`
       INSERT INTO email_offer_intakes (external_ref, subject, customer_email, extracted_config)
@@ -242,6 +319,8 @@ export async function importForwardedEmail(input: ForwardedEmail) {
         WHERE external_ref = ${externalRef}
       `
       revalidatePath("/warenverwaltung/auftraege")
+      revalidatePath(EMAIL_OFFER_INBOX)
+      revalidatePath(`${EMAIL_OFFER_INBOX}/${input.fingerprint}`)
       if (quoteId) revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
       return { status, quoteId, reasons }
     }

@@ -10,13 +10,14 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/hooks/use-toast"
-import { equalSplitToMenge, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
+import { equalSplitToMenge, gruppenVerteilungGueltig, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
 import { applyLieferpaket, firstAllowedLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, LIEFERPAKET_OPTIONS, workdaysUntilEvent, type Lieferpaket } from "@/lib/konfigurator/lieferpaket"
 import {
   getDruckArtOptions, getProbedruckOptions, LIEFERLAND_OPTIONS, MAX_MENGE, MENGE_STEP, MIN_MENGE,
   PRODUCT_OPTIONS, STATION_OPTIONS, SZENARIO_OPTIONS, TECHNIKER_STEUERPULT_OPTIONS,
   TEXTILBAND_MAX_GRUPPEN, VARIANTE_OPTIONS, type DruckArt, type ProbedruckOption,
 } from "@/lib/konfigurator/product-info"
+import type { EmailOfferFields } from "@/lib/konfigurator/email-offer-intake"
 import type { OfferPaymentMode, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
 
@@ -115,28 +116,41 @@ export function ManualOfferReview({ quoteId, status, recipient }: {
   )
 }
 
-export function ManualQuoteForm({ stripeConfigured, configurationError }: {
+export function ManualQuoteForm({ stripeConfigured, configurationError, emailPrefill }: {
   stripeConfigured: boolean
   configurationError: string | null
+  emailPrefill?: {
+    fingerprint: string
+    config: EmailOfferFields
+    email: string | null
+    modus: "kauf" | "miete"
+    subject: string
+    reasons: string[]
+  }
 }) {
+  const extracted = emailPrefill?.config
+  const scenario = extracted?.szenario?.trim()
+  const scenarioOption = SZENARIO_OPTIONS.find(({ value, label }) => value === scenario || label === scenario)
   const router = useRouter()
   const requestId = useRef<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState<OfferResult | null>(null)
-  const [produkt, setProdukt] = useState("armband")
-  const [modus, setModus] = useState("miete")
-  const [variante, setVariante] = useState("standard")
-  const [menge, setMenge] = useState("300")
-  const [von, setVon] = useState("")
-  const [station, setStation] = useState("keine")
-  const [ecoModus, setEcoModus] = useState("miete")
-  const [gruppen, setGruppen] = useState(1)
-  const [druck, setDruck] = useState<"none" | DruckArt>("none")
-  const [probedruckOption, setProbedruck] = useState<ProbedruckOption>("none")
-  const [druckTextilband, setDruckTextilband] = useState(false)
-  const [paket, setPaket] = useState<Lieferpaket>("regulaer")
-  const [flex, setFlex] = useState(false)
-  const [land, setLand] = useState("DE")
+  const [produkt, setProdukt] = useState(emailPrefill ? (products.some(({ value }) => value === extracted?.produkt) ? extracted?.produkt ?? "" : "") : "armband")
+  const [modus, setModus] = useState<string>(emailPrefill?.modus ?? "miete")
+  const [variante, setVariante] = useState<string>(extracted?.variante ?? "standard")
+  const [menge, setMenge] = useState(emailPrefill ? String(extracted?.menge ?? "") : "300")
+  const [von, setVon] = useState(extracted?.von ?? "")
+  const [station, setStation] = useState<string>(extracted?.station ?? "keine")
+  const [ecoModus, setEcoModus] = useState<string>(extracted?.stationModus ?? emailPrefill?.modus ?? "miete")
+  const [gruppen, setGruppen] = useState(extracted?.gruppen ?? 1)
+  const [druck, setDruck] = useState<"none" | DruckArt>(extracted?.druck ? extracted.druckArt ?? "none" : "none")
+  const [probedruckOption, setProbedruck] = useState<ProbedruckOption>(extracted?.probedruckOption ?? "none")
+  const [druckTextilband, setDruckTextilband] = useState(extracted?.druckTextilband ?? false)
+  const [paket, setPaket] = useState<Lieferpaket>(extracted?.lieferpaket ?? "regulaer")
+  const [flex, setFlex] = useState(extracted?.flexRueckgabe ?? false)
+  const [land, setLand] = useState<string>(
+    extracted?.land ? (LIEFERLAND_OPTIONS.some(({ value }) => value === extracted.land) ? extracted.land : "") : "DE",
+  )
   const [techniker, setTechniker] = useState(false)
   const [technikerTage, setTechnikerTage] = useState("1")
   const [technikerKm, setTechnikerKm] = useState("")
@@ -149,6 +163,9 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
   const print = modus === "kauf" ? druck : "none"
   const groupLimit = Math.max(1, Math.min(maxGruppenAnzahl(amount), textil ? TEXTILBAND_MAX_GRUPPEN : 20))
   const groupCount = pro ? Math.max(1, Math.min(gruppen, groupLimit)) : 0
+  const extractedSizes = extracted?.gruppenGroessen
+  const groupSizes = extractedSizes?.length === groupCount && gruppenVerteilungGueltig(extractedSizes, amount)
+    ? extractedSizes : equalSplitToMenge(Math.min(MAX_MENGE, amount), groupCount)
   const daysToEvent = von ? workdaysUntilEvent(von) : null
   const deliveryPackage = isLieferpaketAllowed(paket, daysToEvent) ? paket : (firstAllowedLieferpaket(daysToEvent) ?? paket)
   const flexAvailable = modus === "miete" && isFlexRueckgabeAllowed(daysToEvent, deliveryPackage)
@@ -165,7 +182,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
     vorprogrammiertZusenden: pro && vorprogrammiertZusenden,
   }
   const price = rechnePreis(config)
-  const sendReady = !configurationError && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
+  const sendReady = !configurationError && Boolean(land) && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -179,6 +196,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
     try {
       const result = await submitOffer({
         requestId: requestId.current, email: field("email"), notes: field("notes"), paymentMode,
+        emailFingerprint: emailPrefill?.fingerprint,
         config: {
           ...config,
           kontaktName: field("kontaktName"), kontaktFirma: field("kontaktFirma"),
@@ -206,17 +224,29 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
   return (
     <form onSubmit={handleSubmit} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]">
       <fieldset disabled={submitting || Boolean(failure?.quoteId)} className="grid min-w-0 gap-5">
+        {emailPrefill && (
+          <Alert>
+            <AlertDescription className="block">
+              <p className="break-words font-medium text-foreground">{emailPrefill.subject || "E-Mail ohne Betreff"}</p>
+              {emailPrefill.reasons.length > 0 && (
+                <ul className="mt-2 list-disc space-y-1 pl-4">
+                  {emailPrefill.reasons.map((reason, index) => <li key={index}>{reason}</li>)}
+                </ul>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
         <Card>
           <CardHeader><CardTitle>Kunde</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
-            <Field label="Firma"><Input name="kontaktFirma" required maxLength={200} /></Field>
-            <Field label="Ansprechpartner"><Input name="kontaktName" required maxLength={200} /></Field>
-            <Field label="E-Mail für den Angebotsversand"><Input name="email" type="email" required maxLength={255} /></Field>
-            <Field label="Telefon"><Input name="kontaktTelefon" type="tel" required maxLength={50} /></Field>
-            <Field label="Straße und Hausnummer"><Input name="kontaktStrasse" required maxLength={300} /></Field>
+            <Field label="Firma"><Input name="kontaktFirma" defaultValue={extracted?.kontaktFirma ?? undefined} required maxLength={200} /></Field>
+            <Field label="Ansprechpartner"><Input name="kontaktName" defaultValue={extracted?.kontaktName ?? undefined} required maxLength={200} /></Field>
+            <Field label="E-Mail für den Angebotsversand"><Input name="email" defaultValue={emailPrefill?.email ?? undefined} type="email" required maxLength={255} /></Field>
+            <Field label="Telefon"><Input name="kontaktTelefon" defaultValue={extracted?.kontaktTelefon ?? undefined} type="tel" required maxLength={50} /></Field>
+            <Field label="Straße und Hausnummer"><Input name="kontaktStrasse" defaultValue={extracted?.kontaktStrasse ?? undefined} required maxLength={300} /></Field>
             <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
-              <Field label="Firmen-PLZ"><Input name="kontaktPlz" inputMode="numeric" pattern="[0-9]{5}" maxLength={5} required /></Field>
-              <Field label="Ort"><Input name="kontaktOrt" required maxLength={200} /></Field>
+              <Field label="Firmen-PLZ"><Input name="kontaktPlz" defaultValue={extracted?.kontaktPlz ?? undefined} inputMode="numeric" pattern="[0-9]{5}" maxLength={5} required /></Field>
+              <Field label="Ort"><Input name="kontaktOrt" defaultValue={extracted?.kontaktOrt ?? undefined} required maxLength={200} /></Field>
             </div>
           </CardContent>
         </Card>
@@ -224,11 +254,17 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
         <Card>
           <CardHeader><CardTitle>Veranstaltung und Lieferung</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
-            <Field label="Veranstaltungsart"><select name="szenario" className={selectClass} defaultValue="corporate"><Options options={SZENARIO_OPTIONS} /></select></Field>
-            <Field label="Veranstaltungsadresse"><Input name="technikerAdresse" required maxLength={500} /></Field>
+            <Field label="Veranstaltungsart">
+              <select name="szenario" className={selectClass} defaultValue={scenarioOption?.value ?? scenario ?? (emailPrefill ? "" : "corporate")} required>
+                {emailPrefill && <option value="">Bitte auswählen</option>}
+                {scenario && !scenarioOption && <option value={scenario}>{scenario}</option>}
+                <Options options={SZENARIO_OPTIONS} />
+              </select>
+            </Field>
+            <Field label="Veranstaltungsadresse"><Input name="technikerAdresse" defaultValue={extracted?.veranstaltungsort ?? undefined} required maxLength={500} /></Field>
             <Field label="Eventbeginn"><Input type="date" required value={von} onChange={(event) => setVon(event.target.value)} /></Field>
-            <Field label="Eventende (optional)"><Input type="date" name="bis" min={von || undefined} /></Field>
-            <Field label="Lieferland"><select className={selectClass} value={land} onChange={(event) => setLand(event.target.value)}><Options options={LIEFERLAND_OPTIONS} /></select></Field>
+            <Field label="Eventende (optional)"><Input type="date" name="bis" defaultValue={extracted?.bis ?? undefined} min={von || undefined} /></Field>
+            <Field label="Lieferland"><select className={selectClass} value={land} onChange={(event) => setLand(event.target.value)} required>{emailPrefill && <option value="">Bitte auswählen</option>}<Options options={LIEFERLAND_OPTIONS} /></select></Field>
             <Field label="Lieferpaket">
               <select className={selectClass} value={deliveryPackage} onChange={(event) => setPaket(event.target.value as Lieferpaket)}>
                 {LIEFERPAKET_OPTIONS.map((item) => <option key={item.value} value={item.value} disabled={!isLieferpaketAllowed(item.value, daysToEvent)}>{item.label}</option>)}
@@ -245,7 +281,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
         <Card>
           <CardHeader><CardTitle>Produkt und Druck</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
-            <Field label="Produkt"><select className={selectClass} value={produkt} onChange={(event) => setProdukt(event.target.value)}><Options options={products} /></select></Field>
+            <Field label="Produkt"><select className={selectClass} value={produkt} onChange={(event) => setProdukt(event.target.value)} required>{emailPrefill && <option value="">Bitte auswählen</option>}<Options options={products} /></select></Field>
             <Field label="Miete oder Kauf"><select className={selectClass} value={modus} onChange={(event) => setModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>
             <Field label="Menge"><Input type="number" value={menge} onChange={(event) => setMenge(event.target.value)} min={MIN_MENGE} max={MAX_MENGE} step={MENGE_STEP} required /></Field>
             {!textil && <Field label="Variante"><select className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
@@ -270,7 +306,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
             {pro && <>
               <Field label="Anzahl Gruppen"><Input type="number" min={1} max={groupLimit} value={groupCount} onChange={(event) => setGruppen(event.target.valueAsNumber || 1)} required /></Field>
               <div key={`${groupCount}-${amount}`} className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-4">
-                {equalSplitToMenge(Math.min(MAX_MENGE, amount), groupCount).map((size, index) => (
+                {groupSizes.map((size, index) => (
                   <Field key={index} label={`Gruppe ${index + 1}`}><Input type="number" name="gruppengroesse" min={50} max={MAX_MENGE} step={50} defaultValue={size} required /></Field>
                 ))}
               </div>
@@ -288,7 +324,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
 
         <Card>
           <CardHeader><CardTitle>Interne Notizen</CardTitle></CardHeader>
-          <CardContent><Textarea aria-label="Interne Notizen" name="notes" maxLength={5000} rows={3} /></CardContent>
+          <CardContent><Textarea aria-label="Interne Notizen" name="notes" defaultValue={emailPrefill ? [`Weitergeleitete Anfrage · ${emailPrefill.subject || "E-Mail ohne Betreff"}`, ...emailPrefill.reasons].join("\n") : undefined} maxLength={5000} rows={3} /></CardContent>
         </Card>
       </fieldset>
 

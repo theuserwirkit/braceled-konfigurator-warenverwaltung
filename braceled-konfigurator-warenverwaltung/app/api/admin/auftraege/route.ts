@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { canEdit, getUser } from "@/lib/auth"
+import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { createManualOfferDraft, processManualOffer } from "@/lib/konfigurator/manual-offer"
 
 const existingOfferSchema = z.discriminatedUnion("action", [
@@ -27,6 +27,9 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (payload && typeof payload === "object" && "emailFingerprint" in payload && !(await canAdmin(user))) {
+      return Response.json({ success: false, error: "Keine Berechtigung für E-Mail-Anfragen." }, { status: 403 })
+    }
     const existing = existingOfferSchema.safeParse(payload)
     if (!existing.success && payload && typeof payload === "object" && "action" in payload) {
       return Response.json({ success: false, error: "Bitte bestätige zuerst die Angebotsprüfung." }, { status: 422 })

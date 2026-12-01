@@ -1,5 +1,5 @@
 import Link from "next/link"
-import { Suspense } from "react"
+import { Mail } from "lucide-react"
 import { redirect } from "next/navigation"
 import { canEdit, getUser, canAdmin } from "@/lib/auth"
 import { expireStaleQuotes } from "@/lib/quotes-internal"
@@ -7,7 +7,9 @@ import { getQuoteRequestStats, listPriorityFulfillmentOrders, listQuoteRequests 
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { QuotesListPanel } from "@/components/dashboard/quotes-list-panel"
 import { Button } from "@/components/ui/button"
-import { EmailOfferReview } from "@/components/admin/email-offer-review"
+import { Badge } from "@/components/ui/badge"
+import { countOpenEmailOfferIntakes } from "@/lib/konfigurator/email-offer-intake"
+import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
 export const dynamic = "force-dynamic"
@@ -35,12 +37,13 @@ export default async function AuftraegePage({
   if (sourceFilter && sourceFilter !== "all") quoteFilters.source = sourceFilter
   if (statusFilter && statusFilter !== "all") quoteFilters.status = statusFilter
 
-  const [_, stats, quotes, priorityOrders, quoteStats] = await Promise.all([
+  const [_, stats, quotes, priorityOrders, quoteStats, openEmails] = await Promise.all([
     expireStaleQuotes(),
     getQuoteRequestStats({ skipExpire: true, archived: showArchived }),
     listQuoteRequests(quoteFilters, { skipExpire: true, tableView: true, limit: 100 }),
     showArchived ? Promise.resolve([]) : listPriorityFulfillmentOrders(3),
     getQuoteRequestStats({ skipExpire: true }),
+    userCanAdmin ? countOpenEmailOfferIntakes() : Promise.resolve(0),
   ])
 
   return (
@@ -59,10 +62,14 @@ export default async function AuftraegePage({
         </Button>
       )}
     >
-      {userCanAdmin && !showArchived && (
-        <Suspense fallback={null}>
-          <EmailOfferReview />
-        </Suspense>
+      {userCanAdmin && (
+        <div className="mb-4 flex">
+          <Button asChild variant="outline">
+            <Link href={EMAIL_OFFER_INBOX}>
+              <Mail aria-hidden="true" /> E-Mail-Anfragen <Badge variant="secondary">{openEmails} offen</Badge>
+            </Link>
+          </Button>
+        </div>
       )}
       <QuotesListPanel
         quotes={quotes}

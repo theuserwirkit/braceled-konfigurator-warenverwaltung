@@ -13,6 +13,7 @@ import {
   sendApprovalCustomerEmail,
 } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
+import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
 import { gruppenVerteilungGueltig } from "./gruppen-config"
 import { daysUntilEvent } from "./availability-stress"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, isTechnikerAllowed, workdaysUntilEvent } from "./lieferpaket"
@@ -32,6 +33,7 @@ import type { QuoteConfig, QuoteRequest } from "./types"
 
 const manualSubmissionSchema = z.object({
   requestId: z.uuid(),
+  emailFingerprint: z.string().regex(emailFingerprintPattern).optional(),
   email: z.string().trim().toLowerCase().max(255).pipe(z.email()),
   notes: z.string().trim().max(5000),
   paymentMode: z.enum(["stripe", "manual"]),
@@ -248,7 +250,8 @@ async function withManualOfferLock(requestId: string, fn: (query: TxQuery) => Pr
 export async function createManualOfferDraft(input: unknown, logo: File | null): Promise<ManualOfferResult> {
   const parsed = manualSubmissionSchema.safeParse(input)
   if (!parsed.success) return { success: false, error: formatZodError(parsed.error) }
-  const { requestId, email, notes, paymentMode, config: raw } = parsed.data
+  const { requestId, emailFingerprint, email, notes, paymentMode, config: raw } = parsed.data
+  const externalRef = emailFingerprint ? forwardedEmailReference(emailFingerprint) : undefined
   return withManualOfferLock(requestId, async (query) => {
     const sql = getDb()
     const [existing] = await sql`
@@ -256,6 +259,30 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
       FROM quote_requests WHERE manual_submission_id = ${requestId}
     `
     if (existing) return continueManualOffer(existing as ManualOfferJob, query, "prepare")
+    if (externalRef) {
+      await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [externalRef])
+      const [intake] = await sql`
+        SELECT review_closed_at, CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+          THEN 'error' ELSE status END AS status
+        FROM email_offer_intakes WHERE external_ref = ${externalRef}
+      `
+      if (!intake) return { success: false, error: "E-Mail-Anfrage nicht gefunden." }
+      const [linkedOffer] = await sql`
+        SELECT id, sevdesk_order_number, offer_pdf_filename FROM quote_requests
+        WHERE external_ref = ${externalRef} AND source IN ('manual', 'n8n_email')
+          AND config_json->>'modus' = ${raw.modus} AND archived_at IS NULL
+          AND status NOT IN ('cancelled', 'expired')
+        ORDER BY id LIMIT 1
+      `
+      if (linkedOffer) {
+        return linkedOffer.offer_pdf_filename
+          ? { success: true, quoteId: linkedOffer.id, orderNumber: linkedOffer.sevdesk_order_number ?? undefined }
+          : { success: false, quoteId: linkedOffer.id, error: "Ein Angebotsentwurf ist bereits vorhanden. Bitte öffne ihn und prüfe den PDF-Status." }
+      }
+      if (intake.review_closed_at || intake.status === "ready" || intake.status === "preparing") {
+        return { success: false, error: "Die E-Mail-Anfrage muss zur Bearbeitung offen sein. Bitte prüfe ihren Status im Posteingang." }
+      }
+    }
     const configurationError = getManualOfferConfigurationError()
     if (configurationError) return { success: false, error: configurationError }
     if (paymentMode === "stripe" && !isStripeConfigured()) {
@@ -276,7 +303,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
     let quoteId: number | undefined
     try {
       const result = await createQuoteWithHold({
-        leadId: lead.id, config, price, source: "manual", notes, skipNotifications: true,
+        leadId: lead.id, config, price, source: "manual", notes, externalRef, skipNotifications: true,
         manualSubmission: { id: requestId, paymentMode },
       })
       quoteId = result.quoteId
@@ -287,6 +314,10 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
       return { success: false, quoteId, error: "Die Auftragserfassung konnte nicht abgeschlossen werden." }
     }
     if (quoteId == null) return { success: false, error: "Der Auftrag konnte nicht angelegt werden." }
+    if (emailFingerprint) {
+      revalidatePath(EMAIL_OFFER_INBOX)
+      revalidatePath(`${EMAIL_OFFER_INBOX}/${emailFingerprint}`)
+    }
     return continueManualOffer({
       id: quoteId, manual_submission_id: requestId, offer_email_sent_at: null, sevdesk_sent_at: null,
     }, query, "prepare")

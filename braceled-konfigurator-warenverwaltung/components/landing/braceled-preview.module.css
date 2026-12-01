@@ -63,6 +63,42 @@
   object-fit: contain;
 }
 
+.compact {
+  max-width: none;
+  padding: 12px 12px 8px;
+  border: 1px solid #342844;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 48%, #251630, #130e1d 75%);
+}
+
+.compactTitle {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.compact .stage {
+  height: 154px;
+}
+
+.compact .fallback {
+  display: grid;
+  align-items: center;
+  width: min(100%, 268px);
+  mask-image: radial-gradient(ellipse at center, #000 45%, transparent 85%);
+}
+
+.compactTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid #b6a4e531;
+  padding-top: 4px;
+  color: #d3cae2;
+  font-size: 0.75rem;
+}
+
 .dragHint,
 .stageMessage {
   position: absolute;

@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -104,6 +105,11 @@ const STEPS = [
 const LAST_STEP = STEPS.length - 1
 /** Preis ab Schritt „Umfang“ (Mengenauswahl) */
 const PRICE_VISIBLE_FROM_STEP = 1
+const WRISTBAND_PREVIEW_FROM_STEP = 2
+const OfferWristbandPreview = dynamic(
+  () => import("@/components/konfigurator/offer-wristband-preview").then((module) => module.OfferWristbandPreview),
+  { ssr: false },
+)
 
 const DEFAULT_CONFIG: QuoteConfig = {
   kontaktName: "",
@@ -196,6 +202,7 @@ export function ConfiguratorWizard({
   const [stationComparisonOpen, setStationComparisonOpen] = useState(false)
   const [mockupCalibrate, setMockupCalibrate] = useState(false)
   const [mobileOfferOpen, setMobileOfferOpen] = useState(false)
+  const [desktopOffer, setDesktopOffer] = useState(false)
   const requestAbortRef = useRef<AbortController | null>(null)
   const distanceDebounceRef = useRef<number | null>(null)
   const wizardTopRef = useRef<HTMLDivElement>(null)
@@ -203,6 +210,14 @@ export function ConfiguratorWizard({
 
   useEffect(() => {
     setMockupCalibrate(readMockupCalibrateFromLocation())
+  }, [])
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 64rem)")
+    const syncLayout = () => setDesktopOffer(desktop.matches)
+    syncLayout()
+    desktop.addEventListener("change", syncLayout)
+    return () => desktop.removeEventListener("change", syncLayout)
   }, [])
 
   useEffect(() => {
@@ -754,6 +769,12 @@ export function ConfiguratorWizard({
     produktLabel: PRODUKT_ANZEIGE[config.produkt] ?? config.produkt,
     eventDatum: config.von || null,
   } as const
+  const offerLogoUrl = config.modus === "kauf" && config.druck && druckArt === "logo" && config.logoId
+    ? logoPreviewUrl
+    : null
+  const offerPreview = step >= WRISTBAND_PREVIEW_FROM_STEP && config.produkt === "armband" ? (
+    <OfferWristbandPreview key={offerLogoUrl} logoUrl={offerLogoUrl} showDesign={config.showDesign} />
+  ) : null
 
   return (
     <div
@@ -809,7 +830,7 @@ export function ConfiguratorWizard({
       {!editMode && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
           <div className="text-sm">
-            {config.showDesign
+            {config.showDesign?.scenes.length
               ? <><strong>{config.showDesign.name}</strong> · {config.showDesign.scenes.length} Show-Szenen</>
               : "Deine Armbänder und Lichteffekte in 3D gestalten"}
             {localPreview && <p className="text-muted-foreground">Lokaler Test · keine Übermittlung oder Lagerprüfung</p>}
@@ -1975,7 +1996,8 @@ export function ConfiguratorWizard({
 
         <aside className="hidden lg:block w-[280px] min-h-0">
           {/* sticky innerhalb der gestreckten Spalte = bündig oben, folgt beim Scrollen */}
-          <div className="sticky top-6 z-30 max-h-[calc(100vh-3rem)] overflow-y-auto">
+          <div className="sticky top-6 z-30 max-h-[calc(100vh-3rem)] space-y-3 overflow-y-auto">
+            {desktopOffer ? offerPreview : null}
             <StickyPriceBox {...priceBoxProps} />
           </div>
         </aside>
@@ -1983,6 +2005,7 @@ export function ConfiguratorWizard({
 
       <MobileOfferBar
         {...priceBoxProps}
+        preview={desktopOffer ? null : offerPreview}
         open={mobileOfferOpen}
         onOpenChange={setMobileOfferOpen}
       />

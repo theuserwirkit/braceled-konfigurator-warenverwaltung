@@ -1,7 +1,7 @@
 "use client"
 
 import Image from "next/image"
-import { useEffect, useRef, useState, type PointerEvent } from "react"
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react"
 import {
   Activity, Circle, Grid2X2, Minus, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw,
   Shuffle, Timer, Trophy, Vote as VoteIcon, Waves,
@@ -10,6 +10,7 @@ import { EFFECTS, LARGE_PRINT_MARGIN, MAX_BANDS, PRINTS, PRINT_WINDOW, type Effe
 import { getEffectCue, type EffectCue } from "./braceled-preview-effects"
 import { paintPrint } from "./braceled-preview-prints"
 import type { createBraceledScene, DesignerArtwork, PreviewState } from "./braceled-preview-scene"
+import type { ShowScene } from "@/lib/konfigurator/show-design"
 import { BraceledDesignerCallout } from "./braceled-designer-callout"
 import styles from "./braceled-preview.module.css"
 
@@ -35,9 +36,13 @@ function PrintSwatch({ index }: { index: number }) {
 export function BraceledPreview({
   fallback,
   artwork,
+  compact = false,
+  lighting,
 }: {
-  fallback: string
+  fallback: ReactNode
   artwork?: DesignerArtwork | null
+  compact?: boolean
+  lighting?: readonly ShowScene[]
 }) {
   const viewer = useRef<HTMLElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -46,14 +51,14 @@ export function BraceledPreview({
   const [available, setAvailable] = useState<"loading" | "ready" | "fallback">("loading")
   const [count, setCount] = useState(1)
   const [print, setPrint] = useState(2)
-  const [effect, setEffect] = useState<EffectId>("cycle")
+  const [effect, setEffect] = useState<EffectId>(compact ? "pulse" : "cycle")
   const [playing, setPlaying] = useState<boolean | null>(null)
   const [reducedMotion, setReducedMotion] = useState(false)
   const [cue, setCue] = useState<EffectCue>(null)
   const [sequence, setSequence] = useState(0)
   const [winner, setWinner] = useState(0)
   const [votes, setVotes] = useState<Vote[]>([])
-  const state = useRef<PreviewState>({ count, print, effect, playing: true, reducedMotion, sequence, winner, votes, artwork })
+  const state = useRef<PreviewState>({ count, print, effect, playing: true, reducedMotion, sequence, winner, votes, artwork, lighting })
 
   useEffect(() => {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -65,9 +70,9 @@ export function BraceledPreview({
 
   const isPlaying = playing ?? !reducedMotion
   useEffect(() => {
-    state.current = { count, print, effect, playing: isPlaying, reducedMotion, sequence, winner, votes, artwork }
+    state.current = { count, print, effect, playing: isPlaying, reducedMotion, sequence, winner, votes, artwork, lighting }
     scene.current?.update(state.current)
-  }, [count, print, effect, isPlaying, reducedMotion, sequence, winner, votes, artwork])
+  }, [count, print, effect, isPlaying, reducedMotion, sequence, winner, votes, artwork, lighting])
 
   useEffect(() => {
     const surface = canvas.current
@@ -157,6 +162,28 @@ export function BraceledPreview({
     setVotes((previous) => previous.length < count ? [...previous, vote] : previous)
   }
 
+  const rotationAndPlayback = (
+    <div className={styles.iconButtons} role="group" aria-label="Drehen und Wiedergabe">
+      <button type="button" disabled={!ready} onClick={() => scene.current?.rotate(-Math.PI / 8)} aria-label="Nach links drehen" title="Nach links drehen">
+        <RotateCcw size={17} aria-hidden="true" />
+      </button>
+      <button type="button" disabled={!ready} onClick={() => scene.current?.rotate(Math.PI / 8)} aria-label="Nach rechts drehen" title="Nach rechts drehen">
+        <RotateCw size={17} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        disabled={!ready || !activeEffect.animated}
+        onClick={() => completed ? selectEffect(activeEffect) : setPlaying(!isPlaying)}
+        aria-label={playbackLabel}
+        title={playbackLabel}
+      >
+        {completed ? <RefreshCw size={17} aria-hidden="true" /> : isPlaying ? (
+          <Pause size={17} aria-hidden="true" />
+        ) : <Play size={17} aria-hidden="true" />}
+      </button>
+    </div>
+  )
+
   const effectPresets = (
     <div className={styles.presets} role="group" aria-labelledby="braceled-preview-effects">
       <h2 id="braceled-preview-effects">Lichteffekte</h2>
@@ -214,39 +241,24 @@ export function BraceledPreview({
           </button>
         </div>
       </div>
-      <div className={styles.iconButtons} role="group" aria-label="Drehen und Wiedergabe">
-        <button type="button" disabled={!ready} onClick={() => scene.current?.rotate(-Math.PI / 8)} aria-label="Nach links drehen" title="Nach links drehen">
-          <RotateCcw size={17} aria-hidden="true" />
-        </button>
-        <button type="button" disabled={!ready} onClick={() => scene.current?.rotate(Math.PI / 8)} aria-label="Nach rechts drehen" title="Nach rechts drehen">
-          <RotateCw size={17} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          disabled={!ready || !activeEffect.animated}
-          onClick={() => completed ? selectEffect(activeEffect) : setPlaying(!isPlaying)}
-          aria-label={playbackLabel}
-          title={playbackLabel}
-        >
-          {completed ? <RefreshCw size={17} aria-hidden="true" /> : isPlaying ? (
-            <Pause size={17} aria-hidden="true" />
-          ) : <Play size={17} aria-hidden="true" />}
-        </button>
-      </div>
+      {rotationAndPlayback}
     </div>
   )
 
   return (
-    <section ref={viewer} className={styles.preview} aria-label="Interaktive BraceLED 3D-Produktvorschau">
+    <section ref={viewer} className={compact ? `${styles.preview} ${styles.compact}` : styles.preview} aria-label="Interaktive BraceLED 3D-Produktvorschau">
+      {compact && <h2 className={styles.compactTitle}>Ihr Armband in 3D</h2>}
       <div className={styles.stage} data-state={available}>
         <div className={styles.fallback}>
-          <Image
-            src={fallback}
-            alt={ready ? "" : "BraceLED LED-Armband von vorne"}
-            fill
-            priority
-            sizes="(min-width: 1024px) 560px, (min-width: 640px) 580px, 100vw"
-          />
+          {typeof fallback === "string" ? (
+            <Image
+              src={fallback}
+              alt={ready ? "" : "BraceLED LED-Armband von vorne"}
+              fill
+              priority
+              sizes="(min-width: 1024px) 560px, (min-width: 640px) 580px, 100vw"
+            />
+          ) : !ready ? fallback : null}
         </div>
         <canvas
           ref={canvas}
@@ -261,7 +273,7 @@ export function BraceledPreview({
         {available === "fallback" && (
           <p className={styles.stageMessage} role="status">3D ist in diesem Browser nicht verfügbar.</p>
         )}
-        <span className={styles.dragHint} hidden={!ready}>Ziehen zum Drehen</span>
+        {!compact && <span className={styles.dragHint} hidden={!ready}>Ziehen zum Drehen</span>}
         {ready && effect === "timer" && typeof cue === "number" && (
           <span className={styles.effectCue} role="timer" aria-label={`Noch ${cue} Sekunden`}>
             <Timer size={16} aria-hidden="true" />
@@ -277,7 +289,12 @@ export function BraceledPreview({
       </div>
 
       <div className={styles.controls}>
-        {artwork === undefined ? (
+        {compact ? (
+          <div className={styles.compactTools}>
+            <span>{lighting?.some(({ commands }) => commands.length > 1) ? "Lichtshow · Gruppe 1" : lighting ? "Lichtshow" : "Lichteffekt"}</span>
+            {rotationAndPlayback}
+          </div>
+        ) : artwork === undefined ? (
           <BraceledDesignerCallout viewer={viewer}>
             {tools}
             <div className={styles.presets} role="group" aria-labelledby="braceled-preview-prints">

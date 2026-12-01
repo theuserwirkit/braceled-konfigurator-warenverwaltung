@@ -21,6 +21,7 @@ export const EFFECTS = [
 ] as const
 
 export const PRINT_WINDOW = { width: 35, height: 18 } as const
+export const DEFAULT_LOGO_PLACEMENT = { size: 90, horizontal: 0, vertical: 0 }
 export const LARGE_PRINT_MARGIN = 3
 export const MAX_BANDS = 12
 export type EffectId = (typeof EFFECTS)[number]["id"]

@@ -31,7 +31,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js"
 import { EFFECTS, LARGE_PRINT_MARGIN, MAX_BANDS, PRINTS, PRINT_WINDOW, type EffectId, type Vote } from "./braceled-preview-options"
 import { getEffectCue, getEffectDuration, TIMER_SECONDS, type EffectCue } from "./braceled-preview-effects"
 import { GRUPPEN_MAX } from "@/lib/konfigurator/gruppen-config"
-import { crowdPointCount, MAX_CROWD_POINTS, sceneLight, showBandLight, type ShowScene } from "@/lib/konfigurator/show-design"
+import { crowdPointCount, MAX_CROWD_POINTS, sceneLight, showBandLight, timelinePosition, type ShowScene } from "@/lib/konfigurator/show-design"
 import { paintPrint } from "./braceled-preview-prints"
 
 const TAU = 2 * Math.PI
@@ -63,6 +63,7 @@ export type PreviewState = {
   votes: Vote[]
   artwork?: DesignerArtwork | null
   show?: { scene: ShowScene; seconds: number; sizes: number[] }
+  lighting?: readonly ShowScene[]
 }
 
 export type DesignerArtwork = {
@@ -623,6 +624,13 @@ export function createBraceledScene(
       onCue(cue)
     }
     const framing = smooth(1, 6, view)
+    const lightingDuration = state.lighting?.reduce((sum, scene) => sum + scene.seconds, 0) ?? 0
+    const lightingPosition = state.lighting && lightingDuration > 0
+      ? timelinePosition(state.lighting, effectTime % lightingDuration)
+      : null
+    const lighting = lightingPosition && state.lighting
+      ? { scene: state.lighting[lightingPosition.index], seconds: lightingPosition.elapsed }
+      : state.show
 
     if (state.artwork !== undefined) {
       if (appliedArtwork !== state.artwork) {
@@ -705,26 +713,29 @@ export function createBraceledScene(
       band.group.position.set(x, up * cos, -up * sin)
       band.group.scale.setScalar(appear)
       band.product.rotation.y = yaw + (slot ? 0 : framing * ((column - 1.5) * 0.04 - (row - 1) * 0.055))
-      if (show && band.crowd && band.crowdColors) {
-        const light = sceneLight(show.scene, i, show.seconds, state.reducedMotion)
-        const front = showBandLight(light, i, 0, show.seconds, show.scene.seconds, state.reducedMotion)
+      if (lighting) {
+        const { scene, seconds } = lighting
+        const light = sceneLight(scene, i, seconds, state.reducedMotion)
+        const front = showBandLight(light, i, 0, seconds, scene.seconds, state.reducedMotion)
         band.hue.set(front.color)
         if (front.nextColor && front.mix) band.hue.lerp(mixColor.set(front.nextColor), front.mix)
         band.power.value = front.power * 1.82
-        const density = crowdPointCount(show.sizes[i])
-        band.crowd.geometry.setDrawRange(0, density)
-        band.crowd.material.size = 11 - Math.min(4, density / 28)
-        pointColor.copy(band.hue)
-        for (let point = 0; point < density; point++) {
-          let power = light.crowd
-          if (light.voteOptions || light.strobeSpeed) {
-            const signal = showBandLight(light, i, point + 1, show.seconds, show.scene.seconds, state.reducedMotion, true)
-            pointColor.set(signal.color)
-            power = signal.power
+        if (show && band.crowd && band.crowdColors) {
+          const density = crowdPointCount(show.sizes[i])
+          band.crowd.geometry.setDrawRange(0, density)
+          band.crowd.material.size = 11 - Math.min(4, density / 28)
+          pointColor.copy(band.hue)
+          for (let point = 0; point < density; point++) {
+            let power = light.crowd
+            if (light.voteOptions || light.strobeSpeed) {
+              const signal = showBandLight(light, i, point + 1, seconds, scene.seconds, state.reducedMotion, true)
+              pointColor.set(signal.color)
+              power = signal.power
+            }
+            band.crowdColors.setXYZW(point, pointColor.r, pointColor.g, pointColor.b, power)
           }
-          band.crowdColors.setXYZW(point, pointColor.r, pointColor.g, pointColor.b, power)
+          band.crowdColors.needsUpdate = true
         }
-        band.crowdColors.needsUpdate = true
       } else {
         band.power.value = state.effect === "winner" && waitingForBands
           ? 0
@@ -812,7 +823,7 @@ export function createBraceledScene(
 
   return {
     update(next: PreviewState) {
-      if (next.sequence !== state.sequence) {
+      if (next.sequence !== state.sequence || next.lighting !== state.lighting) {
         effectTime = 0
         last = 0
         lastCue = null

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { ChevronDown, Loader2 } from "lucide-react"
 import type { PreisEngineResult } from "@/lib/pricing/types"
 import { formatEur } from "@/lib/pricing/preis-engine"
@@ -150,9 +150,11 @@ export function MobileOfferBar({
   eventDatum,
   open,
   onOpenChange,
+  preview,
 }: StickyPriceBoxProps & {
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  preview?: ReactNode
 }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isControlled = open !== undefined
@@ -182,6 +184,7 @@ export function MobileOfferBar({
             <span className="ml-1 text-xs font-normal text-muted-foreground">netto</span>
           ) : null}
         </span>
+        {preview && <span className="ml-auto shrink-0 text-xs font-medium text-muted-foreground">3D-Vorschau</span>}
         <ChevronDown
           className={cn(
             "h-5 w-5 shrink-0 text-muted-foreground transition-transform",
@@ -191,7 +194,8 @@ export function MobileOfferBar({
         />
       </button>
       {isOpen && (
-        <div className="max-h-[min(70vh,32rem)] overflow-y-auto border-t px-3 pt-2 pb-3">
+        <div className="max-h-[min(70vh,32rem)] space-y-3 overflow-y-auto border-t px-3 pt-2 pb-3">
+          {preview}
           <StickyPriceBox
             price={price}
             loading={loading}

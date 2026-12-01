@@ -91,7 +91,7 @@ export function KonfiguratorClient({
     const config = draft ? {
       ...draft,
       ...(draft.station !== "pro" ? { gruppen: 0, gruppenGroessen: [] } : {}),
-      showDesign: draft.showDesign?.scenes.length ? draft.showDesign : undefined,
+      showDesign: draft.showDesign?.scenes.length || draft.showDesign?.placement ? draft.showDesign : undefined,
     } : null
     setDraft({ email, config })
   }, [verified, email, editToken])

@@ -7,7 +7,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { GruppenVerteilungsSlider } from "@/components/konfigurator/gruppen-verteilungs-slider"
 import { EmailGateForm } from "@/components/konfigurator/email-gate-form"
 import type { DesignerArtwork } from "@/components/landing/braceled-preview-scene"
-import { PRINT_WINDOW } from "@/components/landing/braceled-preview-options"
+import { DEFAULT_LOGO_PLACEMENT, PRINT_WINDOW } from "@/components/landing/braceled-preview-options"
 import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, loadDesignerDraft, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
 import { equalSplitToMenge, GRUPPEN_SEGMENT_COLORS, gruppenVerteilungGueltig, maxGruppenAnzahl, normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 import { getProbedruckOptions, MAX_MENGE, MIN_MENGE, MENGE_STEP, normalizeProbedruckOption, PRODUCT_OPTIONS, STATION_OPTIONS, TEXTILBAND_MAX_GRUPPEN, type ProbedruckOption } from "@/lib/konfigurator/product-info"
@@ -22,7 +22,6 @@ import { ShowStage } from "./show-stage"
 import styles from "./show-designer.module.css"
 
 const steps = ["Bänder & Druck", "Lichtshow", "Anfrage"]
-const defaultPlacement = { size: 90, horizontal: 0, vertical: 0 }
 const sceneTemplates = [
   { mode: "groups", label: "Auftakt", seconds: 4, description: "Jede Gruppe leuchtet in einer eigenen Farbe." },
   { mode: "wave", label: "Laola", seconds: 5, description: "Eine Lichtwelle läuft von Gruppe zu Gruppe." },
@@ -74,7 +73,7 @@ function sizeDraft(config: QuoteConfig, groups: number, show: ShowDesign): Quote
     ...config, gruppen: count, gruppenGroessen: sizes,
     showDesign: showScenesForGroups({
       ...show,
-      placement: show.placement && { ...defaultPlacement, size: show.placement.size },
+      placement: show.placement && { ...DEFAULT_LOGO_PLACEMENT, size: show.placement.size },
     }, count),
   }
 }
@@ -154,7 +153,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   const duration = show.scenes.reduce((sum, item) => sum + item.seconds, 0)
   const artwork = useMemo<DesignerArtwork | null>(() =>
     image && config.druck && config.produkt === "armband" && config.druckArt !== "vollflaechig"
-      ? { image, ...defaultPlacement, size: show.placement?.size ?? defaultPlacement.size } : null,
+      ? { image, ...DEFAULT_LOGO_PLACEMENT, size: show.placement?.size ?? DEFAULT_LOGO_PLACEMENT.size } : null,
   [image, config.druck, config.produkt, config.druckArt, show.placement])
 
   useEffect(() => {
@@ -602,7 +601,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
                   <label>Logo-Größe · {artwork.size} %
                     <input type="range" min={15} max={100} value={artwork.size} onChange={(event) => {
                       const size = event.currentTarget.valueAsNumber
-                      setConfig({ ...config, showDesign: { ...show, placement: { ...defaultPlacement, size } } })
+                      setConfig({ ...config, showDesign: { ...show, placement: { ...DEFAULT_LOGO_PLACEMENT, size } } })
                     }} />
                   </label>
                 )}

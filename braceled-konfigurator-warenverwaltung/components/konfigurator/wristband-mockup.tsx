@@ -18,12 +18,14 @@ export function WristbandMockup({
   previewLoading,
   produkt = "armband",
   forceCalibrate = false,
+  compact = false,
 }: {
   printPreviewUrl: string | null
   previewLoading?: boolean
   produkt?: string
   /** Kalibrier-UI auch ohne Query-Param erzwingen (z. B. Dev-Panel) */
   forceCalibrate?: boolean
+  compact?: boolean
 }) {
   const mockupUrl = getWristbandMockupUrl(produkt)
   const [calibrate, setCalibrate] = useState(forceCalibrate)
@@ -34,21 +36,23 @@ export function WristbandMockup({
   const alt = produkt === "textilband" ? "LED Textilarmband" : "LED Armband"
 
   useEffect(() => {
-    const enabled = forceCalibrate || readMockupCalibrateFromLocation()
+    const enabled = !compact && (forceCalibrate || readMockupCalibrateFromLocation())
     setCalibrate(enabled)
     setCal(
       enabled
         ? loadWristbandCalibration(produkt)
         : getPrintCalibrationForProdukt(produkt),
     )
-  }, [produkt, forceCalibrate])
+  }, [produkt, forceCalibrate, compact])
 
   return (
     <div className="space-y-3">
-      <div className="rounded-lg border overflow-hidden bg-black">
-        <p className="text-[10px] uppercase tracking-wider text-zinc-400 text-center py-2 bg-zinc-950 border-b border-zinc-800">
-          Produkt-Mock-up
-        </p>
+      <div className={compact ? "overflow-hidden" : "rounded-lg border overflow-hidden bg-black"}>
+        {!compact && (
+          <p className="text-[10px] uppercase tracking-wider text-zinc-400 text-center py-2 bg-zinc-950 border-b border-zinc-800">
+            Produkt-Mock-up
+          </p>
+        )}
         <div className="relative w-full">
           <Image
             src={mockupUrl}
@@ -57,7 +61,7 @@ export function WristbandMockup({
             height={576}
             className="w-full h-auto block"
             unoptimized
-            priority
+            priority={!compact}
           />
           <div
             className="absolute overflow-hidden pointer-events-none"

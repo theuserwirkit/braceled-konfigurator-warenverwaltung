@@ -106,12 +106,12 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
           emailReview={{
-            fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes, hasOffers: intake.offers.length > 0,
+            fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes,
+            offers: <EmailOfferSendPanel fingerprint={fingerprint} offers={intake.offers} />,
             source: <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />,
             questions,
           }}
         />
-        <EmailOfferSendPanel fingerprint={fingerprint} offers={intake.offers} />
       </div>
     </OperationsShell>
   )

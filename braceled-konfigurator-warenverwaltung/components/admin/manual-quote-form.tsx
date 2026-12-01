@@ -3,7 +3,7 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { FileText, Loader2 } from "lucide-react"
+import { FileText, Loader2, TriangleAlert } from "lucide-react"
 import { EmailOfferDraftDialog } from "@/components/admin/email-offer-draft-dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -138,7 +138,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     saved: Omit<AcceptedEmailOfferData, "requestIds"> | null
     availableModes: EmailOfferMode[]
     reviseModes: EmailOfferMode[]
-    hasOffers: boolean
+    offers: ReactNode
     source: ReactNode
     questions: ReactNode
   }
@@ -166,6 +166,8 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const [druck, setDruck] = useState<"none" | "optional" | DruckArt>(
     saved?.config.druckOptional ? "optional" : extracted?.druck ? extracted.druckArt ?? "logo" : "none",
   )
+  const [recipientEmail, setRecipientEmail] = useState(saved?.email ?? emailReview?.email ?? "")
+  const [logoSelected, setLogoSelected] = useState(false)
   const [probedruckOption, setProbedruck] = useState<ProbedruckOption>(extracted?.probedruckOption ?? "none")
   const [druckTextilband, setDruckTextilband] = useState(extracted?.druckTextilband ?? false)
   const [paket, setPaket] = useState<Lieferpaket>(extracted?.lieferpaket ?? "regulaer")
@@ -183,6 +185,9 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const pro = station === "pro"
   const textil = produkt === "textilband"
   const print = emailReview || modus === "kauf" ? druck : "none"
+  const hasSavedLogo = Boolean(saved?.config.logoId && saved.email === recipientEmail.trim().toLowerCase())
+  const logoMissing = Boolean(emailReview) && print === "logo" && !logoSelected && !hasSavedLogo
+  const logoWarningId = `${formId}-logo-warning`
   const groupLimit = Math.max(1, Math.min(maxGruppenAnzahl(amount), textil ? TEXTILBAND_MAX_GRUPPEN : 20))
   const groupCount = pro ? Math.max(1, Math.min(gruppen, groupLimit)) : 0
   const extractedSizes = extracted?.gruppenGroessen
@@ -289,7 +294,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="Firma"><Input name="kontaktFirma" defaultValue={extracted?.kontaktFirma ?? undefined} required maxLength={200} /></Field>
             <Field label="Ansprechpartner"><Input name="kontaktName" defaultValue={extracted?.kontaktName ?? undefined} required maxLength={200} /></Field>
-            <Field label="E-Mail für den Angebotsversand"><Input name="email" defaultValue={saved?.email ?? emailReview?.email ?? undefined} type="email" required maxLength={255} /></Field>
+            <Field label="E-Mail für den Angebotsversand"><Input name="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)} type="email" required maxLength={255} /></Field>
             <Field label="Telefon"><Input name="kontaktTelefon" defaultValue={extracted?.kontaktTelefon ?? undefined} type="tel" required maxLength={50} /></Field>
             <Field label="Straße und Hausnummer"><Input name="kontaktStrasse" defaultValue={extracted?.kontaktStrasse ?? undefined} required maxLength={300} /></Field>
             <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
@@ -334,7 +339,10 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             <Field label="Menge"><Input type="number" value={menge} onChange={(event) => setMenge(event.target.value)} min={MIN_MENGE} max={MAX_MENGE} step={MENGE_STEP} required /></Field>
             {!textil && <Field label="Variante"><select name="variante" className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
             {(emailReview || modus === "kauf") && <Field label={emailReview ? "Druck (Kaufangebot)" : "Druck"}>
-              <select className={selectClass} value={druck} onChange={(event) => setDruck(event.target.value as typeof druck)}>
+              <select className={selectClass} value={druck} onChange={(event) => {
+                setDruck(event.target.value as typeof druck)
+                setLogoSelected(false)
+              }}>
                 <option value="none">Kein Druck</option>
                 {emailReview && <option value="optional">Logo-Druck optional anbieten (3 × 2 cm)</option>}
                 <Options options={getDruckArtOptions(produkt)} />
@@ -343,7 +351,12 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {textil && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={druckTextilband} onChange={(event) => setDruckTextilband(event.target.checked)} /> Textilband bedrucken</label>}
             {print === "logo" && <>
               <Field label="Probedruck"><select className={selectClass} value={probedruckOption} onChange={(event) => setProbedruck(event.target.value as ProbedruckOption)}><Options options={getProbedruckOptions(produkt)} /></select></Field>
-              <Field label="Logo (PNG, max. 2 MB)"><Input type="file" accept="image/png" name="logo" required={!saved?.config.logoId} /></Field>
+              <Field label="Logo (PNG, max. 2 MB)">
+                <Input type="file" accept="image/png" name="logo" required={!emailReview}
+                  aria-describedby={logoMissing ? logoWarningId : undefined}
+                  onChange={(event) => setLogoSelected(Boolean(event.target.files?.[0]?.size))} />
+                {hasSavedLogo && <span className="text-xs font-normal text-muted-foreground">Logo bereits hinterlegt</span>}
+              </Field>
             </>}
           </CardContent>
         </Card>
@@ -426,22 +439,32 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   })
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" form={formId} variant={revision && !dirty ? "outline" : "default"}
-          disabled={submitting || creating || Boolean(revision && !dirty)}>
-          {submitting && <Loader2 className="size-4 animate-spin" />}
-          Daten akzeptieren
-        </Button>
-        <EmailOfferDraftDialog disabled={!revision || dirty || submitting || Boolean(configurationError)}
-          options={options} reviseModes={emailReview.reviseModes}
-          suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />
-        {emailReview.hasOffers && <a className="text-sm underline underline-offset-2" href="#anfragen-angebote">Zu den Angeboten</a>}
-        {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
-        {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
-      </div>
-      {(failure?.error || configurationError) && (
-        <Alert variant="destructive"><AlertDescription>{failure?.error || configurationError}</AlertDescription></Alert>
-      )}
+      <Card className="py-4">
+        <CardContent className="grid gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" form={formId} variant={revision && !dirty ? "outline" : "default"}
+              disabled={submitting || creating || Boolean(revision && !dirty)}>
+              {submitting && <Loader2 className="size-4 animate-spin" />}
+              Daten akzeptieren
+            </Button>
+            <EmailOfferDraftDialog disabled={!revision || dirty || submitting || Boolean(configurationError)}
+              options={options} reviseModes={emailReview.reviseModes}
+              suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />
+            {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
+            {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
+          </div>
+          {(failure?.error || configurationError) && (
+            <Alert variant="destructive"><AlertDescription>{failure?.error || configurationError}</AlertDescription></Alert>
+          )}
+          {logoMissing && (
+            <Alert id={logoWarningId} className="border-amber-300 bg-amber-50 text-amber-950 [&>svg]:text-current dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              <TriangleAlert />
+              <AlertDescription>Die Druckdatei fehlt. Du kannst den Angebotsentwurf erstellen und das Logo später ergänzen.</AlertDescription>
+            </Alert>
+          )}
+          {emailReview.offers}
+        </CardContent>
+      </Card>
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.12fr)]">
         <div className="min-w-0 lg:sticky lg:top-4">{emailReview.source}</div>
         <div className="grid min-w-0 gap-5">

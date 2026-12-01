@@ -82,7 +82,7 @@ export function getManualOfferConfigurationError(stage: "prepare" | "send" = "pr
   return null
 }
 
-function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["config"], hasLogo: boolean) {
+function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["config"]) {
   const days = workdaysUntilEvent(config.von)
   if (config.bis && config.bis < config.von) return "Das Eventende liegt vor dem Beginn."
   if (!isLieferpaketAllowed(config.lieferpaket, days)) return "Das Lieferpaket hat zu wenig Vorlauf."
@@ -104,9 +104,6 @@ function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["c
   }
   if ((config.vorprogrammiertZusenden || config.repeaterBasisstation) && config.station !== "pro") {
     return "Für die gewählten Zusatzoptionen ist eine PRO-Station erforderlich."
-  }
-  if (config.druck && config.druckArt !== "vollflaechig" && !hasLogo) {
-    return "Bitte die PNG-Datei für den Logo-Druck hochladen."
   }
   return null
 }
@@ -407,8 +404,11 @@ export async function createManualOfferDraft(input: unknown, logo: File | null, 
     if (paymentMode === "stripe" && !isStripeConfigured()) {
       return { success: false, error: "Stripe ist nicht eingerichtet. Bitte Rechnung wählen." }
     }
-    const configError = getConfigurationError(raw, Boolean(logo || savedLogoId))
+    const configError = getConfigurationError(raw)
     if (configError) return { success: false, error: configError }
+    if (!acceptedRevision && raw.druck && raw.druckArt !== "vollflaechig" && !logo && !savedLogoId) {
+      return { success: false, error: "Bitte die PNG-Datei für den Logo-Druck hochladen." }
+    }
     const config: QuoteConfig = {
       ...raw, logoId: savedLogoId,
       druckOptional: Boolean(externalRef && raw.modus === "kauf" && !raw.druck && raw.druckOptional),
@@ -485,7 +485,6 @@ export async function acceptEmailOfferData(fingerprint: string, input: unknown, 
         if (!saved.success) return { success: false, error: saved.error }
         logoId = saved.logoId
       }
-      if (!logoId) return { success: false, error: "Bitte die PNG-Datei für den Logo-Druck hochladen." }
     }
     const accepted: AcceptedEmailOfferData = {
       ...data,

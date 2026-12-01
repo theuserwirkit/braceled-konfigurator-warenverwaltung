@@ -182,7 +182,8 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
     return `${DRUCK_INFO.summary} Einmalige Vorbereitung, Farbabstimmung und Produktionsfreigabe für den Logo-Druck.`
   }
   if (pos === "Druck – pro Stück") {
-    return "Individueller Logo-Druck je LED-Armband gemäß hochgeladenem Motiv (UV-Direktdruck CMYK + Vanish, Druckfläche 3 × 2 cm einseitig)."
+    const artwork = config.logoId ? "Gemäß hochgeladenem Motiv." : "Motiv und Druckfreigabe nach Absprache."
+    return `Individueller Logo-Druck je LED-Armband (UV-Direktdruck CMYK + Vanish, Druckfläche 3 × 2 cm einseitig). ${artwork}`
   }
   if (pos === "Vollflächiger Druck – pro Stück") {
     return "Vollflächige Bedruckung je LED-Armband – Motiv und Farben werden im Projektablauf mit dir abgestimmt."

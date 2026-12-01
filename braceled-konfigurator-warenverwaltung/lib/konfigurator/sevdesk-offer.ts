@@ -481,7 +481,10 @@ export async function findSevdeskOffer(orderNumber: string, quoteId: number) {
 
 export async function downloadSevdeskOfferPdf(orderId: string, preventSendBy = false) {
   const suffix = preventSendBy ? "?preventSendBy=true" : ""
-  const data = await sevdeskJson<PdfResponse & { objects?: PdfResponse }>(`Order/${orderId}/getPdf${suffix}`)
+  const data = await sevdeskJson<PdfResponse & { objects?: PdfResponse }>(
+    `Order/${orderId}/getPdf${suffix}`,
+    { cache: "no-store" },
+  )
   const pdf = data.objects ?? data
   if (!pdf?.content) throw new Error("sevDesk PDF konnte nicht geladen werden")
   const pdfBuffer = Buffer.from(pdf.content, "base64")
@@ -495,7 +498,7 @@ export async function downloadSevdeskOfferPdf(orderId: string, preventSendBy = f
 }
 
 export async function renderSevdeskDraftPdf(orderId: string, quoteId: number) {
-  const { objects } = await sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order/${orderId}`)
+  const { objects } = await sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order/${orderId}`, { cache: "no-store" })
   const draft = objects?.[0]
   if (!draft || String(draft.id) !== orderId || Number(draft.status) !== 100 ||
       draft.customerInternalNote !== `Wristlink Auftrag #${quoteId}`) {
@@ -511,6 +514,34 @@ export async function renderSevdeskDraftPdf(orderId: string, quoteId: number) {
     throw new Error("sevDesk hat keine gültige PDF geliefert")
   }
   return { filename: `${draft.orderNumber}.pdf`, pdfBuffer }
+}
+
+export async function readSevdeskOfferTotals(orderId: string) {
+  type OrderWithTotals = SevdeskOrderRef & {
+    orderType: string
+    currency: string
+    sumNet: string
+    sumTax: string
+    sumGross: string
+  }
+  const { objects } = await sevdeskJson<{ objects: OrderWithTotals | OrderWithTotals[] }>(
+    `Order/${encodeURIComponent(orderId)}`, { cache: "no-store" },
+  )
+  const order = Array.isArray(objects) ? objects[0] : objects
+  if (!order || String(order.id) !== orderId || order.orderType !== "AN" ||
+      order.currency !== "EUR" || !order.orderNumber) {
+    throw new Error("Das verknüpfte sevdesk-Angebot konnte nicht gelesen werden.")
+  }
+  const amounts = [order.sumNet, order.sumTax, order.sumGross]
+  if (amounts.some((amount) => amount == null || !String(amount).trim() || !Number.isFinite(Number(amount)))) {
+    throw new Error("Die Angebotssummen in sevdesk sind unvollständig.")
+  }
+  return {
+    orderNumber: order.orderNumber,
+    gesamt_netto: Number(order.sumNet),
+    mwst_19: Number(order.sumTax),
+    gesamt_brutto: Number(order.sumGross),
+  }
 }
 
 export async function markSevdeskOfferAsEmailed(orderId: string) {

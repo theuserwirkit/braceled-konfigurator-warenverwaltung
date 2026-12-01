@@ -19,6 +19,7 @@ export const SOURCE_LABELS: Record<QuoteSource, string> = {
 
 export function getQuoteStatusLabel(quote: Pick<QuoteRequest, "status" | "manual_offer_delivery">): string {
   if (quote.manual_offer_delivery === "draft_ready") return "Angebot zur Prüfung"
+  if (quote.manual_offer_delivery === "draft_rejected") return "Angebotsentwurf abgelehnt"
   if (quote.manual_offer_delivery === "pending") return "Angebotsentwurf ausstehend"
   return STATUS_LABELS[quote.status] || quote.status
 }

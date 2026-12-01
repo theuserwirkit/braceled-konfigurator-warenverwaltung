@@ -15,16 +15,8 @@ import {
 import { REJECTION_REASONS, getRejectionMessage, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
 import { QuoteOfferPdfUpload } from "@/components/admin/quote-offer-pdf-upload"
-
-function EmailPreview({ subject, body }: { subject: string; body: string }) {
-  return (
-    <div className="rounded-md border bg-muted/40 p-3 text-sm space-y-2">
-      <p className="font-medium text-muted-foreground">Betreff: {subject}</p>
-      <pre className="whitespace-pre-wrap font-sans text-foreground">{body}</pre>
-    </div>
-  )
-}
 
 export function QuoteApprovalActions({
   quoteId,
@@ -230,7 +222,7 @@ export function QuoteApprovalActions({
           {approvePreview && (
             <div className="space-y-2">
               <Label>Vorschau Kunden-Mail</Label>
-              <EmailPreview subject={approvePreview.subject} body={approvePreview.body} />
+              <QuoteEmailPreview subject={approvePreview.subject} body={approvePreview.body} />
             </div>
           )}
           <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf} className="w-full sm:w-auto">
@@ -262,7 +254,7 @@ export function QuoteApprovalActions({
           {rejectPreview && (source === "konfigurator" || forwardedEmail) && (
             <div className="space-y-2">
               <Label>Vorschau Ablehnungs-Mail</Label>
-              <EmailPreview subject={rejectPreview.subject} body={rejectPreview.body} />
+              <QuoteEmailPreview subject={rejectPreview.subject} body={rejectPreview.body} />
             </div>
           )}
           <Button

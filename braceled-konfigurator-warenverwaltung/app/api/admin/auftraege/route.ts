@@ -10,7 +10,10 @@ export const maxDuration = 180
 const fingerprint = z.string().regex(emailFingerprintPattern)
 const existingOfferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("prepare"), quoteId: z.number().int().positive() }),
-  z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
+  z.object({ action: z.literal("preview"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
+  z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), previewId: z.string().regex(/^[a-f0-9]{64}$/) }),
+  z.object({ action: z.literal("reject"), quoteId: z.number().int().positive() }),
+  z.object({ action: z.literal("reimport"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("sync"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("refresh_pdf"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("accept_email_data"), emailFingerprint: fingerprint, data: z.unknown() }),
@@ -66,8 +69,13 @@ export async function POST(request: Request) {
         if (!(await canAdmin(user))) return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })
         result = await processManualOffer(action.quoteId, action.action)
         break
-      case "prepare":
       case "send":
+        result = await processManualOffer(action.quoteId, action.action, action.previewId)
+        break
+      case "prepare":
+      case "preview":
+      case "reject":
+      case "reimport":
       case "sync":
         result = await processManualOffer(action.quoteId, action.action)
         break

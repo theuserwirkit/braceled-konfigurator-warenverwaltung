@@ -76,7 +76,7 @@ import { markSevdeskOfferAsEmailed } from "@/lib/konfigurator/sevdesk-offer"
 export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
   const {
     offer_pdf_data: _pdf, offer_pdf_mime_type: _mime,
-    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, ...safeRow
+    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at, ...safeRow
   } = row
   return {
     ...safeRow,
@@ -109,7 +109,9 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
       ? offer_email_sent_at
         ? (sevdesk_sent_at ? undefined : "email_sent")
         : row.offer_payment_mode && ["submitted", "approved"].includes(String(row.status))
-          ? row.offer_pdf_filename && row.sevdesk_order_id ? "draft_ready" : "pending"
+          ? row.offer_pdf_filename && row.sevdesk_order_id
+            ? "draft_ready"
+            : offer_draft_rejected_at && row.sevdesk_order_id ? "draft_rejected" : "pending"
           : undefined
       : undefined,
     config_json: typeof row.config_json === "string" ? JSON.parse(row.config_json) : row.config_json,
@@ -651,7 +653,7 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
 
 export async function approveQuoteRequest(
   quoteId: number,
-  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean },
+  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean; offerExpiresAt?: string },
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const quote = await getQuoteByIdInternal(quoteId)
@@ -696,7 +698,7 @@ export async function approveQuoteRequest(
 
     const paymentMode: OfferPaymentMode =
       !options?.skipStripe && isStripeConfigured() ? "stripe" : "manual"
-    const expiresAt = computeOfferExpiry().toISOString()
+    const expiresAt = options?.offerExpiresAt ?? computeOfferExpiry().toISOString()
 
     const updated = await sql`
       UPDATE quote_requests SET

@@ -82,7 +82,7 @@ export function ShowLightingControls({
           <span className={styles.matrixFieldName}>Effekte</span>
           <span className={styles.groupEffect}>{getShowCommandLabel(scene, command)}</span>
         </div>
-        <div className={styles.groupToggles} role="group" aria-label="Sonderfunktionen">
+        <div className={styles.groupToggles} role="group" aria-label="Effekte">
           {specialEffects.filter(({ effect }) => !standard || effect === "off").map(({ effect, label, icon: Icon }) => {
             const active = effect === "vote" ? voting : command.effect === effect || (effect === "randomStrobe" && command.effect === "strobe")
             return (
@@ -92,18 +92,10 @@ export function ShowLightingControls({
               </button>
             )
           })}
-          {standard && standardEffects.map(({ label, ...patch }) => (
+          {standardEffects.map(({ label, ...patch }) => (
             <button type="button" key={label} onClick={() => onChange({ ...patch, overrideMode: true })}>{label}</button>
           ))}
         </div>
-        {!standard && <details className={styles.more}>
-          <summary>Weitere Effekte</summary>
-          <div className={styles.actions}>
-            {standardEffects.map(({ label, ...patch }) => (
-              <button type="button" key={label} onClick={() => onChange({ ...patch, overrideMode: true })}>{label}</button>
-            ))}
-          </div>
-        </details>}
 
         {!standard && voting && (
           <div className={styles.controlGroup}>

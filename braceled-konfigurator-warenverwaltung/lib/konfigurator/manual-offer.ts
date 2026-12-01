@@ -14,7 +14,7 @@ import {
   sendApprovalCustomerEmail,
 } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
-import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
+import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference, isForwardedEmailReference } from "./email-offer-reference"
 import { configForEmailOfferMode, EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData, type EmailOfferMode } from "./email-offer-draft"
 import { gruppenVerteilungGueltig } from "./gruppen-config"
 import { daysUntilEvent } from "./availability-stress"
@@ -204,7 +204,11 @@ async function continueManualOffer(
 
       stage = "Die Warenreservierung konnte nicht abgeschlossen werden."
       const holdError = await ensureManualOfferHold(quote)
-      if (holdError) return { success: false, quoteId, error: holdError }
+      // An internal intake draft can be reviewed while staff clarifies stock.
+      // Both individual and combined dispatch still require a valid rental hold.
+      if (holdError && !(action === "prepare" && isForwardedEmailReference(quote.external_ref))) {
+        return { success: false, quoteId, error: holdError }
+      }
 
       if (action === "prepare") {
         stage = "Das sevdesk-Angebot oder PDF konnte nicht erstellt werden."

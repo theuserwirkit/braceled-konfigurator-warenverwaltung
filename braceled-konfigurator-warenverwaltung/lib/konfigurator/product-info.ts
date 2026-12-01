@@ -17,7 +17,8 @@ export const MENGE_STEP = 50
 
 export const PRODUCT_UNAVAILABLE_HINT = "Aktuell hier nicht konfigurierbar"
 
-export type ProbedruckOption = "none" | "fotos" | "versand"
+export const PROBEDRUCK_OPTION_VALUES = ["none", "kostenfrei", "fotos", "versand"] as const
+export type ProbedruckOption = (typeof PROBEDRUCK_OPTION_VALUES)[number]
 export type DruckArt = "logo" | "vollflaechig"
 
 export type Lieferart = "standard" | "flex" | "overnight"
@@ -535,6 +536,12 @@ export const PROBEDRUCK_OPTIONS: ReadonlyArray<{
     preisNetto: 0,
   },
   {
+    value: "kostenfrei",
+    label: "Probedruck kostenfrei",
+    description: "Musterdruck zur Freigabe vor der Serienproduktion.",
+    preisNetto: 0,
+  },
+  {
     value: "fotos",
     label: "Probedruck + Fotos",
     description: "Musterdruck mit Fotodokumentation zur Freigabe vor der Serienproduktion.",
@@ -561,14 +568,8 @@ export function normalizeProbedruckOption(config: {
   probedruckOption?: string
   probedruck?: boolean
 }): ProbedruckOption {
-  if (
-    config.probedruckOption === "none" ||
-    config.probedruckOption === "fotos" ||
-    config.probedruckOption === "versand"
-  ) {
-    return config.probedruckOption
-  }
-  return config.probedruck ? "fotos" : "none"
+  const selected = PROBEDRUCK_OPTIONS.find((option) => option.value === config.probedruckOption)
+  return selected?.value ?? (config.probedruck ? "fotos" : "none")
 }
 
 export function getProbedruckLabel(option: ProbedruckOption): string | null {

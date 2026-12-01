@@ -177,9 +177,11 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
     return "Vollflächige Bedruckung je LED-Armband – Motiv und Farben werden im Projektablauf mit dir abgestimmt."
   }
 
-  const probedruckLabel = getProbedruckLabel(normalizeProbedruckOption(config))
+  const probedruckOption = normalizeProbedruckOption(config)
+  const probedruckLabel = getProbedruckLabel(probedruckOption)
   if (probedruckLabel && pos === probedruckLabel) {
-    return normalizeProbedruckOption(config) === "versand"
+    if (probedruckOption === "kostenfrei") return "Musterdruck zur Freigabe vor der Serienproduktion."
+    return probedruckOption === "versand"
       ? "Physisches Muster per Post zur Freigabe vor der Serienproduktion – so siehst du Druckqualität und Farbwirkung vorab."
       : "Musterdruck mit Fotodokumentation zur Freigabe vor der Serienproduktion."
   }

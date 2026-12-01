@@ -75,6 +75,9 @@ export function EmailOfferSendPanel({ fingerprint, offers }: { fingerprint: stri
                     : offer.has_pdf && offer.status === "submitted" ? "PDF zur Prüfung"
                     : offer.status === "submitted" ? "PDF ausstehend" : "Auftragsstatus prüfen"}
                 </p>
+                {offer?.rental_hold_pending && (
+                  <p className="text-sm text-amber-700 dark:text-amber-400">Mietbestand noch nicht reserviert.</p>
+                )}
                 {offer && <div className="flex flex-wrap gap-2">
                   <Button asChild size="sm" variant="outline"><Link href={`/warenverwaltung/auftraege/${offer.id}`}>
                     {offer.sevdesk_order_number || `Auftrag #${offer.id}`}

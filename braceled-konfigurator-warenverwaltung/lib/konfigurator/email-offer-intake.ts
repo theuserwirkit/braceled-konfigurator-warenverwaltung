@@ -8,6 +8,7 @@ import { createQuoteHoldBooking, linkQuoteToBooking } from "@/lib/actions/quote-
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { createQuoteWithHold, getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
+import { PROBEDRUCK_OPTION_VALUES } from "./product-info"
 import type { AcceptedEmailOfferData } from "./email-offer-draft"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, workdaysUntilEvent } from "./lieferpaket"
@@ -55,7 +56,7 @@ export const forwardedEmailSchema = z.object({
     druck: z.boolean().nullish(),
     druckTextilband: z.boolean().nullish(),
     druckArt: z.enum(["logo", "vollflaechig"]).nullish(),
-    probedruckOption: z.enum(["none", "fotos", "versand"]).nullish(),
+    probedruckOption: z.enum(PROBEDRUCK_OPTION_VALUES).nullish(),
     lieferpaket: z.enum(["regulaer", "express", "eil"]).nullish(),
     flexRueckgabe: z.boolean().nullish(),
   }),
@@ -84,6 +85,7 @@ export type LinkedOffer = {
   modus: "kauf" | "miete"
   sevdesk_order_number: string | null
   has_pdf: boolean
+  rental_hold_pending: boolean
   status: QuoteRequest["status"]
   recipient: string
   email_dispatch_key: string | null
@@ -153,6 +155,7 @@ export async function getEmailOfferIntake(fingerprint: string) {
       SELECT qr.id, qr.config_json->>'modus' AS modus, qr.sevdesk_order_number,
         qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
         qr.status, l.email AS recipient, qr.email_dispatch_key,
+        (qr.config_json->>'modus' = 'miete' AND qr.status = 'submitted' AND qr.booking_id IS NULL) AS rental_hold_pending,
         (qr.offer_email_sent_at IS NOT NULL OR (qr.source = 'n8n_email' AND qr.email_dispatch_key IS NULL
           AND qr.status IN ('approved', 'payment_pending', 'paid'))) AS email_sent,
         qr.sevdesk_sent_at IS NOT NULL AS sevdesk_synced

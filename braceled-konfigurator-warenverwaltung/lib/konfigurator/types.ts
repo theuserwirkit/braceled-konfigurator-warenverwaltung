@@ -1,3 +1,4 @@
+import type { ProbedruckOption } from "./product-info"
 import type { ShowDesign } from "./show-design"
 export type QuoteStatus =
   | "draft"
@@ -72,7 +73,7 @@ export type QuoteConfig = {
   druckTextilband?: boolean
   /** logo = 3×2 cm mit Upload; vollflaechig = Upsell ohne Konfigurator */
   druckArt?: "logo" | "vollflaechig"
-  probedruckOption?: "none" | "fotos" | "versand"
+  probedruckOption?: ProbedruckOption
   /** @deprecated – wird aus probedruckOption abgeleitet */
   probedruck?: boolean
   logoId?: string

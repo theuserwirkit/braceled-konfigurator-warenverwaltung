@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { PROBEDRUCK_OPTION_VALUES } from "./konfigurator/product-info"
 import { showDesignSchema } from "./konfigurator/show-design"
 
 /**
@@ -24,7 +25,7 @@ export const quoteConfigSchema = z
     bis: z.string().max(30).optional(),
     druck: z.boolean(),
     druckTextilband: z.boolean().optional(),
-    probedruckOption: z.enum(["none", "fotos", "versand"]).optional(),
+    probedruckOption: z.enum(PROBEDRUCK_OPTION_VALUES).optional(),
     probedruck: z.boolean().optional(),
     logoId: z.string().max(200).optional(),
     showDesign: showDesignSchema.optional(),

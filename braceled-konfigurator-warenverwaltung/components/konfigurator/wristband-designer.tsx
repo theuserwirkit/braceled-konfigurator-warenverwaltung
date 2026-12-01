@@ -10,7 +10,7 @@ import type { DesignerArtwork } from "@/components/landing/braceled-preview-scen
 import { PRINT_WINDOW } from "@/components/landing/braceled-preview-options"
 import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, loadDesignerDraft, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
 import { equalSplitToMenge, GRUPPEN_SEGMENT_COLORS, gruppenVerteilungGueltig, maxGruppenAnzahl, normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
-import { MAX_MENGE, MIN_MENGE, MENGE_STEP, PRODUCT_OPTIONS, STATION_OPTIONS, TEXTILBAND_MAX_GRUPPEN } from "@/lib/konfigurator/product-info"
+import { getProbedruckOptions, MAX_MENGE, MIN_MENGE, MENGE_STEP, normalizeProbedruckOption, PRODUCT_OPTIONS, STATION_OPTIONS, TEXTILBAND_MAX_GRUPPEN, type ProbedruckOption } from "@/lib/konfigurator/product-info"
 import {
   createShowScene, isStandardShowScene, showDesignSchema, showSceneForGroups, showScenesForGroups, showStationProblem, timelinePosition,
   type ShowCommand, type ShowDesign, type ShowMode, type ShowScene,
@@ -582,6 +582,17 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
                 {config.druck && config.druckArt !== "vollflaechig" && (
                   <label>Logo für Druckvorschau
                     <input accept="image/png" type="file" onChange={(event) => void upload(event)} />
+                  </label>
+                )}
+                {config.druck && config.druckArt !== "vollflaechig" && (
+                  <label>Probedruck
+                    <select value={normalizeProbedruckOption(config)} onChange={(event) => {
+                      const probedruckOption = event.currentTarget.value as ProbedruckOption
+                      setConfig({ ...config, probedruckOption, probedruck: probedruckOption !== "none" })
+                    }}>
+                      {getProbedruckOptions(config.produkt).map((option) =>
+                        <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
                   </label>
                 )}
                 {config.druck && config.druckArt === "vollflaechig" && (

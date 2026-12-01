@@ -1231,7 +1231,7 @@ export function ConfiguratorWizard({
                           {config.druck && druckArt === "logo" && (
                             <div className="space-y-3">
                               <Label>Probedruck (optional)</Label>
-                              <div className="grid gap-3 sm:grid-cols-3">
+                              <div className="grid gap-3 sm:grid-cols-2">
                                 {getProbedruckOptions(config.produkt).map((option) => (
                                   <OptionCard
                                     key={option.value}

@@ -457,7 +457,7 @@ export function getWristbandMockupUrl(produkt: string): string {
 export const DRUCK_INFO = {
   title: "Bedruckung (nur Kauf)",
   summary:
-    "UV-Direktdruck (CMYK + Weiß), Druckfläche 2 × 3 cm einseitig. PNG (transparent) oder Vektor (AI, EPS, SVG).",
+    "UV-Direktdruck (CMYK + Vanish), Druckfläche 2 × 3 cm einseitig. PNG (transparent) oder Vektor (AI, EPS, SVG).",
   setupNetto: 120,
 } as const
 

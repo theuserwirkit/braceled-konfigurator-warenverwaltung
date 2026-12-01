@@ -65,8 +65,9 @@ type ManualOfferJob = {
   sevdesk_sent_at: string | null
 }
 
-export function getManualOfferConfigurationError() {
+export function getManualOfferConfigurationError(stage: "prepare" | "send" = "prepare") {
   if (!isSevdeskConfigured()) return "Die sevdesk-Anbindung ist nicht eingerichtet."
+  if (stage === "prepare") return null
   if (!process.env.RESEND_API_KEY) return "Der E-Mail-Versand ist nicht eingerichtet."
   if (!process.env.LEAD_SESSION_SECRET && (process.env.NODE_ENV === "production" || !process.env.WRISTLINK_PASSWORD)) {
     return "Der Kundenzugang zum Angebotslink ist nicht eingerichtet."
@@ -139,7 +140,13 @@ async function prepareSevdeskOffer(quote: QuoteRequest, query: TxQuery) {
   return { orderId, orderNumber }
 }
 
-async function continueManualOffer(job: ManualOfferJob, query: TxQuery): Promise<ManualOfferResult> {
+export type ManualOfferAction = "prepare" | "send" | "sync"
+
+async function continueManualOffer(
+  job: ManualOfferJob,
+  query: TxQuery,
+  action: ManualOfferAction,
+): Promise<ManualOfferResult> {
   const quoteId = job.id
   const sql = getDb()
   let stage = "Der Auftrag konnte nicht geladen werden."
@@ -148,12 +155,18 @@ async function continueManualOffer(job: ManualOfferJob, query: TxQuery): Promise
     if (!quote || quote.source !== "manual" || quote.archived_at) {
       return { success: false, error: "Auftrag nicht gefunden." }
     }
-    if (job.offer_email_sent_at && job.sevdesk_sent_at) {
+    if (job.offer_email_sent_at && (job.sevdesk_sent_at || action === "prepare")) {
       return { success: true, quoteId, orderNumber: quote.sevdesk_order_number ?? undefined }
     }
     if (!job.offer_email_sent_at) {
-      const configurationError = getManualOfferConfigurationError()
+      if (action === "sync") {
+        return { success: false, quoteId, error: "Für diesen Auftrag steht die Freigabe noch aus." }
+      }
+      const configurationError = getManualOfferConfigurationError(action)
       if (configurationError) return { success: false, quoteId, error: configurationError }
+      if (action === "send" && (!quote.sevdesk_order_id || !quote.offer_pdf_filename)) {
+        return { success: false, quoteId, error: "Bitte zuerst den Angebotsentwurf erstellen und prüfen." }
+      }
       if (!quote.offer_payment_mode || !quote.lead_email || !["submitted", "approved"].includes(quote.status)) {
         return { success: false, quoteId, error: "Der Auftrag kann in diesem Status nicht versendet werden." }
       }
@@ -178,8 +191,11 @@ async function continueManualOffer(job: ManualOfferJob, query: TxQuery): Promise
         await linkQuoteToBooking(quoteId, hold.bookingId)
       }
 
-      stage = "Das sevdesk-Angebot oder PDF konnte nicht erstellt werden."
-      const offer = await prepareSevdeskOffer(quote, query)
+      if (action === "prepare") {
+        stage = "Das sevdesk-Angebot oder PDF konnte nicht erstellt werden."
+        const offer = await prepareSevdeskOffer(quote, query)
+        return { success: true, quoteId, orderNumber: offer.orderNumber ?? undefined }
+      }
       if (quote.status === "submitted") {
         stage = "Der Auftrag konnte nicht zur Angebotsannahme freigegeben werden."
         const approved = await approveQuoteRequest(quoteId, {
@@ -196,7 +212,7 @@ async function continueManualOffer(job: ManualOfferJob, query: TxQuery): Promise
       }
       const mail = await sendApprovalCustomerEmail({
         quoteId, email: quote.lead_email, quote, paymentMode: quote.offer_payment_mode,
-        idempotencyKey: `braceled-manual-offer/${job.manual_submission_id}/${offer.orderId}`,
+        idempotencyKey: `braceled-manual-offer/${job.manual_submission_id}/${quote.sevdesk_order_id}`,
       })
       if (!mail.success) {
         console.error("Manual offer email failed:", mail.error)
@@ -229,7 +245,7 @@ async function withManualOfferLock(requestId: string, fn: (query: TxQuery) => Pr
   })
 }
 
-export async function createAndSendManualOffer(input: unknown, logo: File | null): Promise<ManualOfferResult> {
+export async function createManualOfferDraft(input: unknown, logo: File | null): Promise<ManualOfferResult> {
   const parsed = manualSubmissionSchema.safeParse(input)
   if (!parsed.success) return { success: false, error: formatZodError(parsed.error) }
   const { requestId, email, notes, paymentMode, config: raw } = parsed.data
@@ -239,7 +255,7 @@ export async function createAndSendManualOffer(input: unknown, logo: File | null
       SELECT id, manual_submission_id, offer_email_sent_at, sevdesk_sent_at
       FROM quote_requests WHERE manual_submission_id = ${requestId}
     `
-    if (existing) return continueManualOffer(existing as ManualOfferJob, query)
+    if (existing) return continueManualOffer(existing as ManualOfferJob, query, "prepare")
     const configurationError = getManualOfferConfigurationError()
     if (configurationError) return { success: false, error: configurationError }
     if (paymentMode === "stripe" && !isStripeConfigured()) {
@@ -260,7 +276,7 @@ export async function createAndSendManualOffer(input: unknown, logo: File | null
     let quoteId: number | undefined
     try {
       const result = await createQuoteWithHold({
-        leadId: lead.id, config, price, source: "manual", notes,
+        leadId: lead.id, config, price, source: "manual", notes, skipNotifications: true,
         manualSubmission: { id: requestId, paymentMode },
       })
       quoteId = result.quoteId
@@ -273,11 +289,11 @@ export async function createAndSendManualOffer(input: unknown, logo: File | null
     if (quoteId == null) return { success: false, error: "Der Auftrag konnte nicht angelegt werden." }
     return continueManualOffer({
       id: quoteId, manual_submission_id: requestId, offer_email_sent_at: null, sevdesk_sent_at: null,
-    }, query)
+    }, query, "prepare")
   })
 }
 
-export async function retryManualOffer(quoteId: number): Promise<ManualOfferResult> {
+export async function processManualOffer(quoteId: number, action: ManualOfferAction): Promise<ManualOfferResult> {
   const sql = getDb()
   const [job] = await sql`
     SELECT manual_submission_id FROM quote_requests
@@ -289,6 +305,6 @@ export async function retryManualOffer(quoteId: number): Promise<ManualOfferResu
       SELECT id, manual_submission_id, offer_email_sent_at, sevdesk_sent_at FROM quote_requests WHERE id = ${quoteId}
     `
     if (!current) return { success: false, error: "Auftrag nicht gefunden." }
-    return continueManualOffer(current as ManualOfferJob, query)
+    return continueManualOffer(current as ManualOfferJob, query, action)
   })
 }

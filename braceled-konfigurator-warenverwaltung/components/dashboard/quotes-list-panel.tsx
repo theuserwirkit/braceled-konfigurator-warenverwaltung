@@ -21,6 +21,7 @@ import { archiveQuote, unarchiveQuote } from "@/lib/actions/quotes"
 import { toast } from "@/hooks/use-toast"
 import {
   STATUS_LABELS,
+  getQuoteStatusLabel,
   SOURCE_LABELS,
   statusBadgeVariant,
   ACTIVE_STATUSES,
@@ -311,7 +312,7 @@ export function QuotesListPanel({
                         </TableCell>
                         <TableCell>
                           <Badge variant={statusBadgeVariant(q.status)}>
-                            {q.manual_offer_delivery === "pending" ? "Angebotsversand ausstehend" : STATUS_LABELS[q.status]}
+                            {getQuoteStatusLabel(q)}
                           </Badge>
                         </TableCell>
                         <TableCell>

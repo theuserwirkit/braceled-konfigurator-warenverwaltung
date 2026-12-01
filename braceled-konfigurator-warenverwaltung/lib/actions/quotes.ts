@@ -194,6 +194,8 @@ export async function listQuoteRequests(
         qr.manual_submission_id,
         qr.offer_email_sent_at,
         qr.sevdesk_sent_at,
+        qr.sevdesk_order_id,
+        qr.offer_pdf_filename,
         qr.booking_id,
         qr.rejection_reason,
         qr.external_ref,

@@ -1,6 +1,12 @@
 import { z } from "zod"
 import { canEdit, getUser } from "@/lib/auth"
-import { createAndSendManualOffer, retryManualOffer } from "@/lib/konfigurator/manual-offer"
+import { createManualOfferDraft, processManualOffer } from "@/lib/konfigurator/manual-offer"
+
+const existingOfferSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("prepare"), quoteId: z.number().int().positive() }),
+  z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
+  z.object({ action: z.literal("sync"), quoteId: z.number().int().positive() }),
+])
 
 export async function POST(request: Request) {
   const user = await getUser()
@@ -21,10 +27,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    const retry = z.object({ retryQuoteId: z.number().int().positive() }).safeParse(payload)
-    const result = retry.success
-      ? await retryManualOffer(retry.data.retryQuoteId)
-      : await createAndSendManualOffer(payload, logo)
+    const existing = existingOfferSchema.safeParse(payload)
+    if (!existing.success && payload && typeof payload === "object" && "action" in payload) {
+      return Response.json({ success: false, error: "Bitte bestätige zuerst die Angebotsprüfung." }, { status: 422 })
+    }
+    const result = existing.success
+      ? await processManualOffer(existing.data.quoteId, existing.data.action)
+      : await createManualOfferDraft(payload, logo)
     return Response.json(result, { status: result.success ? 200 : 422 })
   } catch (error) {
     console.error("Manual offer request failed:", error)

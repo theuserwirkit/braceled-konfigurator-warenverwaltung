@@ -109,7 +109,7 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
       ? offer_email_sent_at
         ? (sevdesk_sent_at ? undefined : "email_sent")
         : row.offer_payment_mode && ["submitted", "approved"].includes(String(row.status))
-          ? "pending"
+          ? row.offer_pdf_filename && row.sevdesk_order_id ? "draft_ready" : "pending"
           : undefined
       : undefined,
     config_json: typeof row.config_json === "string" ? JSON.parse(row.config_json) : row.config_json,
@@ -655,8 +655,8 @@ export async function approveQuoteRequest(
     if (quote.status !== "submitted") {
       return { success: false, error: `Status ${quote.status} kann nicht freigegeben werden` }
     }
-    if (quote.manual_offer_delivery === "pending" && !options?.deferCustomerEmail) {
-      return { success: false, error: "Bitte den automatischen Angebotsversand am Auftrag fortsetzen." }
+    if (quote.manual_offer_delivery && !options?.deferCustomerEmail) {
+      return { success: false, error: "Bitte den Angebotsentwurf am Auftrag prüfen und zum Versand freigeben." }
     }
 
     const availError = await revalidateAvailability(quote)

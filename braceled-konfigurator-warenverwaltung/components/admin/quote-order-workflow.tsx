@@ -175,7 +175,8 @@ export function QuoteOrderWorkflow({
 
   function renderStepContent() {
     if (!viewKey) return null
-    if ((!userCanAdmin || quote.manual_offer_delivery === "pending") && (viewKey === "freigabe" || viewKey === "geldeingang")) {
+    if ((!userCanAdmin || (quote.manual_offer_delivery && quote.manual_offer_delivery !== "email_sent")) &&
+        (viewKey === "freigabe" || viewKey === "geldeingang")) {
       return null
     }
 

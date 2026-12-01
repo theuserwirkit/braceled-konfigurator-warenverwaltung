@@ -24,12 +24,12 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { AuftragDetailView } from "@/components/admin/auftrag-detail-view"
 import { AuftragInfoTab } from "@/components/admin/auftrag-info-tab"
-import { STATUS_LABELS, SOURCE_LABELS, statusBadgeVariant } from "@/lib/konfigurator/quote-status"
+import { getQuoteStatusLabel, SOURCE_LABELS, statusBadgeVariant } from "@/lib/konfigurator/quote-status"
 import { loadPackingSheetForQuote } from "@/lib/konfigurator/packing-sheet-loader"
 import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status"
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
-import { ManualOfferRetry } from "@/components/admin/manual-quote-form"
+import { ManualOfferReview } from "@/components/admin/manual-quote-form"
 
 export const dynamic = "force-dynamic"
 
@@ -170,7 +170,7 @@ export default async function AuftragDetailPage({
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">{SOURCE_LABELS[quote.source]}</Badge>
             <Badge variant={statusBadgeVariant(quote.status)}>
-              {quote.manual_offer_delivery === "pending" ? "Angebotsversand ausstehend" : STATUS_LABELS[quote.status]}
+              {getQuoteStatusLabel(quote)}
             </Badge>
             {quote.fulfillment_status && (
               <Badge variant="secondary">
@@ -181,7 +181,7 @@ export default async function AuftragDetailPage({
         </div>
 
         {quote.manual_offer_delivery && (
-          <ManualOfferRetry quoteId={quote.id} emailSent={quote.manual_offer_delivery === "email_sent"} />
+          <ManualOfferReview quoteId={quote.id} status={quote.manual_offer_delivery} recipient={quote.lead_email || ""} />
         )}
         <AuftragDetailView
           quote={quoteForClient}

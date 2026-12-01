@@ -3,7 +3,7 @@
 import { useRef, useState, type FormEvent } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Loader2, Send } from "lucide-react"
+import { FileText, Loader2 } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -17,7 +17,7 @@ import {
   PRODUCT_OPTIONS, STATION_OPTIONS, SZENARIO_OPTIONS, TECHNIKER_STEUERPULT_OPTIONS,
   TEXTILBAND_MAX_GRUPPEN, VARIANTE_OPTIONS, type DruckArt, type ProbedruckOption,
 } from "@/lib/konfigurator/product-info"
-import type { OfferPaymentMode, QuoteConfig } from "@/lib/konfigurator/types"
+import type { OfferPaymentMode, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
 
 const products = PRODUCT_OPTIONS.filter((product) => product.available)
@@ -43,37 +43,75 @@ async function submitOffer(payload: object, logo?: File): Promise<OfferResult> {
   return response.json()
 }
 
-export function ManualOfferRetry({ quoteId, emailSent }: { quoteId: number; emailSent: boolean }) {
+export function ManualOfferReview({ quoteId, status, recipient }: {
+  quoteId: number
+  status: NonNullable<QuoteRequest["manual_offer_delivery"]>
+  recipient: string
+}) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
+  const [reviewed, setReviewed] = useState(false)
   const [error, setError] = useState("")
-  async function retry() {
+  const draftReady = status === "draft_ready"
+  const action = draftReady ? "send" : status === "email_sent" ? "sync" : "prepare"
+  const buttonLabel = {
+    prepare: "Angebotsentwurf fertigstellen",
+    send: "Angebot freigeben und senden",
+    sync: "sevdesk-Versandstatus aktualisieren",
+  }[action]
+  const description = {
+    prepare: "Der sevdesk-Entwurf oder das PDF steht noch aus.",
+    send: "Der sevdesk-Entwurf ist bereit zur Prüfung.",
+    sync: "Die Kundenmail wurde versendet. Der Versandstatus in sevdesk steht noch aus.",
+  }[action]
+
+  async function submit() {
+    if (pending || (draftReady && !reviewed)) return
     setPending(true)
     setError("")
     try {
-      const result = await submitOffer({ retryQuoteId: quoteId })
+      const result = await submitOffer({ action, quoteId, reviewed })
       if (!result.success) setError(result.error || "Die Verarbeitung ist fehlgeschlagen.")
-      else toast({ title: emailSent ? "sevdesk-Status aktualisiert" : "Angebot versendet" })
+      else toast({ title: {
+        prepare: "Angebotsentwurf erstellt",
+        send: "Angebot versendet",
+        sync: "sevdesk-Status aktualisiert",
+      }[action] })
       router.refresh()
     } catch {
       setError("Die Verbindung wurde unterbrochen. Bitte erneut versuchen.")
     } finally {
       setPending(false)
+      setReviewed(false)
     }
   }
+
   return (
-    <Alert>
-      <AlertDescription className="flex flex-wrap items-center gap-3">
-        <div role="status" className="grow">
-          {emailSent ? "Kundenmail versendet · sevdesk-Status ausstehend" : "Angebotserstellung oder Versand ausstehend"}
-          {error && <p className="mt-1 text-destructive">{error}</p>}
-        </div>
-        <Button type="button" size="sm" variant="outline" onClick={retry} disabled={pending}>
+    <Card>
+      <CardHeader><CardTitle>Angebotsprüfung</CardTitle></CardHeader>
+      <CardContent className="grid gap-4">
+        <p className="text-sm text-muted-foreground" role="status">{description}</p>
+        {draftReady && (
+          <>
+            <Button asChild variant="outline" className="w-fit">
+              <Link href={`/api/admin/quotes/${quoteId}/offer-pdf`} target="_blank" rel="noopener">
+                <FileText className="size-4" /> Angebots-PDF öffnen
+              </Link>
+            </Button>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-0.5" checked={reviewed} disabled={pending}
+                onChange={(event) => setReviewed(event.target.checked)} />
+              <span>Ich habe das PDF geprüft und gebe den Versand an <strong>{recipient}</strong> frei.</span>
+            </label>
+          </>
+        )}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <Button type="button" className="w-fit" onClick={submit} disabled={pending || (draftReady && !reviewed)}>
           {pending && <Loader2 className="size-4 animate-spin" />}
-          {emailSent ? "sevdesk-Status aktualisieren" : "Angebot weiterverarbeiten"}
+          {buttonLabel}
         </Button>
-      </AlertDescription>
-    </Alert>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -156,10 +194,10 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
         setFailure(result)
         return
       }
-      toast({ title: "Angebot versendet", description: result.orderNumber })
+      toast({ title: "Angebotsentwurf erstellt", description: result.orderNumber })
       router.push(`/warenverwaltung/auftraege/${result.quoteId}`)
     } catch {
-      setFailure({ success: false, error: "Die Verbindung wurde unterbrochen. Erneut senden setzt denselben Auftrag fort." })
+      setFailure({ success: false, error: "Die Verbindung wurde unterbrochen. Erneut versuchen setzt denselben Auftrag fort." })
     } finally {
       setSubmitting(false)
     }
@@ -255,7 +293,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
       </fieldset>
 
       <Card className="lg:sticky lg:top-6">
-        <CardHeader><CardTitle>Angebot und Versand</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Angebotsentwurf</CardTitle></CardHeader>
         <CardContent className="grid gap-4">
           {price.gueltig ? (
             <div className="grid gap-2 text-sm">
@@ -275,15 +313,15 @@ export function ManualQuoteForm({ stripeConfigured, configurationError }: {
               <option value="manual">Rechnung / Überweisung</option>
             </select>
           </Field>
-          <p className="text-sm text-muted-foreground">Der Kunde erhält das sevdesk-PDF und den Link zur Angebotsannahme per E-Mail.</p>
+          <p className="text-sm text-muted-foreground">Der Versand erfolgt nach der Prüfung und Freigabe in der Auftragsansicht.</p>
           {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
           {failure && <Alert variant="destructive"><AlertDescription>{failure.error || "Die Verarbeitung ist fehlgeschlagen."}</AlertDescription></Alert>}
           {failure?.quoteId ? (
             <Button asChild><Link href={`/warenverwaltung/auftraege/${failure.quoteId}`}>Auftrag öffnen und fortsetzen</Link></Button>
           ) : (
             <Button type="submit" disabled={submitting || !sendReady}>
-              {submitting ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
-              {submitting ? "Auftrag wird verarbeitet …" : "Auftrag anlegen und Angebot senden"}
+              {submitting ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
+              {submitting ? "Angebotsentwurf wird erstellt …" : "Auftrag anlegen und Angebot erstellen"}
             </Button>
           )}
         </CardContent>

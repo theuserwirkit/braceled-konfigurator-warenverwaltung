@@ -3,6 +3,7 @@ import "server-only"
 import type { PreisPosition } from "@/lib/pricing/types"
 import { normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
+import { buildLogisticsTimeline } from "@/lib/konfigurator/logistics-timeline"
 import {
   PRODUKT_ANZEIGE,
   SZENARIO_OPTIONS,
@@ -77,17 +78,27 @@ function splitName(fullName: string | undefined): { surename: string; familyname
   return { surename: parts[0], familyname: parts.slice(1).join(" ") }
 }
 
-function formatDeDate(iso: string): string {
+function formatDeDate(iso: string, month: "long" | "2-digit" = "long"): string {
   const date = new Date(`${iso}T12:00:00`)
   if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleDateString("de-DE", { day: "2-digit", month: "long", year: "numeric" })
+  return date.toLocaleDateString("de-DE", { day: "2-digit", month, year: "numeric" })
 }
 
-function formatDateRange(von?: string, bis?: string): string | null {
+function formatDateRange(von?: string, bis?: string, month: "long" | "2-digit" = "long"): string | null {
   if (!von) return null
   const end = bis && bis !== von ? bis : null
-  if (end) return `${formatDeDate(von)} – ${formatDeDate(end)}`
-  return formatDeDate(von)
+  if (end) return `${formatDeDate(von, month)} – ${formatDeDate(end, month)}`
+  return formatDeDate(von, month)
+}
+
+function buildOfferHeader(config: QuoteConfig): string {
+  const placeParts = (config.technikerAdresse ?? "").split(/[,\n]/)
+    .map((part) => part.trim())
+    .filter((part) => part && !/^(DE|AT|CH|Deutschland|Österreich|Schweiz)$/i.test(part))
+  const postalCity = placeParts.find((part) => /\b\d{4,5}\s+\p{L}/u.test(part))
+  const city = postalCity?.replace(/^.*\b\d{4,5}\s+/, "") || placeParts.at(-1) || config.kontaktOrt?.trim()
+  const date = formatDateRange(config.von, config.bis, "2-digit")
+  return `Angebot: ${config.menge.toLocaleString("de-DE")} Bänder | ${city || "Ort nach Absprache"} | ${date || "Termin nach Absprache"} | ${modusLabel(config.modus)}`
 }
 
 function szenarioLabel(value?: string): string | null {
@@ -160,7 +171,7 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
     return `${DRUCK_INFO.summary} Einmalige Vorbereitung, Farbabstimmung und Produktionsfreigabe für den Logo-Druck.`
   }
   if (pos === "Druck – pro Stück") {
-    return "Individueller Logo-Druck je LED-Armband gemäß hochgeladenem Motiv (UV-Direktdruck CMYK + Weiß, Druckfläche 3 × 2 cm einseitig)."
+    return "Individueller Logo-Druck je LED-Armband gemäß hochgeladenem Motiv (UV-Direktdruck CMYK + Vanish, Druckfläche 3 × 2 cm einseitig)."
   }
   if (pos === "Vollflächiger Druck – pro Stück") {
     return "Vollflächige Bedruckung je LED-Armband – Motiv und Farben werden im Projektablauf mit dir abgestimmt."
@@ -230,28 +241,33 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
 
 function mapPricePositions(positionen: PreisPosition[], config: QuoteConfig): OrderPosPayload[] {
   const partId = getDefaultPartId()
-  return positionen
-    .filter((p) => p.summe > 0 || p.pos.startsWith("Versand") || p.pos.startsWith("Lieferpaket"))
-    .map((p, index) => {
-      const quantity = p.menge > 0 ? p.menge : 1
-      const unitPrice = p.menge > 0 ? p.einzel : p.summe
-      const text = buildPositionText(p.pos, config)
-      const payload: OrderPosPayload = {
-        objectName: "OrderPos",
-        mapAll: true,
-        name: p.pos,
-        quantity,
-        price: Math.round(unitPrice * 100) / 100,
-        taxRate: DEFAULT_TAX_RATE,
-        unity: { id: DEFAULT_UNITY_ID, objectName: "Unity" },
-        positionNumber: index,
-      }
-      if (text) payload.text = text
-      if (partId) {
-        payload.part = { id: partId, objectName: "Part" }
-      }
-      return payload
-    })
+  const ordered = positionen.filter((p) => p.summe > 0 || p.pos.startsWith("Versand") || p.pos.startsWith("Lieferpaket"))
+  const packageIndex = ordered.findIndex((p) => p.pos.startsWith("Lieferpaket "))
+  if (packageIndex >= 0 && ordered.some((p) => p.pos.startsWith("Versand "))) {
+    const [deliveryPackage] = ordered.splice(packageIndex, 1)
+    const shippingIndex = ordered.findIndex((p) => p.pos.startsWith("Versand "))
+    ordered.splice(shippingIndex, 0, deliveryPackage)
+  }
+  return ordered.map((p, index) => {
+    const quantity = p.menge > 0 ? p.menge : 1
+    const unitPrice = p.menge > 0 ? p.einzel : p.summe
+    const text = buildPositionText(p.pos, config)
+    const payload: OrderPosPayload = {
+      objectName: "OrderPos",
+      mapAll: true,
+      name: p.pos,
+      quantity,
+      price: Math.round(unitPrice * 100) / 100,
+      taxRate: DEFAULT_TAX_RATE,
+      unity: { id: DEFAULT_UNITY_ID, objectName: "Unity" },
+      positionNumber: index,
+    }
+    if (text) payload.text = text
+    if (partId) {
+      payload.part = { id: partId, objectName: "Part" }
+    }
+    return payload
+  })
 }
 
 function buildHeadText(quote: QuoteRequest): string {
@@ -260,10 +276,11 @@ function buildHeadText(quote: QuoteRequest): string {
   const zeitraum = formatDateRange(config.von, config.bis)
   const produktBasis = PRODUKT_ANZEIGE[config.produkt] ?? config.produkt
   const druckArt = normalizeDruckArt(config)
+  const name = config.kontaktName?.trim()
 
   const blocks: string[] = [
-    htmlParagraph("Sehr geehrte Damen und Herren,"),
-    htmlParagraph("vielen Dank für Ihre Anfrage. Gerne unterbreiten wir Ihnen folgendes Angebot."),
+    htmlParagraph(name ? `Hallo ${name},` : "Guten Tag,"),
+    htmlParagraph("mit synchron leuchtenden LED-Armbändern wird das Publikum selbst Teil der Lichtshow. Hier finden Sie unser Angebot für Ihre Veranstaltung."),
     htmlParagraph(`Anfrage-Nr.: #${quote.id}`),
   ]
 
@@ -285,6 +302,14 @@ function buildHeadText(quote: QuoteRequest): string {
   if (config.technikerAdresse?.trim()) {
     veranstaltung.push(`Veranstaltungsort: ${config.technikerAdresse.trim()}`)
   }
+  const dates = config.von && Number.isFinite(Date.parse(config.von)) &&
+    (!config.bis || Number.isFinite(Date.parse(config.bis))) ? buildLogisticsTimeline(config) : []
+  const includesRental = config.modus === "miete" || config.station === "pro" ||
+    (config.station === "eco" && (config.stationModus || config.modus) === "miete")
+  veranstaltung.push(`Geplante Anlieferung: ${dates.find((date) => date.id === "ankunft")?.dateLabel ?? "Nach Absprache"}`)
+  veranstaltung.push(`Rückgabe spätestens bis: ${includesRental
+    ? dates.find((date) => date.id === "ruecklieferung")?.dateLabel ?? "Nach Absprache"
+    : "Entfällt bei Kauf"}`)
 
   const eventSection = htmlSection("Veranstaltung", veranstaltung)
   if (eventSection) blocks.push(eventSection)
@@ -488,7 +513,7 @@ export async function createSevdeskOrderForQuote(
   ])
 
   const orderDate = new Date().toLocaleDateString("de-DE")
-  const header = `Angebot ${orderNumber}`
+  const header = buildOfferHeader(quote.config_json)
   const footText = await buildFootText()
   const address = buildOrderAddress(quote)
 

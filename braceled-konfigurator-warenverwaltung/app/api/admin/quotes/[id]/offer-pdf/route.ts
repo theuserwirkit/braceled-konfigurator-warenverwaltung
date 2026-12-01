@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server"
 import { getQuoteOfferPdf } from "@/lib/actions/quote-offer-pdf"
-import { getUser, canAdmin } from "@/lib/auth"
+import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
+import { getUser, canAdmin, canEdit } from "@/lib/auth"
+import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { sanitizeFilename } from "@/lib/utils/sanitize-filename"
 
 export async function GET(
@@ -17,19 +19,23 @@ export async function GET(
   if (!user) {
     return Response.json({ error: "Nicht authentifiziert" }, { status: 401 })
   }
-  if (!(await canAdmin(user))) {
+  if (!(await canEdit(user))) {
     return Response.json({ error: "Keine Berechtigung" }, { status: 403 })
   }
 
   try {
-    const pdf = await getQuoteOfferPdf(quoteId)
+    const isAdmin = await canAdmin(user)
+    if (!isAdmin && (await getQuoteByIdInternal(quoteId))?.manual_offer_delivery !== "draft_ready") {
+      return Response.json({ error: "Keine Berechtigung" }, { status: 403 })
+    }
+    const pdf = isAdmin ? await getQuoteOfferPdf(quoteId) : await getQuoteOfferPdfForEmail(quoteId)
     if (!pdf) {
       return Response.json({ error: "Kein PDF vorhanden" }, { status: 404 })
     }
 
     return new Response(new Uint8Array(pdf.data), {
       headers: {
-        "Content-Type": pdf.mimeType,
+        "Content-Type": "mimeType" in pdf ? String(pdf.mimeType) : "application/pdf",
         "Content-Disposition": `inline; filename="${sanitizeFilename(pdf.filename, "angebot.pdf")}"`,
         "Cache-Control": "private, no-store",
       },

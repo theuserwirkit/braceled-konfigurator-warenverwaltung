@@ -1,4 +1,4 @@
-import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
+import type { QuoteRequest, QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
 export const STATUS_LABELS: Record<QuoteStatus, string> = {
   draft: "Entwurf",
@@ -15,6 +15,12 @@ export const SOURCE_LABELS: Record<QuoteSource, string> = {
   konfigurator: "Konfigurator",
   n8n_email: "E-Mail (n8n)",
   manual: "Manuell",
+}
+
+export function getQuoteStatusLabel(quote: Pick<QuoteRequest, "status" | "manual_offer_delivery">): string {
+  if (quote.manual_offer_delivery === "draft_ready") return "Angebot zur Prüfung"
+  if (quote.manual_offer_delivery === "pending") return "Angebotsentwurf ausstehend"
+  return STATUS_LABELS[quote.status] || quote.status
 }
 
 export function statusBadgeVariant(

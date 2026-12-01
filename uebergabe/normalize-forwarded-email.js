@@ -54,7 +54,9 @@ function parseForward(message, settings) {
     .map((value) => address(value?.address ?? value))
   if (!recipients.includes(settings.mailbox)) return null
 
-  const lines = plainText(message).replace(/\r\n?/g, "\n").split("\n")
+  const source = plainText(message).replace(/\r\n?/g, "\n").replace(/\u0000/g, "")
+  const originalLines = source.split("\n")
+  const lines = originalLines
     .map((line) => line.replace(/^\s*(?:>\s*)+/, "").trimEnd())
   const outerSubject = String(getHeader(message, "Subject") ?? "").slice(0, 500)
   const firstHeader = /^(?:from|von|de|da):\s*(.+)$/i
@@ -73,7 +75,8 @@ function parseForward(message, settings) {
     .find((value) => typeof value === "string" && value.trim())
   const fingerprint = (parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex")
   const review = (reason) => ({
-    fingerprint: fingerprint(["forward", fallback]), email: null, subject: outerSubject, body: "", review: [reason],
+    fingerprint: fingerprint(["forward", fallback]), email: null, subject: outerSubject,
+    body: "", sourceText: source.trim().slice(0, 80_000), review: [reason],
   })
   if (fromIndex < 0) return review("Die Originalnachricht mit Absender ist in der Weiterleitung nicht erkennbar.")
 
@@ -105,6 +108,7 @@ function parseForward(message, settings) {
       ? ["message-id", email, originalKey]
       : ["original", email, subject, sentDay(headers.date), body.replace(/\s+/g, " ")]),
     email, subject, body: body.slice(0, 40_000),
+    sourceText: originalLines.slice(index).join("\n").trim().slice(0, 80_000),
     review: body ? [] : ["Die Originalnachricht enthält keinen lesbaren Text."],
   }
 }

@@ -75,6 +75,7 @@ function parseExtraction(response, forward) {
     fingerprint: forward.fingerprint,
     email: forward.email,
     subject: forward.subject,
+    sourceText: forward.sourceText,
     review: [...new Set(review)].slice(0, 12),
     config,
   }
@@ -148,8 +149,8 @@ const workflow = {
       "\nreturn { json: parseExtraction($json, $('Originalmail lesen').item.json) };",
       "runOnceForEachItem"),
     code("Klärung", "Klärung erfassen", [720, 120],
-      "const { fingerprint, email, subject, review } = $json;\n" +
-      "return { json: { fingerprint, email, subject, review, config: {} } };",
+      "const { fingerprint, email, subject, sourceText, review } = $json;\n" +
+      "return { json: { fingerprint, email, subject, sourceText, review, config: {} } };",
       "runOnceForEachItem"),
     http("Anfrage_anlegen", "Anfrage anlegen", [1200, 0],
       "https://braceled-led-armband.com/api/quote-requests/email", "={{ JSON.stringify($json) }}", {}, 115000),

@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState, type FormEvent } from "react"
+import { useRef, useState, type FormEvent, type ReactNode } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FileText, Loader2 } from "lucide-react"
@@ -116,9 +116,10 @@ export function ManualOfferReview({ quoteId, status, recipient }: {
   )
 }
 
-export function ManualQuoteForm({ stripeConfigured, configurationError, emailPrefill }: {
+export function ManualQuoteForm({ stripeConfigured, configurationError, emailPrefill, emailSource }: {
   stripeConfigured: boolean
   configurationError: string | null
+  emailSource?: ReactNode
   emailPrefill?: {
     fingerprint: string
     config: EmailOfferFields
@@ -228,6 +229,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailPre
           <Alert>
             <AlertDescription className="block">
               <p className="break-words font-medium text-foreground">{emailPrefill.subject || "E-Mail ohne Betreff"}</p>
+              <a href="#originalmail" className="text-sm underline underline-offset-2">Originalmail lesen</a>
               {emailPrefill.reasons.length > 0 && (
                 <ul className="mt-2 list-disc space-y-1 pl-4">
                   {emailPrefill.reasons.map((reason, index) => <li key={index}>{reason}</li>)}
@@ -328,40 +330,43 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailPre
         </Card>
       </fieldset>
 
-      <Card className="lg:sticky lg:top-6">
-        <CardHeader><CardTitle>Angebotsentwurf</CardTitle></CardHeader>
-        <CardContent className="grid gap-4">
-          {price.gueltig ? (
-            <div className="grid gap-2 text-sm">
-              {price.positionen.map((position) => (
-                <div key={position.pos} className="flex justify-between gap-4">
-                  <span className="text-muted-foreground">{position.pos}</span>
-                  <span className="shrink-0 tabular-nums">{formatEur(position.summe)}</span>
-                </div>
-              ))}
-              <div className="flex justify-between gap-4 border-t pt-2 font-medium"><span>Gesamt netto</span><span>{formatEur(price.gesamt_netto)}</span></div>
-              <div className="flex justify-between gap-4 font-medium"><span>Gesamt brutto</span><span>{formatEur(price.gesamt_brutto)}</span></div>
-            </div>
-          ) : <p className="text-sm text-destructive">{price.fehler.join(" · ")}</p>}
-          <Field label="Zahlungsart nach Annahme">
-            <select className={selectClass} value={paymentMode} disabled={submitting || Boolean(failure?.quoteId)} onChange={(event) => setPaymentMode(event.target.value as OfferPaymentMode)}>
-              {stripeConfigured && <option value="stripe">Online-Zahlung mit Stripe</option>}
-              <option value="manual">Rechnung / Überweisung</option>
-            </select>
-          </Field>
-          <p className="text-sm text-muted-foreground">Der Versand erfolgt nach der Prüfung und Freigabe in der Auftragsansicht.</p>
-          {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
-          {failure && <Alert variant="destructive"><AlertDescription>{failure.error || "Die Verarbeitung ist fehlgeschlagen."}</AlertDescription></Alert>}
-          {failure?.quoteId ? (
-            <Button asChild><Link href={`/warenverwaltung/auftraege/${failure.quoteId}`}>Auftrag öffnen und fortsetzen</Link></Button>
-          ) : (
-            <Button type="submit" disabled={submitting || !sendReady}>
-              {submitting ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
-              {submitting ? "Angebotsentwurf wird erstellt …" : "Angebotsentwurf erstellen"}
-            </Button>
-          )}
-        </CardContent>
-      </Card>
+      <aside className={emailSource ? "grid min-w-0 gap-5" : "min-w-0 lg:sticky lg:top-6"}>
+        <Card>
+          <CardHeader><CardTitle>Angebotsentwurf</CardTitle></CardHeader>
+          <CardContent className="grid gap-4">
+            {price.gueltig ? (
+              <div className="grid gap-2 text-sm">
+                {price.positionen.map((position) => (
+                  <div key={position.pos} className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">{position.pos}</span>
+                    <span className="shrink-0 tabular-nums">{formatEur(position.summe)}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between gap-4 border-t pt-2 font-medium"><span>Gesamt netto</span><span>{formatEur(price.gesamt_netto)}</span></div>
+                <div className="flex justify-between gap-4 font-medium"><span>Gesamt brutto</span><span>{formatEur(price.gesamt_brutto)}</span></div>
+              </div>
+            ) : <p className="text-sm text-destructive">{price.fehler.join(" · ")}</p>}
+            <Field label="Zahlungsart nach Annahme">
+              <select className={selectClass} value={paymentMode} disabled={submitting || Boolean(failure?.quoteId)} onChange={(event) => setPaymentMode(event.target.value as OfferPaymentMode)}>
+                {stripeConfigured && <option value="stripe">Online-Zahlung mit Stripe</option>}
+                <option value="manual">Rechnung / Überweisung</option>
+              </select>
+            </Field>
+            <p className="text-sm text-muted-foreground">Der Versand erfolgt nach der Prüfung und Freigabe in der Auftragsansicht.</p>
+            {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
+            {failure && <Alert variant="destructive"><AlertDescription>{failure.error || "Die Verarbeitung ist fehlgeschlagen."}</AlertDescription></Alert>}
+            {failure?.quoteId ? (
+              <Button asChild><Link href={`/warenverwaltung/auftraege/${failure.quoteId}`}>Auftrag öffnen und fortsetzen</Link></Button>
+            ) : (
+              <Button type="submit" disabled={submitting || !sendReady}>
+                {submitting ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
+                {submitting ? "Angebotsentwurf wird erstellt …" : "Angebotsentwurf erstellen"}
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+        {emailSource}
+      </aside>
     </form>
   )
 }

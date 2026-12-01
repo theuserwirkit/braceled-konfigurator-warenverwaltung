@@ -9,6 +9,7 @@ import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "@/lib/konfigurator/e
 import { PRODUCT_OPTIONS, STATION_OPTIONS } from "@/lib/konfigurator/product-info"
 import { formatDate } from "@/lib/utils/date"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
+import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -86,19 +87,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
           </Badge>
         </div>
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]">
-          <Card>
-            <CardHeader><CardTitle>Erkannte Daten</CardTitle></CardHeader>
-            <CardContent>
-              <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-                {facts.map(([label, value]) => (
-                  <div key={label} className="min-w-0">
-                    <dt className="text-sm text-muted-foreground">{label}</dt>
-                    <dd className="break-words font-medium">{value || "Offen"}</dd>
-                  </div>
-                ))}
-              </dl>
-            </CardContent>
-          </Card>
+          <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />
           <div className="grid gap-5">
             <Card>
               <CardHeader><CardTitle>Angebotsentwurf</CardTitle></CardHeader>
@@ -126,6 +115,19 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
                 {(closed || intake.status === "preparing") && !intake.offers.length && (
                   <p className="text-sm text-muted-foreground">Kein verknüpfter Angebotsentwurf.</p>
                 )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Erkannte Daten</CardTitle></CardHeader>
+              <CardContent>
+                <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+                  {facts.map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <dt className="text-sm text-muted-foreground">{label}</dt>
+                      <dd className="break-words font-medium">{value || "Offen"}</dd>
+                    </div>
+                  ))}
+                </dl>
               </CardContent>
             </Card>
             <Card>

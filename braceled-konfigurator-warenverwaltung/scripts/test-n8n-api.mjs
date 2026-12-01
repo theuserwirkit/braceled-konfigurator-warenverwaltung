@@ -115,6 +115,10 @@ const output = normalize(createRequire(import.meta.url), {
 assert(output.length === 3, "Fremde Absender werden ignoriert")
 const [first, duplicate, unreadable] = output.map((entry) => entry.json)
 assert(first.email === "client@example.org", "Kundenadresse stammt aus dem Originalkopf")
+assert(first.sourceText === "Gerne würden wir 500 LED-Armbänder mieten.", "Originaltext ohne interne Weiterleitungsnotiz")
+assert(unreadable.sourceText === unreadableForward.text, "Klärfälle behalten den empfangenen Mailtext")
+const fallback = new Function("$json", node("Klärung erfassen").parameters.jsCode)
+assert(fallback(unreadable).json.sourceText === unreadable.sourceText, "Klärfall übergibt den Mailtext an BraceLED")
 assert(duplicate.fingerprint === first.fingerprint, "Gmail- und Outlook-Weiterleitung ergeben dieselbe Referenz")
 assert(!unreadable.email && unreadable.review.length > 0, "Kein Rückgriff auf die interne Absenderadresse")
 
@@ -127,6 +131,7 @@ const response = {
 }
 const result = extract(response, () => ({ item: { json: first } })).json
 assert(result.email === first.email && result.config.menge === 500, "Empfänger ist fest, gültige Menge wird übernommen")
+assert(result.sourceText === first.sourceText, "Import übernimmt Originaltext aus Gmail, nicht aus der KI-Antwort")
 assert(!Object.hasOwn(result.config, "price_snapshot") && !Object.hasOwn(result, "send"), "KI kann Preise und Versand nicht setzen")
 const invalid = extract({ content: [{ type: "text", text: "kaputt" }] }, () => ({ item: { json: first } })).json
 assert(invalid.review.length === 1 && !invalid.config.menge, "Kaputte KI-Antwort landet zur Klärung")

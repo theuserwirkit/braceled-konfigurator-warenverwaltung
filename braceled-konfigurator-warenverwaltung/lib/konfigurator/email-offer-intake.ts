@@ -29,6 +29,7 @@ export const forwardedEmailSchema = z.object({
   fingerprint: z.string().regex(emailFingerprintPattern),
   email: z.string().trim().toLowerCase().max(255).pipe(z.email()).nullish(),
   subject: z.string().trim().max(500),
+  sourceText: z.string().max(80_000).transform((text) => text.replace(/\u0000/g, "").trim()).nullish(),
   review: z.array(z.string().trim().min(1).max(300)).max(12).default([]),
   config: z.object({
     produkt: z.enum(["armband", "textilband"]).nullish(),
@@ -66,6 +67,7 @@ export type EmailOfferFields = ForwardedEmail["config"]
 
 type EmailOfferIntake = {
   subject: string
+  source_text: string | null
   customer_email: string | null
   reasons: string[]
   external_ref: string
@@ -117,7 +119,7 @@ export async function getEmailOfferIntake(fingerprint: string) {
   const sql = getDb()
   const [[intake], offers] = await Promise.all([
     sql`
-      SELECT subject, customer_email, external_ref, extracted_config, created_at, review_closed_at,
+      SELECT subject, source_text, customer_email, external_ref, extracted_config, created_at, review_closed_at,
         CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
           THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
         CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
@@ -292,6 +294,15 @@ export async function importForwardedEmail(input: ForwardedEmail) {
     const [existingIntake] = await sql`
       SELECT status, quote_id, review_closed_at FROM email_offer_intakes WHERE external_ref = ${externalRef}
     `
+    const sourceText = input.sourceText || null
+    if (existingIntake && sourceText) {
+      // Attach the mail on a replay even if an offer already exists or review has finished.
+      await sql`
+        UPDATE email_offer_intakes SET source_text = ${sourceText}
+        WHERE external_ref = ${externalRef} AND source_text IS NULL
+      `
+      revalidatePath(`${EMAIL_OFFER_INBOX}/${input.fingerprint}`)
+    }
     if (existingIntake?.status === "ready") return { status: "ready" as const, quoteId: existingIntake.quote_id as number | null }
     if (existingIntake?.review_closed_at) return { status: "needs_review" as const }
 
@@ -303,10 +314,9 @@ export async function importForwardedEmail(input: ForwardedEmail) {
       if (manualDraft) return { status: "needs_review" as const, quoteId: Number(manualDraft.id) }
     }
 
-
     await sql`
-      INSERT INTO email_offer_intakes (external_ref, subject, customer_email, extracted_config)
-      VALUES (${externalRef}, ${input.subject}, ${input.email ?? null}, ${JSON.stringify(input.config)})
+      INSERT INTO email_offer_intakes (external_ref, subject, customer_email, extracted_config, source_text)
+      VALUES (${externalRef}, ${input.subject}, ${input.email ?? null}, ${JSON.stringify(input.config)}, ${sourceText})
       ON CONFLICT (external_ref) DO UPDATE SET subject = EXCLUDED.subject, customer_email = EXCLUDED.customer_email,
         extracted_config = EXCLUDED.extracted_config, status = 'preparing', updated_at = NOW()
     `

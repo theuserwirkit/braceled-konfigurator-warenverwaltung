@@ -5,6 +5,7 @@ import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
+import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Button } from "@/components/ui/button"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
@@ -66,6 +67,7 @@ export default async function NeuerAuftragPage({ searchParams }: {
         <ManualQuoteForm
           key={emailPrefill ? `${emailPrefill.fingerprint}:${emailPrefill.modus}` : "manual"}
           emailPrefill={emailPrefill}
+          emailSource={intake && <EmailOfferSource source={intake.source_text} fields={intake.extracted_config} email={intake.customer_email} />}
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
         />

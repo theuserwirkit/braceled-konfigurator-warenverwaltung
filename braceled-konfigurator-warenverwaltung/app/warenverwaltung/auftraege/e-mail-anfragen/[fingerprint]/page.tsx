@@ -33,7 +33,7 @@ export default async function EmailAnfragePage({ params, searchParams }: {
   const [{ fingerprint }, { auftrag }] = await Promise.all([params, searchParams])
   const [intake, quoteStats] = await Promise.all([
     getEmailOfferIntake(fingerprint),
-    getQuoteRequestStats({ skipExpire: true }),
+    getQuoteRequestStats(),
   ])
   if (!intake) notFound()
 

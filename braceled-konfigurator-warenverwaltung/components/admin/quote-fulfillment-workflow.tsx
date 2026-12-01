@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -40,8 +40,7 @@ import {
   Package,
   RotateCcw,
 } from "lucide-react"
-import { advanceFulfillmentStep, previewFulfillmentEmail, getFulfillmentTemplateDefaults, completeFulfillmentWithoutReturn } from "@/lib/actions/fulfillment"
-import { getWarehouseFulfillmentBlockMessage } from "@/lib/actions/quote-warehouse"
+import { advanceFulfillmentStep, previewFulfillmentEmail, completeFulfillmentWithoutReturn } from "@/lib/actions/fulfillment"
 import {
   FULFILLMENT_STATUS_LABELS,
   getActiveFulfillmentSteps,
@@ -130,6 +129,7 @@ export function QuoteFulfillmentWorkflow({
   quote,
   leadEmail,
   events,
+  blockMessage,
   embedded = false,
   hideAdvanceButtons = false,
 }: {
@@ -137,6 +137,7 @@ export function QuoteFulfillmentWorkflow({
   quote: Omit<QuoteRequest, "public_token">
   leadEmail: string
   events: QuoteFulfillmentEvent[]
+  blockMessage: string | null
   embedded?: boolean
   hideAdvanceButtons?: boolean
 }) {
@@ -153,66 +154,56 @@ export function QuoteFulfillmentWorkflow({
   const [sendMail, setSendMail] = useState(true)
   const [mailSubject, setMailSubject] = useState("")
   const [mailBody, setMailBody] = useState("")
-  const [mailEdited, setMailEdited] = useState(false)
+  const [editedStep, setEditedStep] = useState<string | null>(null)
+  const [previewVersion, setPreviewVersion] = useState(0)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmSendMail, setConfirmSendMail] = useState(true)
-  const [blockMessage, setBlockMessage] = useState<string | null>(null)
 
   const hasDruck = Boolean(quote.config_json.druck)
   const steps = getActiveFulfillmentSteps(hasDruck)
   const current = quote.fulfillment_status
   const next = getNextFulfillmentStep(current, hasDruck)
+  const step = next ? `${quote.id}:${next}` : null
+  const mailEdited = step != null && editedStep === step
   const complete = isFulfillmentComplete(current, hasDruck)
   const canSkipReturn = canCompleteWithoutReturn(current)
 
-  const loadPreview = useCallback(async () => {
-    if (!next) return
-    setPreviewLoading(true)
-    try {
-      const defaults = await getFulfillmentTemplateDefaults(next)
-      setSendMail(defaults.sendByDefault)
-      const preview = await previewFulfillmentEmail(quote.id, next, {
-        comment,
-        trackingNumber,
-        versandDienstleister: versandDienstleister || undefined,
-      })
-      if (preview && !mailEdited) {
-        setMailSubject(preview.subject)
-        setMailBody(preview.body)
-      }
-    } finally {
+  const previewStep = useRef<string | null>(null)
+  useEffect(() => {
+    if (!next || !step) return
+    const firstPreview = previewStep.current !== step
+    if (mailEdited && !firstPreview) {
       setPreviewLoading(false)
-    }
-  }, [next, comment, trackingNumber, versandDienstleister, quote.id, mailEdited])
-
-  useEffect(() => {
-    if (!next) return
-    setMailEdited(false)
-    void loadPreview()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [next, quote.id])
-
-  useEffect(() => {
-    if (!next) return
-    const timer = setTimeout(() => {
-      void loadPreview()
-    }, 400)
-    return () => clearTimeout(timer)
-  }, [comment, trackingNumber, versandDienstleister, next, loadPreview])
-
-  useEffect(() => {
-    if (!next) {
-      setBlockMessage(null)
       return
     }
-    let cancelled = false
-    void getWarehouseFulfillmentBlockMessage(quote.id, next).then((message) => {
-      if (!cancelled) setBlockMessage(message)
-    })
+
+    let active = true
+    const timer = setTimeout(async () => {
+      setPreviewLoading(true)
+      try {
+        const preview = await previewFulfillmentEmail(quote.id, next, {
+          comment,
+          trackingNumber,
+          versandDienstleister: versandDienstleister || undefined,
+        })
+        if (!active) return
+        if (firstPreview) {
+          previewStep.current = step
+          setSendMail(preview?.sendByDefault ?? false)
+        }
+        setMailSubject(preview?.subject ?? "")
+        setMailBody(preview?.body ?? "")
+      } catch {
+        if (active && firstPreview) setSendMail(false)
+      } finally {
+        if (active) setPreviewLoading(false)
+      }
+    }, firstPreview ? 0 : 400)
     return () => {
-      cancelled = true
+      active = false
+      clearTimeout(timer)
     }
-  }, [quote.id, next])
+  }, [next, quote.id, comment, trackingNumber, versandDienstleister, mailEdited, step, previewVersion])
 
   if (quote.status !== "paid") return null
 
@@ -283,8 +274,8 @@ export function QuoteFulfillmentWorkflow({
   }
 
   function handleResetMail() {
-    setMailEdited(false)
-    void loadPreview()
+    setEditedStep(null)
+    setPreviewVersion((version) => version + 1)
   }
 
   async function copyTracking() {
@@ -417,7 +408,7 @@ export function QuoteFulfillmentWorkflow({
                           id="mail-subject"
                           value={mailSubject}
                           onChange={(e) => {
-                            setMailEdited(true)
+                            setEditedStep(step)
                             setMailSubject(e.target.value)
                           }}
                         />
@@ -428,7 +419,7 @@ export function QuoteFulfillmentWorkflow({
                           id="mail-body"
                           value={mailBody}
                           onChange={(e) => {
-                            setMailEdited(true)
+                            setEditedStep(step)
                             setMailBody(e.target.value)
                           }}
                           rows={8}

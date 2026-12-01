@@ -249,6 +249,16 @@ export async function getGroups(): Promise<GroupRow[]> {
   return (await sql`SELECT * FROM groups ORDER BY name ASC`) as unknown as GroupRow[]
 }
 
+export async function getReturnBookingFormOptions() {
+  const user = await getUser()
+  if (!(await canEdit(user))) throw new Error("Keine Berechtigung")
+
+  const [groups, batches, customers, bases] = await Promise.all([
+    getGroups(), getBatches(), getCustomers(), getBases(),
+  ])
+  return { groups, batches, customers, bases }
+}
+
 export async function getBatches(): Promise<BatchRow[]> {
   await ensureAuthed()
   const sql = getDb()

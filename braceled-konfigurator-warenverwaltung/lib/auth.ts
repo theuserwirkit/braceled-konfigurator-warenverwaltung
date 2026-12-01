@@ -1,6 +1,7 @@
 "use server"
 
 import { cookies } from "next/headers"
+import { cache } from "react"
 import { getDb } from "@/lib/db"
 import { hashPassword, verifyPasswordHash } from "@/lib/password"
 import { checkLoginRateLimit, getClientIpFromHeaders } from "@/lib/rate-limit"
@@ -156,7 +157,7 @@ export async function requireRole(roles: string[]) {
   return true
 }
 
-export async function getUser(): Promise<SessionUser | null> {
+const getRequestUser = cache(async (): Promise<SessionUser | null> => {
   try {
     const cookieStore = await cookies()
     const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME)
@@ -169,6 +170,10 @@ export async function getUser(): Promise<SessionUser | null> {
   } catch {
     return null
   }
+})
+
+export async function getUser(): Promise<SessionUser | null> {
+  return getRequestUser()
 }
 
 export async function canEdit(user: SessionUser | null): Promise<boolean> {

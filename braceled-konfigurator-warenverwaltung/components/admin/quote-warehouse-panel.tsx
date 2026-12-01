@@ -1,7 +1,8 @@
 "use client"
 
-import { useMemo, useState, useTransition } from "react"
+import { useState, useTransition } from "react"
 import Link from "next/link"
+import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -14,12 +15,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { BookingModal } from "@/components/booking/booking-modal"
-import { QuoteWarehouseModal } from "@/components/admin/quote-warehouse-modal"
 import { useToast } from "@/hooks/use-toast"
 import { ensureQuoteBooking } from "@/lib/actions/quote-booking"
-import type { QuoteStationInfo, QuoteWarehouseBaseOption } from "@/lib/actions/quote-warehouse"
-import type { BandBatchPool } from "@/lib/konfigurator/band-allocation"
+import { getReturnBookingFormOptions } from "@/lib/actions/bookings"
+import type { QuoteStationInfo } from "@/lib/actions/quote-warehouse"
 import { modusAnzeige } from "@/lib/konfigurator/product-info"
 import { formatGroupDisplayLabel } from "@/lib/konfigurator/leuchtgruppen"
 import {
@@ -31,10 +30,13 @@ import { setReturnBookingId } from "@/lib/actions/fulfillment"
 import { isFulfillmentComplete } from "@/lib/konfigurator/fulfillment-status"
 import { ACTIVE_STATUSES } from "@/lib/konfigurator/quote-status"
 import type { FulfillmentStatus, QuoteStatus } from "@/lib/konfigurator/types"
-import type { BatchRow, BookingStatus, BookingWithRelations, GroupRow } from "@/lib/types"
+import type { BookingStatus, BookingWithRelations } from "@/lib/types"
 import { formatDate } from "@/lib/utils/date"
 import { getBookingTypeColor, getBookingTypeLabel } from "@/lib/utils/booking"
 import { ExternalLink, FileText, Package, RotateCcw } from "lucide-react"
+
+const BookingModal = dynamic(() => import("@/components/booking/booking-modal").then((module) => module.BookingModal))
+const QuoteWarehouseModal = dynamic(() => import("@/components/admin/quote-warehouse-modal").then((module) => module.QuoteWarehouseModal))
 
 const STATUS_META: Record<BookingStatus, { label: string; className: string }> = {
   ANFRAGE: {
@@ -54,23 +56,6 @@ const STATUS_META: Record<BookingStatus, { label: string; className: string }> =
   },
 }
 
-type BookingModalPropsInput = {
-  groups: Array<{ id: number; name: string }>
-  batches: BatchRow[]
-  customers: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
-  bases: Array<{
-    id: number
-    bezeichnung: string
-    hersteller: string
-    kanalanzahl: number
-    firmwareversion: string | null
-    funktionsumfang: string | null
-    batch_id?: number | null
-  }>
-  inventoryLots: Array<Record<string, unknown>>
-  openRentals: Array<Record<string, unknown>>
-}
-
 export interface QuoteWarehousePanelProps {
   quoteId: number
   quoteStatus: QuoteStatus
@@ -87,12 +72,7 @@ export interface QuoteWarehousePanelProps {
     returnBooking: BookingWithRelations | null
     remainingByGroup: Record<number, number>
     stationInfo: QuoteStationInfo | null
-    availableBases: QuoteWarehouseBaseOption[]
-    bandBatchPools: BandBatchPool[]
   }
-  groups: GroupRow[]
-  batches: BatchRow[]
-  bookingModalProps: BookingModalPropsInput | null
   variant?: "reference" | "workflow"
   embedded?: boolean
 }
@@ -117,19 +97,11 @@ function PrimaryBookingSection({
   quoteId,
   quoteStatus,
   booking,
-  requiredMenge,
-  bandBatchPools,
-  stationInfo,
-  availableBases,
   variant = "reference",
 }: {
   quoteId: number
   quoteStatus: QuoteStatus
   booking: BookingWithRelations
-  requiredMenge: number
-  bandBatchPools: BandBatchPool[]
-  stationInfo: QuoteStationInfo | null
-  availableBases: QuoteWarehouseBaseOption[]
   variant?: "reference" | "workflow"
 }) {
   const [openPacking, setOpenPacking] = useState(false)
@@ -225,16 +197,11 @@ function PrimaryBookingSection({
             <Package className="h-4 w-4" />
             Packen & Material zuweisen
           </Button>
-          <QuoteWarehouseModal
+          {openPacking && <QuoteWarehouseModal
             open={openPacking}
             onOpenChange={setOpenPacking}
             quoteId={quoteId}
-            requiredMenge={requiredMenge}
-            booking={booking}
-            bandBatchPools={bandBatchPools}
-            stationInfo={stationInfo}
-            availableBases={availableBases}
-          />
+          />}
         </div>
       )}
 
@@ -243,16 +210,11 @@ function PrimaryBookingSection({
           <Button variant="outline" size="sm" onClick={() => setOpenPacking(true)}>
             Zuweisung ändern
           </Button>
-          <QuoteWarehouseModal
+          {openPacking && <QuoteWarehouseModal
             open={openPacking}
             onOpenChange={setOpenPacking}
             quoteId={quoteId}
-            requiredMenge={requiredMenge}
-            booking={booking}
-            bandBatchPools={bandBatchPools}
-            stationInfo={stationInfo}
-            availableBases={availableBases}
-          />
+          />}
         </div>
       )}
     </div>
@@ -417,8 +379,6 @@ function ReturnSection({
   primaryBooking,
   returnBooking,
   remainingByGroup,
-  groups,
-  bookingModalProps,
 }: {
   quoteId: number
   quoteStatus: QuoteStatus
@@ -426,17 +386,24 @@ function ReturnSection({
   primaryBooking: BookingWithRelations | null
   returnBooking: BookingWithRelations | null
   remainingByGroup: Record<number, number>
-  groups: GroupRow[]
-  bookingModalProps: BookingModalPropsInput | null
 }) {
   const router = useRouter()
-  const [openReturn, setOpenReturn] = useState(false)
+  const { toast } = useToast()
+  const [returnOptions, setReturnOptions] = useState<Awaited<ReturnType<typeof getReturnBookingFormOptions>> | null>(null)
+  const [loadingReturn, startReturn] = useTransition()
+  const groupNameById = new Map(
+    primaryBooking?.items.flatMap((item) => item.group ? [[item.group.id, formatGroupDisplayLabel(item.group.name)] as const] : []),
+  )
 
-  const groupNameById = useMemo(() => {
-    const map = new Map<number, string>()
-    for (const group of groups) map.set(group.id, formatGroupDisplayLabel(group.name))
-    return map
-  }, [groups])
+  function openReturn() {
+    startReturn(async () => {
+      try {
+        setReturnOptions(await getReturnBookingFormOptions())
+      } catch {
+        toast({ title: "Rückgabe konnte nicht geladen werden", description: "Bitte erneut versuchen.", variant: "destructive" })
+      }
+    })
+  }
 
   const remainingEntries = Object.entries(remainingByGroup).filter(([, amount]) => amount > 0)
 
@@ -505,25 +472,26 @@ function ReturnSection({
             </Table>
           </div>
         </div>
-      ) : canCaptureReturn && bookingModalProps ? (
+      ) : canCaptureReturn ? (
         <div className="space-y-2">
           <Button
-            onClick={() => setOpenReturn(true)}
+            onClick={openReturn}
+            disabled={loadingReturn}
             className="gap-2 bg-gradient-to-r from-wristlink-cyan to-wristlink-purple hover:from-wristlink-cyan/90 hover:to-wristlink-purple/90 text-white font-semibold shadow-md"
           >
             <RotateCcw className="h-4 w-4" />
-            Rückgabe erfassen
+            {loadingReturn ? "Rückgabe wird geladen …" : "Rückgabe erfassen"}
           </Button>
           <p className="text-xs text-muted-foreground">
             Bänder und Basen mit Funktionierend/Defekt im bekannten Rückgabe-Dialog buchen.
           </p>
-          {openReturn && (
+          {returnOptions && (
             <BookingModal
-              {...bookingModalProps}
+              {...returnOptions}
               prefilledBooking={primaryBooking}
               dialogTitle={`Rückgabe erfassen – Auftrag #${quoteId}`}
               onBookingCreated={handleBookingCreated}
-              onClose={() => setOpenReturn(false)}
+              onClose={() => setReturnOptions(null)}
             />
           )}
         </div>
@@ -670,12 +638,10 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
     hasDruck = false,
     fulfillmentStatus,
     warehouseData,
-    groups,
-    bookingModalProps,
     variant = "reference",
     embedded = false,
   } = props
-  const { primaryBooking, returnBooking, remainingByGroup, stationInfo, availableBases, bandBatchPools } =
+  const { primaryBooking, returnBooking, remainingByGroup, stationInfo } =
     warehouseData
 
   if (!shouldShowPanel(props)) {
@@ -709,10 +675,6 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
             quoteId={quoteId}
             quoteStatus={quoteStatus}
             booking={primaryBooking}
-            requiredMenge={requiredMenge}
-            bandBatchPools={bandBatchPools}
-            stationInfo={stationInfo}
-            availableBases={availableBases}
             variant={embedded ? "workflow" : variant}
           />
         </div>
@@ -733,8 +695,6 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
           primaryBooking={primaryBooking}
           returnBooking={returnBooking}
           remainingByGroup={remainingByGroup}
-          groups={groups}
-          bookingModalProps={bookingModalProps}
         />
       )}
     </div>

@@ -1,6 +1,6 @@
 import "server-only"
 
-import { getDb, type SqlRow } from "@/lib/db"
+import { getDb, type SqlRow, type TxQuery } from "@/lib/db"
 import { getAvailabilityForGroupBatchesByDateRange } from "@/lib/actions/bookings"
 import { createBookingInternal } from "@/lib/actions/bookings-internal"
 import {
@@ -293,6 +293,7 @@ async function findBestAllocation(
 
 export async function createN8nBooking(
   input: N8nBookingRequest,
+  transactionQuery?: TxQuery,
 ): Promise<{ success: true; data: SqlRow } | { success: false; error: string }> {
   const modus = String(input.modus || "").toLowerCase()
   if (modus !== "miete") {
@@ -377,5 +378,5 @@ export async function createN8nBooking(
       batchId: allocation.batchId,
       anzahl: menge,
     }],
-  })
+  }, transactionQuery)
 }

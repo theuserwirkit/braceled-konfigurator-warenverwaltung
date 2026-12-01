@@ -2,17 +2,18 @@
 
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction, acquireResourceLocks } from "@/lib/db"
-import { isAuthenticated, getUser, canEdit } from "@/lib/auth"
+import { isAuthenticated, getUser, canEdit, requireRole } from "@/lib/auth"
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import { resolveSkuId, resolveLotId } from "@/lib/actions/sku-lot-internal"
 import {
   getBookingById,
   getAvailabilityForGroupInternal,
-  getRemainingRentalAmounts,
   getBaseAvailability,
   getBaseAvailabilityByDateRange,
 } from "@/lib/actions/bookings"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { fulfillmentStepRequiresFullAllocation, getWarehouseStepBlockMessage } from "@/lib/konfigurator/warehouse-fulfillment"
+import { getQuoteAllocationReadiness, getQuoteStationInfo, getQuoteWarehouseSummary } from "@/lib/konfigurator/warehouse-summary"
 import { resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
 import {
   suggestBandAllocation,
@@ -20,7 +21,7 @@ import {
   type BandBatchPool,
 } from "@/lib/konfigurator/band-allocation"
 import { isWristlinkProdukt, resolveGroupsForProduct } from "@/lib/product-mapping"
-import type { FulfillmentStatus, QuoteConfig, QuoteStatus } from "@/lib/konfigurator/types"
+import type { FulfillmentStatus, QuoteConfig, QuoteRequest, QuoteStatus } from "@/lib/konfigurator/types"
 import type { BookingWithRelations } from "@/lib/types"
 
 async function ensureAuthed() {
@@ -82,168 +83,121 @@ async function loadAvailableBases(
   const sql = getDb()
   const stationTyp = station.toLowerCase()
   const rows = await sql`
-    SELECT id, bezeichnung, hersteller, kanalanzahl, seriennummer
-    FROM bases
-    WHERE station_typ = ${stationTyp}
-      AND kanalanzahl = ${kanalanzahl}
-    ORDER BY bezeichnung ASC
+    SELECT bs.id, bs.bezeichnung, bs.hersteller, bs.kanalanzahl, bs.seriennummer,
+      COALESCE(SUM(CASE b.booking_type
+        WHEN 'ZUGANG' THEN COALESCE(bi.anzahl_basen, bi.anzahl)
+        WHEN 'VERKAUF' THEN -COALESCE(bi.anzahl_basen, bi.anzahl)
+        WHEN 'MIETE_RUECKGABE' THEN -bi.anzahl_fehlt
+        ELSE 0 END), 0) AS stock,
+      COALESCE(SUM(CASE b.booking_type
+        WHEN 'MIETE_AUSGABE' THEN COALESCE(bi.anzahl_basen, bi.anzahl)
+        WHEN 'MIETE_RUECKGABE' THEN -(COALESCE(bi.anzahl_basen, bi.anzahl, 0) + COALESCE(bi.anzahl_fehlt, 0))
+        ELSE 0 END), 0) AS rented
+    FROM bases bs
+    LEFT JOIN booking_items bi ON bi.base_id = bs.id
+    LEFT JOIN bookings b ON b.id = bi.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
+    WHERE bs.station_typ = ${stationTyp} AND bs.kanalanzahl = ${kanalanzahl}
+    GROUP BY bs.id
+    ORDER BY bs.bezeichnung ASC
   `
+  return rows.map((row) => ({
+    id: Number(row.id),
+    bezeichnung: String(row.bezeichnung),
+    hersteller: String(row.hersteller ?? ""),
+    kanalanzahl: Number(row.kanalanzahl),
+    seriennummer: row.seriennummer ? String(row.seriennummer) : null,
+    verfuegbar: Math.max(Number(row.stock), 1) - Number(row.rented),
+  }))
+}
 
-  return Promise.all(
-    rows.map(async (row) => {
-      const availability = await getBaseAvailability(Number(row.id))
-      return {
-        id: Number(row.id),
-        bezeichnung: String(row.bezeichnung),
-        hersteller: String(row.hersteller ?? ""),
-        kanalanzahl: Number(row.kanalanzahl),
-        seriennummer: row.seriennummer ? String(row.seriennummer) : null,
-        verfuegbar: availability.verfuegbar,
-      }
-    }),
-  )
+async function loadAllocationOptions(quote: QuoteRequest, primaryBooking: BookingWithRelations | null) {
+  const stationInfo = getQuoteStationInfo(quote.config_json)
+  const [availableBases, bandBatchPools] = await Promise.all([
+    stationInfo ? loadAvailableBases(stationInfo.station, resolveKanalanzahlForBases(quote.config_json)) : [],
+    loadBandBatchPools(quote, primaryBooking),
+  ])
+  return { availableBases, bandBatchPools }
 }
 
 export async function getQuoteWarehouseData(quoteId: number): Promise<QuoteWarehouseData> {
   await ensureAuthed()
-
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) throw new Error("Anfrage nicht gefunden")
 
-  const config = quote.config_json
-  const [primaryBooking, returnBooking] = await Promise.all([
-    quote.booking_id ? getBookingById(quote.booking_id) : Promise.resolve(null),
-    quote.return_booking_id ? getBookingById(quote.return_booking_id) : Promise.resolve(null),
-  ])
-
-  const remainingByGroup: Record<number, number> = {}
-  if (quote.booking_id && config.modus === "miete") {
-    const remaining = await getRemainingRentalAmounts(quote.booking_id)
-    for (const [groupId, amount] of remaining) {
-      remainingByGroup[groupId] = amount
-    }
-  }
-
-  const stationInfo: QuoteStationInfo | null =
-    config.station && config.station !== "keine"
-      ? {
-          station: config.station,
-          stationModus: config.stationModus || config.modus,
-          gruppen: config.gruppen ?? 0,
-          baenderProGruppe: config.baenderProGruppe ?? 0,
-        }
-      : null
-
-  const availableBases = stationInfo
-    ? await loadAvailableBases(stationInfo.station, resolveKanalanzahlForBases(config))
-    : []
-
-  const bandBatchPools = await loadBandBatchPools(quote, primaryBooking)
-
+  const summary = await getQuoteWarehouseSummary(quote)
+  const options = await loadAllocationOptions(quote, summary.primaryBooking)
   return {
     quoteId: quote.id,
-    modus: config.modus,
-    menge: config.menge,
+    modus: quote.config_json.modus,
+    menge: quote.config_json.menge,
     bookingId: quote.booking_id,
     returnBookingId: quote.return_booking_id,
-    primaryBooking,
-    returnBooking,
-    remainingByGroup,
-    stationInfo,
-    availableBases,
-    bandBatchPools,
+    ...summary,
+    ...options,
+  }
+}
+
+export async function getQuoteWarehouseAllocationOptions(quoteId: number) {
+  await requireRole(["ADMIN", "EDITOR"])
+  const quote = await getQuoteByIdInternal(quoteId)
+  if (!quote?.booking_id) return null
+  const booking = await getBookingById(quote.booking_id)
+  if (!booking) return null
+  return {
+    booking,
+    requiredMenge: quote.config_json.menge,
+    stationInfo: getQuoteStationInfo(quote.config_json),
+    ...await loadAllocationOptions(quote, booking),
   }
 }
 
 const ALLOCATION_REQUIRED_ERROR =
   "Bitte zuerst Leuchtgruppe und Charge im Lager-Panel zuweisen."
 
-const BOOKING_REQUIRED_ERROR =
-  "Bitte zuerst Reservierung/Buchung anlegen (Zahlung oder Miet-Hold)."
-
-const BASE_ALLOCATION_REQUIRED_ERROR =
-  "Bitte Basis-Station im Lager-Panel zuweisen."
-
-function fulfillmentStepRequiresBooking(targetStep: FulfillmentStatus): boolean {
-  return targetStep === "vorbereitet"
-}
-
-function fulfillmentStepRequiresFullAllocation(targetStep: FulfillmentStatus): boolean {
-  return (
-    targetStep === "verpackt" ||
-    targetStep === "bedruckt" ||
-    targetStep === "versand_beauftragt" ||
-    targetStep === "versandt"
-  )
+async function readAllocationReadiness(quoteId: number) {
+  const quote = await getQuoteByIdInternal(quoteId)
+  if (!quote) return { quote, bandComplete: false, baseComplete: false }
+  const booking = quote.booking_id ? await getBookingById(quote.booking_id) : null
+  return { quote, ...getQuoteAllocationReadiness(quote, booking) }
 }
 
 export async function isQuoteBaseAllocationComplete(quoteId: number): Promise<boolean> {
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote) return false
-
-  const config = quote.config_json
-  const station = String(config.station || "keine").toLowerCase()
-  if (!config.station || station === "keine") return true
-  if (!quote.booking_id) return false
-
-  const booking = await getBookingById(quote.booking_id)
-  if (!booking) return false
-
-  const baseItems = booking.items.filter((item) => item.base_id != null)
-  return baseItems.some((item) => (item.anzahl_basen ?? item.anzahl ?? 0) >= 1)
+  return (await readAllocationReadiness(quoteId)).baseComplete
 }
 
 export async function isQuoteAllocationComplete(quoteId: number): Promise<boolean> {
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote?.booking_id) return false
-
-  const booking = await getBookingById(quote.booking_id)
-  if (!booking) return false
-
-  const bandItems = booking.items.filter((item) => item.group_id != null)
-  if (bandItems.length === 0) return false
-
-  const allAssigned = bandItems.every((item) => item.group_id != null && item.batch_id != null)
-  if (!allAssigned) return false
-
-  const assignedTotal = bandItems.reduce((sum, item) => sum + (item.anzahl || 0), 0)
-  return assignedTotal === quote.config_json.menge
+  return (await readAllocationReadiness(quoteId)).bandComplete
 }
 
 export async function isQuoteWarehouseReadyForPrint(quoteId: number): Promise<boolean> {
-  const [bandComplete, baseComplete] = await Promise.all([
-    isQuoteAllocationComplete(quoteId),
-    isQuoteBaseAllocationComplete(quoteId),
-  ])
+  const { bandComplete, baseComplete } = await readAllocationReadiness(quoteId)
   return bandComplete && baseComplete
+}
+
+async function readWarehouseFulfillmentBlock(quoteId: number, step: FulfillmentStatus | null) {
+  if (step === "vorbereitet") {
+    const quote = await getQuoteByIdInternal(quoteId)
+    return getWarehouseStepBlockMessage(step, {
+      hasBooking: Boolean(quote?.booking_id),
+      bandComplete: false,
+      baseComplete: false,
+    })
+  }
+  if (step && fulfillmentStepRequiresFullAllocation(step)) {
+    const { quote, bandComplete, baseComplete } = await readAllocationReadiness(quoteId)
+    return getWarehouseStepBlockMessage(step, {
+      hasBooking: Boolean(quote?.booking_id), bandComplete, baseComplete,
+    })
+  }
+  return null
 }
 
 export async function validateWarehouseForFulfillmentStep(
   quoteId: number,
   targetStep: FulfillmentStatus,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (fulfillmentStepRequiresBooking(targetStep)) {
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote?.booking_id) {
-      return { ok: false, error: BOOKING_REQUIRED_ERROR }
-    }
-  }
-
-  if (fulfillmentStepRequiresFullAllocation(targetStep)) {
-    const [bandComplete, baseComplete] = await Promise.all([
-      isQuoteAllocationComplete(quoteId),
-      isQuoteBaseAllocationComplete(quoteId),
-    ])
-
-    if (!baseComplete) {
-      return { ok: false, error: BASE_ALLOCATION_REQUIRED_ERROR }
-    }
-    if (!bandComplete) {
-      return { ok: false, error: ALLOCATION_REQUIRED_ERROR }
-    }
-  }
-
-  return { ok: true }
+  const error = await readWarehouseFulfillmentBlock(quoteId, targetStep)
+  return error ? { ok: false, error } : { ok: true }
 }
 
 export async function getWarehouseFulfillmentBlockMessage(
@@ -251,24 +205,7 @@ export async function getWarehouseFulfillmentBlockMessage(
   nextStep: FulfillmentStatus | null,
 ): Promise<string | null> {
   await ensureAuthed()
-  if (!nextStep) return null
-
-  if (fulfillmentStepRequiresBooking(nextStep)) {
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote?.booking_id) return BOOKING_REQUIRED_ERROR
-  }
-
-  if (fulfillmentStepRequiresFullAllocation(nextStep)) {
-    const [bandComplete, baseComplete] = await Promise.all([
-      isQuoteAllocationComplete(quoteId),
-      isQuoteBaseAllocationComplete(quoteId),
-    ])
-
-    if (!baseComplete) return BASE_ALLOCATION_REQUIRED_ERROR
-    if (!bandComplete) return ALLOCATION_REQUIRED_ERROR
-  }
-
-  return null
+  return readWarehouseFulfillmentBlock(quoteId, nextStep)
 }
 
 async function loadBandBatchPools(
@@ -288,8 +225,7 @@ async function loadBandBatchPools(
   const sql = getDb()
   const groupIds = groups.map((group) => group.id)
   const pairs = await sql`
-    SELECT DISTINCT group_id, batch_id
-    FROM (
+    WITH pairs AS (
       SELECT bi.group_id, bi.batch_id
       FROM booking_items bi
       WHERE bi.group_id = ANY(${groupIds}) AND bi.batch_id IS NOT NULL
@@ -298,8 +234,23 @@ async function loadBandBatchPools(
       FROM inventory_lots il
       JOIN skus s ON s.id = il.sku_id
       WHERE s.group_id = ANY(${groupIds}) AND il.batch_id IS NOT NULL
-    ) AS gb
-    ORDER BY group_id ASC, batch_id ASC
+    )
+    SELECT p.group_id, p.batch_id, ba.code AS batch_code,
+      COALESCE(SUM(CASE b.booking_type
+        WHEN 'ZUGANG' THEN bi.anzahl
+        WHEN 'VERKAUF' THEN -bi.anzahl
+        WHEN 'MIETE_RUECKGABE' THEN -bi.anzahl_fehlt
+        ELSE 0 END), 0) AS stock,
+      COALESCE(SUM(CASE b.booking_type
+        WHEN 'MIETE_AUSGABE' THEN bi.anzahl
+        WHEN 'MIETE_RUECKGABE' THEN -(COALESCE(bi.anzahl, 0) + COALESCE(bi.anzahl_fehlt, 0))
+        ELSE 0 END), 0) AS rented
+    FROM pairs p
+    LEFT JOIN batches ba ON ba.id = p.batch_id
+    LEFT JOIN booking_items bi ON bi.group_id = p.group_id AND bi.batch_id = p.batch_id
+    LEFT JOIN bookings b ON b.id = bi.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
+    GROUP BY p.group_id, p.batch_id, ba.code
+    ORDER BY p.group_id ASC, p.batch_id ASC
   `
 
   const bandItems =
@@ -310,30 +261,23 @@ async function loadBandBatchPools(
     ownByPair.set(key, (ownByPair.get(key) || 0) + (item.anzahl || 0))
   }
 
-  const pools: BandBatchPool[] = []
-  for (const pair of pairs) {
+  const groupNames = new Map(groups.map((group) => [group.id, group.name]))
+  return pairs.map((pair) => {
     const groupId = Number(pair.group_id)
     const batchId = Number(pair.batch_id)
-    const group = groups.find((entry) => entry.id === groupId)
-    if (!group) continue
-
-    const batchRows = await sql`SELECT code FROM batches WHERE id = ${batchId} LIMIT 1`
-    const availability = await getAvailabilityForGroupInternal(groupId, batchId)
-    const key = `${groupId}:${batchId}`
-    const ownQty = ownByPair.get(key) || 0
-
-    pools.push({
+    const ownQty = ownByPair.get(`${groupId}:${batchId}`) || 0
+    const total = Number(pair.stock) + ownQty
+    const rented = Number(pair.rented)
+    return {
       groupId,
-      groupName: group.name,
+      groupName: groupNames.get(groupId) ?? "",
       batchId,
-      batchCode: String(batchRows[0]?.code ?? `#${batchId}`),
-      verfuegbar: availability.verfuegbar + ownQty,
-      gesamtsumme: availability.gesamtsumme + ownQty,
-      inVermietung: availability.inVermietung,
-    })
-  }
-
-  return pools.sort((a, b) => b.verfuegbar - a.verfuegbar)
+      batchCode: String(pair.batch_code ?? `#${batchId}`),
+      verfuegbar: total - rented,
+      gesamtsumme: total,
+      inVermietung: rented,
+    }
+  }).sort((a, b) => b.verfuegbar - a.verfuegbar)
 }
 
 export async function getQuoteBandAllocationSuggestion(
@@ -743,11 +687,7 @@ export async function getWarehousePipelineContext(quoteId: number): Promise<{
 }> {
   await ensureAuthed()
 
-  const quote = await getQuoteByIdInternal(quoteId)
-  const [bandComplete, baseComplete] = await Promise.all([
-    isQuoteAllocationComplete(quoteId),
-    isQuoteBaseAllocationComplete(quoteId),
-  ])
+  const { quote, bandComplete, baseComplete } = await readAllocationReadiness(quoteId)
 
   return {
     allocationComplete: bandComplete && baseComplete,

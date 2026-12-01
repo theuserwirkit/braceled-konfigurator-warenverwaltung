@@ -3,19 +3,7 @@ import { notFound, redirect } from "next/navigation"
 import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { getQuoteById, getQuoteRequestStats } from "@/lib/actions/quotes"
 import { listFulfillmentEvents } from "@/lib/actions/fulfillment"
-import {
-  getGroups,
-  getBatches,
-  getBases,
-  getCustomers,
-  getOpenRentals,
-  getInventoryLots,
-} from "@/lib/actions/bookings"
-import {
-  getQuoteWarehouseData,
-  getWarehousePipelineContext,
-  isQuoteWarehouseReadyForPrint,
-} from "@/lib/actions/quote-warehouse"
+import { getQuoteAllocationReadiness, getQuoteWarehouseSummary } from "@/lib/konfigurator/warehouse-summary"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
@@ -25,8 +13,8 @@ import { ArrowLeft, Mail } from "lucide-react"
 import { AuftragDetailView } from "@/components/admin/auftrag-detail-view"
 import { AuftragInfoTab } from "@/components/admin/auftrag-info-tab"
 import { getQuoteStatusLabel, SOURCE_LABELS, statusBadgeVariant } from "@/lib/konfigurator/quote-status"
-import { loadPackingSheetForQuote } from "@/lib/konfigurator/packing-sheet-loader"
-import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status"
+import { FULFILLMENT_STATUS_LABELS, getNextFulfillmentStep } from "@/lib/konfigurator/fulfillment-status"
+import { getWarehouseStepBlockMessage } from "@/lib/konfigurator/warehouse-fulfillment"
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
 import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
@@ -57,61 +45,20 @@ export default async function AuftragDetailPage({
 
   const config = quote.config_json ?? ({} as NonNullable<typeof quote.config_json>)
 
-  const needsReturnModal =
-    quote.fulfillment_status === "zurueckgepackt" &&
-    config.modus === "miete" &&
-    Boolean(quote.booking_id) &&
-    !quote.return_booking_id
-
-  const needsBookingModalProps =
-    quote.status === "paid" ||
-    (config.modus === "miete" && Boolean(quote.booking_id)) ||
-    needsReturnModal
-
-  const [events, warehouseData, bookingModalData, canPrintWarehouseLabels, warehouseContext, packingSheetData, versions, emailIntake] =
-    await Promise.all([
-      ["paid", "approved", "payment_pending", "submitted"].includes(quote.status)
-        ? listFulfillmentEvents(quoteId).catch(() => [])
-        : Promise.resolve([]),
-      getQuoteWarehouseData(quoteId),
-      needsBookingModalProps
-        ? Promise.all([
-            getGroups(),
-            getBatches(),
-            getCustomers(),
-            getBases(),
-            getInventoryLots(),
-            getOpenRentals(),
-          ]).then(([groups, batches, customers, bases, inventoryLots, openRentals]) => ({
-            groups,
-            batches,
-            customers,
-            bases,
-            inventoryLots,
-            openRentals,
-          }))
-        : Promise.resolve(null),
-      quote.status === "paid" ? isQuoteWarehouseReadyForPrint(quoteId) : Promise.resolve(false),
-      quote.status === "paid"
-        ? getWarehousePipelineContext(quoteId)
-        : Promise.resolve({ allocationComplete: false, packingDocsPrinted: false }),
-      quote.status === "paid"
-        ? loadPackingSheetForQuote(quoteId).catch(() => null)
-        : Promise.resolve(null),
-      listQuoteVersions(quote.id),
-      emailFingerprint ? getEmailOfferIntake(emailFingerprint) : Promise.resolve(null),
-    ])
-
-  const bookingModalProps = bookingModalData
-    ? {
-        groups: bookingModalData.groups,
-        batches: bookingModalData.batches,
-        customers: bookingModalData.customers,
-        bases: bookingModalData.bases,
-        inventoryLots: bookingModalData.inventoryLots,
-        openRentals: bookingModalData.openRentals,
-      }
-    : null
+  const [events, warehouseData, versions, emailIntake] = await Promise.all([
+    userCanAdmin && ["paid", "approved", "payment_pending", "submitted"].includes(quote.status)
+      ? listFulfillmentEvents(quoteId).catch(() => [])
+      : [],
+    getQuoteWarehouseSummary(quote),
+    listQuoteVersions(quote.id),
+    emailFingerprint ? getEmailOfferIntake(emailFingerprint) : null,
+  ])
+  const { baseComplete, bandComplete } = getQuoteAllocationReadiness(quote, warehouseData.primaryBooking)
+  const allocationComplete = quote.status === "paid" && baseComplete && bandComplete
+  const warehouseBlockMessage = getWarehouseStepBlockMessage(
+    getNextFulfillmentStep(quote.fulfillment_status, Boolean(config.druck)),
+    { hasBooking: Boolean(quote.booking_id), baseComplete, bandComplete },
+  )
 
   const price = quote.price_snapshot_json as {
     positionen?: { pos: string; summe: number }[]
@@ -144,40 +91,21 @@ export default async function AuftragDetailPage({
   const showSyncAboveWorkflow = quote.manual_offer_delivery === "email_sent" &&
     quote.status !== "approved" && quote.status !== "payment_pending"
 
-  const resolvedWarehouseContext = {
-    ...warehouseContext,
-    packingDocsPrinted:
-      Boolean(quote.packing_docs_printed_at) || warehouseContext.packingDocsPrinted,
+  const warehouseContext = {
+    allocationComplete,
+    packingDocsPrinted: Boolean(quote.packing_docs_printed_at),
   }
 
   const warehousePanelProps = {
     quoteId: quote.id,
     quoteStatus: quote.status,
-    modus: (config.modus ?? "miete") as "miete" | "kauf",
+    modus: config.modus ?? "miete",
     requiredMenge: config.menge ?? 0,
     hasDruck: Boolean(config.druck),
     canPrint: quote.status === "paid",
-    allocationReady: canPrintWarehouseLabels,
+    allocationReady: allocationComplete,
     fulfillmentStatus: quote.fulfillment_status,
-    warehouseData: {
-      primaryBooking: warehouseData.primaryBooking,
-      returnBooking: warehouseData.returnBooking,
-      remainingByGroup: warehouseData.remainingByGroup,
-      stationInfo: warehouseData.stationInfo,
-      availableBases: warehouseData.availableBases,
-      bandBatchPools: warehouseData.bandBatchPools,
-    },
-    groups: bookingModalData?.groups ?? [],
-    batches: bookingModalData?.batches ?? [],
-    bookingModalProps:
-      bookingModalProps ?? {
-        groups: [],
-        batches: [],
-        customers: [],
-        bases: [],
-        inventoryLots: [],
-        openRentals: [],
-      },
+    warehouseData,
   }
 
   return (
@@ -220,9 +148,9 @@ export default async function AuftragDetailPage({
           events={events}
           stripeConfigured={isStripeConfigured()}
           sevdeskConfigured={isSevdeskConfigured()}
-          warehouseContext={resolvedWarehouseContext}
+          warehouseContext={warehouseContext}
+          warehouseBlockMessage={warehouseBlockMessage}
           warehousePanelProps={warehousePanelProps}
-          packingSheetData={packingSheetData}
           emailStepHref={emailStepHref}
           offerReview={showSyncAboveWorkflow ? undefined : offerReview}
           infoTab={<AuftragInfoTab quote={quote} config={config} price={price} versions={versions} />}

@@ -40,7 +40,10 @@ type BookingWriteResult =
  *   — inventory_lots.menge ist NICHT die Quelle der Wahrheit für Miet-Verfügbarkeit
  * - MIETE_RUECKGABE: getRentedItemsByGroupInternal
  */
-export async function createBookingInternal(input: CreateBookingInput): Promise<BookingWriteResult> {
+export async function createBookingInternal(
+  input: CreateBookingInput,
+  transactionQuery?: TxQuery,
+): Promise<BookingWriteResult> {
   try {
     if (!input.items || input.items.length === 0) {
       const hasBaseItems = input.baseItems && input.baseItems.length > 0
@@ -61,7 +64,7 @@ export async function createBookingInternal(input: CreateBookingInput): Promise<
       }
     }
 
-    const result = await withInteractiveTransaction<BookingWriteResult>(async (query) => {
+    const writeBooking = async (query: TxQuery): Promise<BookingWriteResult> => {
       await acquireResourceLocks(query, Array.from(lockKeys))
 
       let mieteAusgabe: Date | undefined = input.datumAusgabe
@@ -203,14 +206,17 @@ export async function createBookingInternal(input: CreateBookingInput): Promise<
       }
 
       return { success: true, data: booking }
-    }, { isolationLevel: "RepeatableRead" })
+    }
 
+    if (transactionQuery) return await writeBooking(transactionQuery)
+    const result = await withInteractiveTransaction(writeBooking, { isolationLevel: "RepeatableRead" })
     if (result.success) {
       revalidatePath("/")
       revalidatePath("/admin")
     }
     return result
   } catch (error) {
+    if (transactionQuery) throw error
     return { success: false, error: "Fehler beim Erstellen der Buchung" }
   }
 }

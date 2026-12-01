@@ -8,7 +8,7 @@ import "server-only"
 // Der einzige Client-erreichbare Einstiegspunkt ist ensureQuoteBooking in
 // lib/actions/quote-booking.ts (auth-geschützt).
 
-import { getDb } from "@/lib/db"
+import { getDb, type TxQuery } from "@/lib/db"
 import { createN8nBooking } from "@/lib/actions/n8n-api"
 import { createBookingInternal } from "@/lib/actions/bookings-internal"
 import { getAvailabilityForGroupInternal } from "@/lib/actions/bookings"
@@ -36,12 +36,12 @@ export function revalidateBookingPaths() {
   }
 }
 
-export async function linkQuoteToBooking(quoteId: number, bookingId: number): Promise<void> {
-  const sql = getDb()
-  await sql`
-    UPDATE quote_requests SET booking_id = ${bookingId}, updated_at = NOW()
-    WHERE id = ${quoteId}
-  `
+export async function linkQuoteToBooking(quoteId: number, bookingId: number, query?: TxQuery): Promise<void> {
+  const write = query ?? getDb().query
+  await write(
+    "UPDATE quote_requests SET booking_id = $1, updated_at = NOW() WHERE id = $2",
+    [bookingId, quoteId],
+  )
 }
 
 async function findBestSaleAllocation(
@@ -121,10 +121,10 @@ export async function createQuoteHoldBooking(
   return { success: true, bookingId }
 }
 
-export async function confirmQuoteBooking(bookingId: number): Promise<void> {
-  const sql = getDb()
-  await sql`UPDATE bookings SET status = 'BESTAETIGT' WHERE id = ${bookingId}`
-  revalidateBookingPaths()
+export async function confirmQuoteBooking(bookingId: number, query?: TxQuery): Promise<void> {
+  const write = query ?? getDb().query
+  await write("UPDATE bookings SET status = 'BESTAETIGT' WHERE id = $1", [bookingId])
+  if (!query) revalidateBookingPaths()
 }
 
 export async function releaseQuoteBooking(bookingId: number | null | undefined): Promise<void> {
@@ -141,6 +141,7 @@ export async function finalizeQuoteBookingOnPayment(
     leadEmail?: string
     leadName?: string | null
     leadFirma?: string | null
+    query?: TxQuery
   },
 ): Promise<{ success: boolean; bookingId?: number; error?: string }> {
   const config = quote.config_json
@@ -148,7 +149,7 @@ export async function finalizeQuoteBookingOnPayment(
 
   if (config.modus === "miete" && config.von) {
     if (quote.booking_id) {
-      await confirmQuoteBooking(quote.booking_id)
+      await confirmQuoteBooking(quote.booking_id, options?.query)
       bookingId = quote.booking_id
     } else {
       const result = await createN8nBooking({
@@ -162,7 +163,7 @@ export async function finalizeQuoteBookingOnPayment(
         kunde_email: options?.leadEmail,
         event: `Auftrag #${quoteId}`,
         status: "BESTAETIGT",
-      })
+      }, options?.query)
 
       if (!result.success) {
         return { success: false, error: result.error || "Mietbuchung fehlgeschlagen" }
@@ -174,7 +175,7 @@ export async function finalizeQuoteBookingOnPayment(
       }
 
       bookingId = newBookingId
-      await linkQuoteToBooking(quoteId, newBookingId)
+      await linkQuoteToBooking(quoteId, newBookingId, options?.query)
     }
   } else if (config.modus === "kauf") {
     const produkt = String(config.produkt || "").toLowerCase()
@@ -209,7 +210,7 @@ export async function finalizeQuoteBookingOnPayment(
         batchId: allocation.batchId,
         anzahl: config.menge,
       }],
-    })
+    }, options?.query)
 
     if (!result.success) {
       return { success: false, error: result.error || "Verkaufsbuchung fehlgeschlagen" }
@@ -221,9 +222,9 @@ export async function finalizeQuoteBookingOnPayment(
     }
 
     bookingId = newBookingId
-    await linkQuoteToBooking(quoteId, newBookingId)
+    await linkQuoteToBooking(quoteId, newBookingId, options?.query)
   }
 
-  revalidateBookingPaths()
+  if (!options?.query) revalidateBookingPaths()
   return { success: true, bookingId }
 }

@@ -1,6 +1,7 @@
 import { readFileSync } from "fs"
 import { join, dirname } from "path"
 import { fileURLToPath } from "url"
+import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 function src(rel: string) {
@@ -14,7 +15,9 @@ const submit = src("app/api/konfigurator/submit/route.ts")
 const warenverwaltung = src("app/warenverwaltung/page.tsx")
 const bookingSchema = src("lib/api-schemas.ts")
 
-// Submit: kein Client-Trust für kanalanzahl 40/80
+// Beide Lagerprodukte durchlaufen die gemeinsame serverseitige Kanalauflösung.
+assert(usesArmbandLager("armband"), "Nylon-Armband muss über das Armbandlager laufen")
+assert(usesArmbandLager("textilband"), "Textilband muss über das Armbandlager laufen")
 assert(
   !submit.includes("kanalanzahlSchonGesetzt"),
   "submit/route.ts darf keinen kanalanzahlSchonGesetzt Trust-Pfad enthalten",
@@ -24,10 +27,15 @@ assert(
   "submit/route.ts muss resolveKanalanzahlForConfig aufrufen",
 )
 assert(
-  /produkt\s*===\s*["']armband["']\s*\?[\s\S]*?await\s+resolveKanalanzahlForConfig\s*\(\s*rawConfig\s*\)/.test(
+  /usesArmbandLager\s*\(\s*rawConfig\.produkt\s*\)\s*\?\s*await\s+resolveKanalanzahlForConfig\s*\(\s*rawConfig\s*\)/.test(
     submit,
   ),
-  "submit/route.ts muss kanalanzahl für Armband immer via resolveKanalanzahlForConfig setzen",
+  "submit/route.ts muss die Kanalanzahl für Nylon und Textil serverseitig auflösen",
+)
+assert(
+  /kanalanzahl\s*!=\s*null\s*\?\s*\{\s*\.\.\.rawConfig,\s*kanalanzahl\s*\}/.test(submit) &&
+    /submitQuoteRequest\s*\(\s*config\s*,/.test(submit),
+  "submit/route.ts muss die Anfrage mit der serverseitig aufgelösten Kanalanzahl speichern",
 )
 
 // Ops-Rollen: echte canEdit/canAdmin statt Hardcode

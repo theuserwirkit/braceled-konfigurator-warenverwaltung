@@ -1,9 +1,16 @@
 "use client"
 
-import type { PackingSheetData } from "@/lib/konfigurator/packing-sheet"
+import { buildPackingSheetData, type PackingSheetQuote } from "@/lib/konfigurator/packing-sheet"
+import type { QuoteFulfillmentEvent } from "@/lib/konfigurator/types"
+import type { BookingWithRelations } from "@/lib/types"
 import { modusAnzeige } from "@/lib/konfigurator/product-info"
 
-export function OrderPackingChecklistUi({ data }: { data: PackingSheetData }) {
+export function OrderPackingChecklistUi({ quote, primaryBooking, events }: {
+  quote: PackingSheetQuote
+  primaryBooking: BookingWithRelations | null
+  events: QuoteFulfillmentEvent[]
+}) {
+  const data = buildPackingSheetData(quote, { primaryBooking }, events)
   const eventName = [data.kunde, data.eventLabel].filter(Boolean).join(" · ") || "–"
 
   return (

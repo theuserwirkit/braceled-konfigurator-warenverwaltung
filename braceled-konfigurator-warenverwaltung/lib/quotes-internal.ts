@@ -3,11 +3,12 @@ import "server-only"
 import { randomUUID } from "crypto"
 import { after } from "next/server"
 import { revalidatePath } from "next/cache"
-import { getDb, withInteractiveTransaction } from "@/lib/db"
+import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import {
   createQuoteHoldBooking,
   finalizeQuoteBookingOnPayment,
+  revalidateBookingPaths,
   releaseQuoteBooking,
 } from "@/lib/actions/quote-booking-internal"
 import { resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
@@ -32,13 +33,15 @@ import {
 } from "@/lib/konfigurator/telegram"
 import {
   createCheckoutSessionForQuote,
-  getOpenCheckoutSessionUrl,
+  closeStripeCheckoutSession,
+  getStripeCheckoutSession,
   isStripeConfigured,
 } from "@/lib/konfigurator/stripe"
 import {
   canPayOnline,
   computeOfferExpiry,
   isOfferAwaitingAcceptance,
+  isOfferExpired,
 } from "@/lib/konfigurator/angebot-annahme"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
@@ -381,43 +384,24 @@ export async function createExternalQuoteRequest(
   })
 }
 
-export async function expireStaleQuotes(): Promise<number> {
-  const sql = getDb()
-  const stale = await sql`
-    SELECT id, booking_id FROM quote_requests
-    WHERE status IN ('approved', 'payment_pending')
-      AND expires_at IS NOT NULL
-      AND expires_at < NOW()
-  `
-
-  for (const row of stale) {
-    await releaseQuoteBooking(row.booking_id as number | null)
-    await sql`
-      UPDATE quote_requests SET
-        status = 'expired',
-        booking_id = NULL,
-        updated_at = NOW()
-      WHERE id = ${row.id}
-    `
-  }
-
-  // Kein revalidatePath hier: expireStaleQuotes wird auch während SSR
-  // (z. B. getQuoteRequestStats auf /warenverwaltung) aufgerufen – revalidatePath
-  // während Render wirft in Next.js 15.
-  return stale.length
-}
-
-export async function getQuoteByIdInternal(id: number): Promise<QuoteRequest | null> {
-  const sql = getDb()
-  const rows = await sql`
-    SELECT qr.*, l.email AS lead_email
+export async function getQuoteByIdInternal(id: number, lockQuery?: TxQuery): Promise<QuoteRequest | null> {
+  const query = lockQuery ?? getDb().query
+  const rows = await query(`
+    SELECT qr.id, qr.lead_id, qr.public_token, qr.config_json, qr.price_snapshot_json,
+      qr.status, qr.source, qr.booking_id, qr.stripe_checkout_session_id, qr.stripe_payment_link_url,
+      qr.stripe_event_id, qr.rejection_reason, qr.external_ref, qr.notes, qr.submitted_at, qr.approved_at,
+      qr.offer_payment_mode, qr.accepted_at, qr.accepted_ip, qr.paid_at, qr.expires_at, qr.cancelled_at,
+      qr.fulfillment_status, qr.tracking_number, qr.versand_dienstleister, qr.payment_method, qr.payment_note,
+      qr.return_booking_id, qr.offer_pdf_filename, qr.sevdesk_order_id, qr.sevdesk_order_number,
+      qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at,
+      qr.packing_docs_printed_at, qr.archived_at, qr.druckkosten_netto, qr.created_at, qr.updated_at,
+      l.email AS lead_email
     FROM quote_requests qr
     JOIN leads l ON l.id = qr.lead_id
-    WHERE qr.id = ${id}
-    LIMIT 1
-  `
-  if (!rows.length) return null
-  return mapQuoteRow(rows[0])
+    WHERE qr.id = $1
+    ${lockQuery ? "FOR UPDATE OF qr" : ""}
+  `, [id])
+  return rows.length ? mapQuoteRow(rows[0]) : null
 }
 
 export async function updateQuoteByPublicToken(input: {
@@ -790,11 +774,11 @@ export async function acceptQuoteByPublicToken(input: {
     if (!rows.length) return { success: false, error: "Angebot nicht gefunden" }
     const quote = mapQuoteRow(rows[0])
 
+    if (isOfferExpired(quote)) {
+      return { success: false, error: "Dieses Angebot ist leider abgelaufen." }
+    }
     if (!isOfferAwaitingAcceptance(quote) || !quote.offer_payment_mode) {
       return { success: false, error: "Dieses Angebot kann nicht (mehr) angenommen werden." }
-    }
-    if (quote.expires_at && new Date(quote.expires_at) < new Date()) {
-      return { success: false, error: "Dieses Angebot ist leider abgelaufen." }
     }
 
     const paymentMode = quote.offer_payment_mode
@@ -810,6 +794,7 @@ export async function acceptQuoteByPublicToken(input: {
       WHERE id = ${quote.id}
         AND status = 'approved'
         AND accepted_at IS NULL
+        AND (expires_at IS NULL OR expires_at > NOW())
       RETURNING accepted_at
     `
     if (updated.length === 0) {
@@ -845,25 +830,35 @@ export async function getCheckoutUrlForQuote(
   if (!canPayOnline(quote)) return { error: "Für dieses Angebot ist keine Online-Zahlung möglich." }
   if (!isStripeConfigured()) return { error: "Online-Zahlung ist derzeit nicht verfügbar." }
 
-  const existing = await getOpenCheckoutSessionUrl(quote.stripe_checkout_session_id)
-  if (existing) return { url: existing }
-
-  const lead = await getLeadById(quote.lead_id)
-  if (!lead) return { error: "Kunde nicht gefunden" }
-
   try {
+    if (quote.stripe_checkout_session_id) {
+      const session = await getStripeCheckoutSession(quote.stripe_checkout_session_id)
+      if (session.status === "complete") return { error: "Diese Zahlung wird bereits verarbeitet." }
+      if (session.status === "open" && session.url && !isOfferExpired(quote)) return { url: session.url }
+    }
+
+    const lead = await getLeadById(quote.lead_id)
+    if (!lead) return { error: "Kunde nicht gefunden" }
+    if (isOfferExpired(quote)) return { error: "Dieses Angebot ist leider abgelaufen." }
     const checkout = await createCheckoutSessionForQuote(quote, lead.email, {
       name: lead.name,
       firma: lead.firma,
     })
     const sql = getDb()
-    await sql`
+    const updated = await sql`
       UPDATE quote_requests SET
         stripe_checkout_session_id = ${checkout.sessionId},
         stripe_payment_link_url = ${checkout.url},
         updated_at = NOW()
       WHERE id = ${quote.id} AND status = 'payment_pending'
+        AND (expires_at IS NULL OR expires_at > NOW())
+        AND stripe_checkout_session_id IS NOT DISTINCT FROM ${quote.stripe_checkout_session_id}
+      RETURNING id
     `
+    if (updated.length === 0) {
+      await closeStripeCheckoutSession(checkout.sessionId)
+      return { error: "Das Angebot wurde zwischenzeitlich geändert. Bitte Seite neu laden." }
+    }
     return { url: checkout.url }
   } catch (e) {
     return { error: toSafeErrorMessage(e, "createCheckoutSessionForQuote") }
@@ -1026,98 +1021,70 @@ export async function finalizeQuoteAsPaid(
     sendMail?: boolean
   },
 ): Promise<{ success: boolean; error?: string; alreadyProcessed?: boolean }> {
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-  if (quote.status === "paid") return { success: true, alreadyProcessed: true }
+  // Ablaufjob und Zahlung sperren dieselbe Auftragszeile. Buchung, Zahlung und
+  // Fulfillment-Eintrag werden gemeinsam geschrieben, bevor die Sperre frei wird.
+  const settlement = await withInteractiveTransaction(async (query) => {
+    const quote = await getQuoteByIdInternal(quoteId, query)
+    if (!quote) return { success: false, error: "Anfrage nicht gefunden" } as const
+    if (quote.status === "paid") return { success: true, alreadyProcessed: true } as const
+    if (quote.status !== "payment_pending" && quote.status !== "approved") {
+      return { success: false, error: `Status ${quote.status} kann nicht als bezahlt markiert werden` } as const
+    }
 
-  const payable = ["payment_pending", "approved"]
-  if (!payable.includes(quote.status)) {
-    return { success: false, error: `Status ${quote.status} kann nicht als bezahlt markiert werden` }
-  }
+    const lead = await getLeadById(quote.lead_id)
+    const bookingResult = await finalizeQuoteBookingOnPayment(quoteId, {
+      ...quote,
+      paid_at: new Date().toISOString(),
+      fulfillment_status: "angenommen",
+    }, {
+      leadEmail: lead?.email,
+      leadName: lead?.name,
+      leadFirma: lead?.firma,
+      query,
+    })
+
+    if (!bookingResult.success) {
+      console.error(`Booking finalization failed for quote #${quoteId}:`, bookingResult.error)
+      await query(`
+        UPDATE quote_requests SET
+          notes = COALESCE(notes || E'\n', '') || $2,
+          updated_at = NOW()
+        WHERE id = $1
+      `, [quoteId, `[System] Buchung fehlgeschlagen: ${bookingResult.error}`])
+      return {
+        success: false,
+        error: `Buchung fehlgeschlagen, Status bleibt ${quote.status} (Retry über "Als bezahlt markieren" möglich): ${bookingResult.error}`,
+      } as const
+    }
+
+    await query(`
+      UPDATE quote_requests SET
+        status = 'paid', paid_at = NOW(), payment_method = $2, payment_note = $3,
+        stripe_event_id = $4, fulfillment_status = 'angenommen', updated_at = NOW()
+      WHERE id = $1
+    `, [quoteId, options.paymentMethod, options.paymentNote?.trim() || null, options.stripeEventId || null])
+
+    const insertedEvent = await query(`
+      INSERT INTO quote_fulfillment_events (
+        quote_id, from_status, to_status, comment, mail_sent, mail_subject, created_by
+      ) VALUES ($1, NULL, 'angenommen', 'Zahlung eingegangen', false, NULL, $2)
+      RETURNING id
+    `, [quoteId, options.paymentMethod === "stripe" ? "stripe" : "admin"])
+    return { success: true, lead, fulfillmentEventId: insertedEvent[0]?.id as number | undefined } as const
+  })
+
+  if (!("lead" in settlement)) return settlement
+  const { lead, fulfillmentEventId } = settlement
+  revalidateBookingPaths()
 
   const sql = getDb()
-
-  // C-04: Buchungs-Finalisierung läuft jetzt VOR dem Status-Wechsel auf "paid". Vorher
-  // wurde der Status zuerst auf "paid" gesetzt und bei einem Buchungsfehler nur eine
-  // Notiz angehängt — die Anfrage blieb dann "fertig bezahlt ohne Buchung" stehen, ohne
-  // klaren Retry-Pfad. Jetzt: Wenn die Buchung fehlschlägt, bleibt der Status auf dem
-  // bisherigen (zahlbaren) Wert stehen, die Notiz wird trotzdem geschrieben (bestehendes
-  // Logging bleibt erhalten) — ein erneuter Aufruf von finalizeQuoteAsPaid (z. B. über den
-  // Stripe-Webhook-Retry, da Fix 5 die event_id erst nach Erfolg speichert, oder den
-  // Admin-Retry-Pfad `markQuoteAsPaid` in lib/actions/quotes.ts) kann die Buchung dann
-  // erneut versuchen, da `payable` weiterhin erfüllt ist.
-  const lead = await getLeadById(quote.lead_id)
-
-  const paidQuoteForBooking = {
-    ...quote,
-    status: "paid" as const,
-    paid_at: new Date().toISOString(),
-    fulfillment_status: "angenommen" as const,
-  }
-
-  const bookingResult = await finalizeQuoteBookingOnPayment(quoteId, paidQuoteForBooking, {
-    leadEmail: lead?.email,
-    leadName: lead?.name,
-    leadFirma: lead?.firma,
-  })
-  if (!bookingResult.success) {
-    console.error(`Booking finalization failed for quote #${quoteId}:`, bookingResult.error)
-    await sql`
-      UPDATE quote_requests SET
-        notes = COALESCE(notes || E'\n', '') || ${`[System] Buchung fehlgeschlagen: ${bookingResult.error}`},
-        updated_at = NOW()
-      WHERE id = ${quoteId}
-    `
-    return {
-      success: false,
-      error: `Buchung fehlgeschlagen, Status bleibt ${quote.status} (Retry über "Als bezahlt markieren" möglich): ${bookingResult.error}`,
-    }
-  }
-
-  // C-04: Status-Update und der zugehörige Fulfillment-Event-Eintrag laufen jetzt
-  // gemeinsam in EINER nicht-interaktiven HTTP-Transaktion (sql.transaction) — beide
-  // Schreibvorgänge committen atomisch zusammen. `mail_sent`/`mail_subject` sind zu diesem
-  // Zeitpunkt noch nicht bekannt (der Mailversand ist ein bewusster Seiteneffekt AUSSERHALB
-  // der DB-Transaktion, siehe unten) und werden defensiv mit `false`/`NULL` vorbelegt, dann
-  // per kompensierendem Update nachgetragen, sobald das Mail-Ergebnis vorliegt.
-  const [, insertedEvent] = await sql.transaction(
-    [
-      sql`
-        UPDATE quote_requests SET
-          status = 'paid',
-          paid_at = NOW(),
-          payment_method = ${options.paymentMethod},
-          payment_note = ${options.paymentNote?.trim() || null},
-          stripe_event_id = ${options.stripeEventId || null},
-          fulfillment_status = 'angenommen',
-          updated_at = NOW()
-        WHERE id = ${quoteId}
-      `,
-      sql`
-        INSERT INTO quote_fulfillment_events (
-          quote_id, from_status, to_status, comment, mail_sent, mail_subject, created_by
-        ) VALUES (
-          ${quoteId},
-          NULL,
-          'angenommen',
-          'Zahlung eingegangen',
-          false,
-          NULL,
-          ${options.paymentMethod === "stripe" ? "stripe" : "admin"}
-        )
-        RETURNING id
-      `,
-    ],
-    { isolationLevel: "ReadCommitted" },
-  )
-  const fulfillmentEventId = insertedEvent[0]?.id as number | undefined
-
-  const paidQuote = await getQuoteByIdInternal(quoteId)
   const shouldSendMail = options.sendMail ?? true
   let mailSent = false
 
-  if (shouldSendMail && lead && paidQuote) {
+  if (shouldSendMail && lead) {
     try {
+      const paidQuote = await getQuoteByIdInternal(quoteId)
+      if (!paidQuote) return { success: true }
       const pdf = await getQuoteOfferPdfForEmail(quoteId)
       const mailResult = await sendCustomerPaidEmail({
         email: lead.email,

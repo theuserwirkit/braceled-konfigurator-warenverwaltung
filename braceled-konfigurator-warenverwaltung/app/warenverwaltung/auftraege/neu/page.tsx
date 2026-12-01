@@ -30,7 +30,7 @@ export default async function NeuerAuftragPage({ searchParams }: {
     if (offer) redirect(`/warenverwaltung/auftraege/${offer.id}`)
     redirect(`${EMAIL_OFFER_INBOX}/${mail}`)
   }
-  const quoteStats = await getQuoteRequestStats({ skipExpire: true })
+  const quoteStats = await getQuoteRequestStats()
 
   return (
     <OperationsShell activeTab="auftraege" quoteStats={quoteStats} userCanManageOrders>

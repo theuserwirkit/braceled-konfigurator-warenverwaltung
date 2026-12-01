@@ -19,6 +19,7 @@
     "test:group-allocation": "tsx --tsconfig tsconfig.scripts-test.json scripts/test-group-allocation.ts",
     "test:kanalanzahl-rules": "tsx scripts/test-kanalanzahl-rules.ts",
     "test:quote-versions": "tsx scripts/test-quote-versions.ts",
+    "test:quote-expiry": "tsx scripts/test-quote-expiry.ts",
     "test:allocation-kanalanzahl": "tsx scripts/test-allocation-kanalanzahl.ts",
     "test:miete-lock": "tsx scripts/test-miete-lock-availability.ts",
     "test:miete-window": "tsx scripts/test-miete-booking-window.ts",

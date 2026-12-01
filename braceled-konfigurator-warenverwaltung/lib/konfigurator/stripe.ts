@@ -167,14 +167,22 @@ export async function createCheckoutSessionForQuote(
   return { sessionId: session.id, url: session.url }
 }
 
-/** Offene Session wiederverwenden; abgelaufene (Stripe: max. 24 h) durch eine neue ersetzen. */
-export async function getOpenCheckoutSessionUrl(sessionId: string | null): Promise<string | null> {
-  if (!sessionId) return null
+export async function getStripeCheckoutSession(sessionId: string) {
+  return getStripe().checkout.sessions.retrieve(sessionId)
+}
+
+/** Geschlossene Checkouts lassen sich ablösen. Bei abgeschlossener Zahlung bleibt der Auftrag bestehen. */
+export async function closeStripeCheckoutSession(sessionId: string): Promise<boolean> {
+  const sessions = getStripe().checkout.sessions
+  const session = await sessions.retrieve(sessionId)
+  if (session.status !== "open") return session.status === "expired"
   try {
-    const session = await getStripe().checkout.sessions.retrieve(sessionId)
-    return session.status === "open" && session.url ? session.url : null
+    const expired = await sessions.expire(sessionId)
+    return expired.status === "expired"
   } catch {
-    return null
+    const current = await sessions.retrieve(sessionId)
+    if (current.status === "open") throw new Error("Stripe Checkout konnte nicht geschlossen werden")
+    return current.status === "expired"
   }
 }
 

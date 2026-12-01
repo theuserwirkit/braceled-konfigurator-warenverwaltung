@@ -13,8 +13,8 @@ interface BookingModalProps {
   batches: BatchRow[]
   customers: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
   bases: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
-  inventoryLots: Array<Record<string, unknown>>
-  openRentals: Array<Record<string, unknown>>
+  inventoryLots?: Array<Record<string, unknown>>
+  openRentals?: Array<Record<string, unknown>>
   prefilledBooking?: BookingWithRelations | null
   prefilledBookingType?: BookingType | null
   dialogTitle?: string
@@ -27,8 +27,6 @@ export function BookingModal({
   batches,
   customers,
   bases,
-  inventoryLots,
-  openRentals,
   prefilledBooking,
   prefilledBookingType,
   dialogTitle,

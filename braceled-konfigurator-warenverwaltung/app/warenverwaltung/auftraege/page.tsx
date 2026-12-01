@@ -2,7 +2,6 @@ import Link from "next/link"
 import { Mail } from "lucide-react"
 import { redirect } from "next/navigation"
 import { canEdit, getUser, canAdmin } from "@/lib/auth"
-import { expireStaleQuotes } from "@/lib/quotes-internal"
 import { getQuoteRequestStats, listQuoteRequests } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { QuotesListPanel } from "@/components/dashboard/quotes-list-panel"
@@ -40,14 +39,14 @@ export default async function AuftraegePage({
   if (statusFilter && statusFilter !== "all") quoteFilters.status = statusFilter
 
   const emailIntakesPromise = userCanAdmin && !showArchived ? listOrderEmailIntakes() : Promise.resolve([])
-  const [_, stats, quotes, quoteStats, emailIntakes, todos] = await Promise.all([
-    expireStaleQuotes(),
-    getQuoteRequestStats({ skipExpire: true, archived: showArchived }),
-    listQuoteRequests(quoteFilters, { skipExpire: true, tableView: true, limit: 100 }),
-    getQuoteRequestStats({ skipExpire: true }),
+  const [quoteStats, archivedStats, quotes, emailIntakes, todos] = await Promise.all([
+    getQuoteRequestStats(),
+    showArchived ? getQuoteRequestStats({ archived: true }) : null,
+    listQuoteRequests(quoteFilters, { tableView: true, limit: 100 }),
     emailIntakesPromise,
     showArchived ? Promise.resolve([]) : listOrderTodos(emailIntakesPromise, userCanAdmin),
   ])
+  const stats = archivedStats ?? quoteStats
 
   const openEmails = emailIntakes.filter((intake) =>
     !intake.review_closed_at && (intake.status === "needs_review" || intake.status === "error")

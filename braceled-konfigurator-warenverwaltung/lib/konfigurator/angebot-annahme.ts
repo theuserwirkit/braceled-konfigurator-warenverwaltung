@@ -7,19 +7,25 @@ export function computeOfferExpiry(from: Date = new Date()): Date {
   return new Date(from.getTime() + OFFER_VALIDITY_DAYS * 24 * 60 * 60 * 1000)
 }
 
+export function isOfferExpired(quote: Pick<QuoteRequest, "expires_at">): boolean {
+  return quote.expires_at != null && new Date(quote.expires_at).getTime() <= Date.now()
+}
+
 export function isOfferAwaitingAcceptance(
-  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at">,
+  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at">>,
 ): boolean {
-  return quote.status === "approved" && quote.offer_payment_mode != null && !quote.accepted_at
+  return quote.status === "approved" && quote.offer_payment_mode != null && !quote.accepted_at &&
+    !isOfferExpired({ expires_at: quote.expires_at ?? null })
 }
 
 export function canPayOnline(
-  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at">,
+  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at">>,
 ): boolean {
   return (
     quote.status === "payment_pending" &&
     quote.offer_payment_mode === "stripe" &&
-    quote.accepted_at != null
+    quote.accepted_at != null &&
+    !isOfferExpired({ expires_at: quote.expires_at ?? null })
   )
 }
 

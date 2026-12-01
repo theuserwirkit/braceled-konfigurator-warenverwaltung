@@ -15,7 +15,6 @@ import {
   approveQuoteRequest,
   cancelQuoteRequest,
   createQuoteWithHold,
-  expireStaleQuotes,
   finalizeQuoteAsPaid,
   getQuoteByIdInternal,
   mapQuoteRow,
@@ -44,7 +43,6 @@ export type QuoteListFilters = {
 }
 
 export type QuoteListOptions = {
-  skipExpire?: boolean
   tableView?: boolean
   limit?: number
 }
@@ -155,9 +153,6 @@ export async function listQuoteRequests(
   options?: QuoteListOptions,
 ): Promise<QuoteRequest[]> {
   await requireRole(["ADMIN", "EDITOR"])
-  if (!options?.skipExpire) {
-    await expireStaleQuotes()
-  }
 
   const sql = getDb()
   const fulfillmentOpenOnly = filters?.status === "fulfillment_open"
@@ -267,39 +262,27 @@ export async function listPriorityFulfillmentOrders(limit = 3): Promise<QuoteReq
 }
 
 export async function getQuoteRequestStats(options?: {
-  skipExpire?: boolean
   archived?: boolean
 }): Promise<Record<string, number>> {
   await requireRole(["ADMIN", "EDITOR"])
-  if (!options?.skipExpire) {
-    await expireStaleQuotes()
-  }
   const sql = getDb()
   const archivedOnly = options?.archived === true
-  const [statusRows, fulfillmentOpenRows] = await Promise.all([
-    sql`
-      SELECT status, COUNT(*)::int AS cnt
-      FROM quote_requests
-      WHERE status != 'draft'
-        AND (
-          (${archivedOnly}::boolean AND archived_at IS NOT NULL)
-          OR (NOT ${archivedOnly}::boolean AND archived_at IS NULL)
-        )
-      GROUP BY status
-    `,
-    sql`
-      SELECT COUNT(*)::int AS cnt
-      FROM quote_requests
-      WHERE status = 'paid'
-        AND archived_at IS NULL
-        AND (fulfillment_status IS NULL OR fulfillment_status != 'zurueckgepackt')
-    `,
-  ])
-  const stats: Record<string, number> = {}
+  const statusRows = await sql`
+    SELECT status, COUNT(*)::int AS cnt,
+      COUNT(*) FILTER (
+        WHERE status = 'paid'
+          AND (fulfillment_status IS NULL OR fulfillment_status != 'zurueckgepackt')
+      )::int AS fulfillment_open
+    FROM quote_requests
+    WHERE status != 'draft'
+      AND (archived_at IS NOT NULL) = ${archivedOnly}
+    GROUP BY status
+  `
+  const stats: Record<string, number> = { fulfillment_open: 0 }
   for (const row of statusRows) {
     stats[row.status as string] = row.cnt as number
+    if (!archivedOnly && row.status === "paid") stats.fulfillment_open = Number(row.fulfillment_open)
   }
-  stats.fulfillment_open = archivedOnly ? 0 : (fulfillmentOpenRows[0]?.cnt ?? 0)
   return stats
 }
 

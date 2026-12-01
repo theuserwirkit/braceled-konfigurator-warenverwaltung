@@ -40,10 +40,6 @@ export function OrderPrimaryAction({
   allocationReady = true,
   packingSheetData = null,
   primaryBooking,
-  requiredMenge,
-  bandBatchPools,
-  stationInfo,
-  availableBases,
 }: OrderPrimaryActionProps) {
   const router = useRouter()
   const [openMaterial, setOpenMaterial] = useState(false)
@@ -133,16 +129,11 @@ export function OrderPrimaryAction({
                 Zuerst muss eine Buchung verknüpft sein (siehe Tab Lager).
               </p>
             )}
-            {primaryBooking && (
+            {primaryBooking && openMaterial && (
               <QuoteWarehouseModal
                 open={openMaterial}
                 onOpenChange={setOpenMaterial}
                 quoteId={quoteId}
-                requiredMenge={requiredMenge}
-                booking={primaryBooking}
-                bandBatchPools={bandBatchPools}
-                stationInfo={stationInfo}
-                availableBases={availableBases}
               />
             )}
           </>

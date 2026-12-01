@@ -1,6 +1,6 @@
 import { listFulfillmentEvents } from "@/lib/actions/fulfillment"
 import { getQuoteById } from "@/lib/actions/quotes"
-import { getQuoteWarehouseData } from "@/lib/actions/quote-warehouse"
+import { getBookingById } from "@/lib/actions/bookings"
 import {
   buildPackingSheetData,
   type PackingSheetData,
@@ -13,10 +13,10 @@ export async function loadPackingSheetForQuote(
   const quote = await getQuoteById(quoteId)
   if (!quote) return null
 
-  const [warehouse, events] = await Promise.all([
-    getQuoteWarehouseData(quoteId),
+  const [primaryBooking, events] = await Promise.all([
+    quote.booking_id ? getBookingById(quote.booking_id) : null,
     listFulfillmentEvents(quoteId).catch(() => []),
   ])
 
-  return buildPackingSheetData(quote, warehouse, events)
+  return buildPackingSheetData(quote, { primaryBooking }, events)
 }

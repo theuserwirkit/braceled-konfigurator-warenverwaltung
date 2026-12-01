@@ -27,7 +27,7 @@ export default async function EmailAnfragenPage({ searchParams }: {
   const closed = erledigt === "1"
   const page = seite && /^[1-9]\d{0,6}$/.test(seite) ? Number(seite) : 1
   const [quoteStats, rows] = await Promise.all([
-    getQuoteRequestStats({ skipExpire: true }),
+    getQuoteRequestStats(),
     listEmailOfferIntakes(closed, (page - 1) * PAGE_SIZE, PAGE_SIZE + 1),
   ])
 

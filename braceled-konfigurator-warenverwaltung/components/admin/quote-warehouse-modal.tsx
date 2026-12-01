@@ -1,37 +1,35 @@
 "use client"
 
+import { useEffect, useState } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { X } from "lucide-react"
 import { QuoteWarehouseAllocationForm } from "@/components/admin/quote-warehouse-allocation-form"
-import type { QuoteStationInfo, QuoteWarehouseBaseOption } from "@/lib/actions/quote-warehouse"
-import type { BandBatchPool } from "@/lib/konfigurator/band-allocation"
-import type { BookingWithRelations } from "@/lib/types"
+import { getQuoteWarehouseAllocationOptions } from "@/lib/actions/quote-warehouse"
 
 export type QuoteWarehouseModalProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   quoteId: number
-  requiredMenge: number
-  booking: BookingWithRelations
-  bandBatchPools: BandBatchPool[]
-  stationInfo: QuoteStationInfo | null
-  availableBases: QuoteWarehouseBaseOption[]
 }
 
 export function QuoteWarehouseModal({
   open,
   onOpenChange,
   quoteId,
-  requiredMenge,
-  booking,
-  bandBatchPools,
-  stationInfo,
-  availableBases,
 }: QuoteWarehouseModalProps) {
-  const handleSuccess = () => {
-    onOpenChange(false)
-  }
+  const [options, setOptions] = useState<Awaited<ReturnType<typeof getQuoteWarehouseAllocationOptions>>>()
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    void getQuoteWarehouseAllocationOptions(quoteId).then(
+      (data) => { if (active) setOptions(data) },
+      () => { if (active) setOptions(null) },
+    )
+    return () => { active = false }
+  }, [open, quoteId, attempt])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -57,15 +55,23 @@ export function QuoteWarehouseModal({
           </Button>
         </DialogHeader>
         <div className="overflow-y-auto flex-1 px-8 py-4">
-          <QuoteWarehouseAllocationForm
-            quoteId={quoteId}
-            requiredMenge={requiredMenge}
-            booking={booking}
-            bandBatchPools={bandBatchPools}
-            stationInfo={stationInfo}
-            availableBases={availableBases}
-            onSuccess={handleSuccess}
-          />
+          {options ? (
+            <QuoteWarehouseAllocationForm
+              quoteId={quoteId}
+              {...options}
+              onSuccess={() => onOpenChange(false)}
+            />
+          ) : options === null ? (
+            <div className="space-y-3">
+              <p role="alert">Lagerbestand konnte nicht geladen werden.</p>
+              <Button variant="outline" onClick={() => {
+                setOptions(undefined)
+                setAttempt((value) => value + 1)
+              }}>Erneut versuchen</Button>
+            </div>
+          ) : (
+            <p role="status" className="text-sm text-muted-foreground">Lagerbestand wird geladen …</p>
+          )}
         </div>
       </DialogContent>
     </Dialog>

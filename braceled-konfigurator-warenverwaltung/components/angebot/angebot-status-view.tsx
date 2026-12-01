@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { CheckCircle2, Circle, Clock, CreditCard, Package, Pencil, XCircle } from "lucide-react"
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
-import { canPayOnline, isOfferAwaitingAcceptance } from "@/lib/konfigurator/angebot-annahme"
+import { canPayOnline, isOfferAwaitingAcceptance, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
 import { formatDate } from "@/lib/utils/date"
 
 const STATUS_LABELS: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -77,7 +77,10 @@ export function AngebotStatusView({
     gesamt_brutto?: number
   }
 
-  const statusInfo = STATUS_LABELS[quote.status] || { label: quote.status, variant: "outline" as const }
+  const displayStatus = (quote.status === "approved" || quote.status === "payment_pending") && isOfferExpired(quote)
+    ? "expired"
+    : quote.status
+  const statusInfo = STATUS_LABELS[displayStatus] || { label: displayStatus, variant: "outline" as const }
   const config = quote.config_json as QuoteConfig
   const hasDruck = Boolean(config.druck)
   const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck)
@@ -87,7 +90,7 @@ export function AngebotStatusView({
   const awaitingAcceptance = isOfferAwaitingAcceptance(quote)
   const payOnline = canPayOnline(quote)
   const acceptedManual =
-    quote.status === "payment_pending" && quote.accepted_at && quote.offer_payment_mode === "manual"
+    displayStatus === "payment_pending" && quote.accepted_at && quote.offer_payment_mode === "manual"
   const auftragsNr = formatAuftragsNr(quote)
   const gueltigBis = quote.expires_at ? formatDate(quote.expires_at) : null
 
@@ -172,7 +175,7 @@ export function AngebotStatusView({
               dieser Seite annehmen.
             </p>
           )}
-          {quote.status === "payment_pending" && quote.accepted_at && (
+          {displayStatus === "payment_pending" && quote.accepted_at && (
             <p className="mt-4 text-sm text-muted-foreground">
               Angenommen am {formatDate(quote.accepted_at)}.{" "}
               {payOnline
@@ -219,7 +222,7 @@ export function AngebotStatusView({
               </div>
             )}
 
-            {quote.status === "expired" && (
+            {displayStatus === "expired" && (
               <p className="text-sm text-muted-foreground">
                 Dieses Angebot ist abgelaufen. Melde dich gern unter tech@wirkung-digital.de, wir
                 erstellen dir ein neues.

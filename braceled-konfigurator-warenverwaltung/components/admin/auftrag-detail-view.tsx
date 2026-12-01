@@ -4,7 +4,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { QuoteOrderWorkflow } from "@/components/admin/quote-order-workflow"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
 import type { WarehousePipelineContext } from "@/lib/konfigurator/order-pipeline"
-import type { PackingSheetData } from "@/lib/konfigurator/packing-sheet"
 import type { QuoteFulfillmentEvent, QuoteRequest } from "@/lib/konfigurator/types"
 import type { ReactNode } from "react"
 
@@ -17,8 +16,8 @@ type AuftragDetailViewProps = {
   stripeConfigured: boolean
   sevdeskConfigured: boolean
   warehouseContext: WarehousePipelineContext
+  warehouseBlockMessage: string | null
   warehousePanelProps: QuoteWarehousePanelProps
-  packingSheetData: PackingSheetData | null
   infoTab: ReactNode
   emailStepHref?: string
   offerReview?: ReactNode
@@ -32,8 +31,8 @@ export function AuftragDetailView({
   stripeConfigured,
   sevdeskConfigured,
   warehouseContext,
+  warehouseBlockMessage,
   warehousePanelProps,
-  packingSheetData,
   infoTab,
   emailStepHref,
   offerReview,
@@ -55,8 +54,8 @@ export function AuftragDetailView({
           stripeConfigured={stripeConfigured}
           sevdeskConfigured={sevdeskConfigured}
           warehouseContext={warehouseContext}
+          warehouseBlockMessage={warehouseBlockMessage}
           warehousePanelProps={warehousePanelProps}
-          packingSheetData={packingSheetData}
           emailStepHref={emailStepHref}
           offerReview={offerReview}
         />

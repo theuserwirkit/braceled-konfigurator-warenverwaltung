@@ -9,8 +9,9 @@ import { getEmailTemplateByKey } from "@/lib/konfigurator/email-template-store"
 import {
   buildQuoteTemplateVars,
   appendCustomerCommentToEmail,
+  renderTemplateText,
 } from "@/lib/konfigurator/email-template-render"
-import { sendFulfillmentStepEmail, renderEmailPreview } from "@/lib/konfigurator/email"
+import { sendFulfillmentStepEmail } from "@/lib/konfigurator/email"
 import {
   fulfillmentTemplateKey,
   getNextFulfillmentStep,
@@ -179,27 +180,20 @@ export async function previewFulfillmentEmail(
   input?: { comment?: string; trackingNumber?: string; versandDienstleister?: VersandDienstleister },
 ) {
   await requireRole(["ADMIN"])
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote) return null
-  const lead = await getLeadById(quote.lead_id)
-  if (!lead) return null
+  const [quote, template] = await Promise.all([
+    getQuoteByIdInternal(quoteId),
+    getEmailTemplateByKey(fulfillmentTemplateKey(toStatus)),
+  ])
+  if (!quote?.lead_email || !template) return null
 
-  const versandDienstleister =
-    input?.versandDienstleister || quote.versand_dienstleister || null
-
-  const preview = await renderEmailPreview({
-    templateKey: fulfillmentTemplateKey(toStatus),
-    quote,
-    leadEmail: lead.email,
-    extraVars: {
-      tracking_nr: input?.trackingNumber?.trim() || quote.tracking_number || "",
-      versand_dienstleister: versandDienstleister || "",
-    },
+  const vars = buildQuoteTemplateVars(quote, quote.lead_email, {
+    tracking_nr: input?.trackingNumber?.trim() || quote.tracking_number || "",
+    versand_dienstleister: input?.versandDienstleister || quote.versand_dienstleister || "",
   })
-  if (!preview) return null
   return {
-    subject: preview.subject,
-    body: appendCustomerCommentToEmail(preview.body, input?.comment),
+    subject: renderTemplateText(template.subject, vars),
+    body: appendCustomerCommentToEmail(renderTemplateText(template.body, vars), input?.comment),
+    sendByDefault: template.send_by_default,
   }
 }
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useState } from "react"
 import { Package, Printer, Check, Loader2 } from "lucide-react"
 import {
   Dialog,
@@ -11,7 +11,9 @@ import {
 } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
-import type { PackingSheetData } from "@/lib/konfigurator/packing-sheet"
+import { buildPackingSheetData, type PackingSheetData, type PackingSheetQuote } from "@/lib/konfigurator/packing-sheet"
+import type { QuoteFulfillmentEvent } from "@/lib/konfigurator/types"
+import type { BookingWithRelations } from "@/lib/types"
 import { QuoteBagLabels } from "@/components/print/quote-bag-labels"
 import { QuotePackingChecklist } from "@/components/print/quote-packing-checklist"
 import { QuoteWarehouseOverview } from "@/components/print/quote-warehouse-overview"
@@ -21,6 +23,9 @@ type QuotePackingPrintModalProps = {
   quoteStatus: string
   canPrint: boolean
   packingSheetData?: PackingSheetData | null
+  quote?: PackingSheetQuote
+  primaryBooking?: BookingWithRelations | null
+  events?: QuoteFulfillmentEvent[]
   /** Vollständige Materialzuweisung – nötig für „Druck erledigt“. */
   allocationReady?: boolean
   open?: boolean
@@ -44,59 +49,39 @@ type PrintTab = (typeof PRINT_TABS)[number]["value"]
 function PrintTabPanel({
   tab,
   data,
+  quoteId,
 }: {
   tab: PrintTab
   data: PackingSheetData
+  quoteId: number
 }) {
-  const previewRef = useRef<HTMLDivElement>(null)
-
-  function handlePrint() {
-    const node = previewRef.current
-    if (!node) return
-    const printWindow = window.open("", "_blank", "noopener,noreferrer,width=900,height=700")
-    if (!printWindow) return
-
-    const styles = Array.from(document.querySelectorAll("style, link[rel='stylesheet']"))
-      .map((el) => el.outerHTML)
-      .join("\n")
-
-    printWindow.document.write(`<!DOCTYPE html><html><head><title>Druck</title>${styles}
-      <style>
-        body { margin: 0; background: #fff; color: #000; }
-        @media print { body { margin: 0; } }
-      </style>
-    </head><body>${node.innerHTML}</body></html>`)
-    printWindow.document.close()
-    printWindow.focus()
-    // Styles brauchen einen Tick zum Laden
-    window.setTimeout(() => {
-      printWindow.print()
-      printWindow.close()
-    }, 250)
-  }
-
   return (
     <div className="space-y-4">
       <div className="mx-auto max-h-[640px] w-full max-w-[640px] overflow-auto rounded-lg border bg-white shadow-md">
-        <div ref={previewRef} className="bg-white p-2 text-black">
+        <div className="bg-white p-2 text-black">
           {tab === "labels" && <QuoteBagLabels data={data} />}
           {tab === "checkliste" && <QuotePackingChecklist data={data} />}
           {tab === "uebersicht" && <QuoteWarehouseOverview data={data} />}
         </div>
       </div>
-      <Button className="flex w-full items-center gap-2" onClick={handlePrint}>
-        <Printer className="h-4 w-4" />
-        Drucken
+      <Button asChild className="flex w-full items-center gap-2">
+        <a href={`/warenverwaltung/auftraege/${quoteId}/druck/${tab}?autoprint=1`} target="_blank" rel="noopener noreferrer">
+          <Printer className="h-4 w-4" />
+          Drucken
+        </a>
       </Button>
     </div>
   )
 }
 
 export function QuotePackingPrintModal({
-  quoteId: _quoteId,
+  quoteId,
   quoteStatus,
   canPrint,
   packingSheetData,
+  quote,
+  primaryBooking = null,
+  events,
   allocationReady = true,
   open: controlledOpen,
   onOpenChange,
@@ -117,6 +102,7 @@ export function QuotePackingPrintModal({
   }
 
   if (quoteStatus !== "paid") return null
+  const data = open && quote ? buildPackingSheetData(quote, { primaryBooking }, events) : packingSheetData
 
   const dialogBody = (
     <DialogContent className="flex max-h-[92vh] w-[min(100vw-2rem,42rem)] flex-col gap-4 overflow-y-auto sm:max-w-2xl">
@@ -134,7 +120,7 @@ export function QuotePackingPrintModal({
         </p>
       )}
 
-      {!packingSheetData ? (
+      {!data ? (
         <p className="text-sm text-destructive">
           Packdaten konnten nicht geladen werden. Seite neu laden und erneut versuchen.
         </p>
@@ -155,7 +141,7 @@ export function QuotePackingPrintModal({
 
             {PRINT_TABS.map((tab) => (
               <TabsContent key={tab.value} value={tab.value} className="mt-4">
-                <PrintTabPanel tab={tab.value} data={packingSheetData} />
+                <PrintTabPanel tab={tab.value} data={data} quoteId={quoteId} />
               </TabsContent>
             ))}
 

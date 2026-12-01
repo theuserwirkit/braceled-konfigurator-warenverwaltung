@@ -2,16 +2,14 @@
 
 import { useEffect, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
+import dynamic from "next/dynamic"
 import { ArrowLeft, ArrowRight, Check, Loader2, Package, Printer } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
-import { OrderPackingChecklistUi } from "@/components/admin/order-packing-checklist-ui"
 import { QuoteApprovalActions } from "@/components/admin/quote-approval-actions"
 import { QuotePaymentActions } from "@/components/admin/quote-payment-actions"
 import { QuoteFulfillmentWorkflow } from "@/components/admin/quote-fulfillment-workflow"
-import { QuoteWarehouseModal } from "@/components/admin/quote-warehouse-modal"
-import { QuotePackingPrintModal } from "@/components/admin/quote-packing-print-modal"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
 import {
@@ -22,12 +20,15 @@ import {
   type OrderPipelineStepKey,
   type WarehousePipelineContext,
 } from "@/lib/konfigurator/order-pipeline"
-import type { PackingSheetData } from "@/lib/konfigurator/packing-sheet"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { STATUS_LABELS } from "@/lib/konfigurator/quote-status"
 import type { QuoteFulfillmentEvent, QuoteRequest, QuoteStatus } from "@/lib/konfigurator/types"
 import { toast } from "@/hooks/use-toast"
+
+const QuoteWarehouseModal = dynamic(() => import("@/components/admin/quote-warehouse-modal").then((module) => module.QuoteWarehouseModal))
+const QuotePackingPrintModal = dynamic(() => import("@/components/admin/quote-packing-print-modal").then((module) => module.QuotePackingPrintModal))
+const OrderPackingChecklistUi = dynamic(() => import("@/components/admin/order-packing-checklist-ui").then((module) => module.OrderPackingChecklistUi))
 
 const STEP_INTRO: Partial<Record<OrderPipelineStepKey, string>> = {
   material_zuweisen:
@@ -48,8 +49,8 @@ export function QuoteOrderWorkflow({
   stripeConfigured,
   sevdeskConfigured,
   warehouseContext,
+  warehouseBlockMessage,
   warehousePanelProps,
-  packingSheetData,
   emailStepHref,
   offerReview,
 }: {
@@ -61,8 +62,8 @@ export function QuoteOrderWorkflow({
   stripeConfigured: boolean
   sevdeskConfigured: boolean
   warehouseContext: WarehousePipelineContext
+  warehouseBlockMessage: string | null
   warehousePanelProps: QuoteWarehousePanelProps
-  packingSheetData: PackingSheetData | null
   emailStepHref?: string
   offerReview?: ReactNode
 }) {
@@ -261,18 +262,13 @@ export function QuoteOrderWorkflow({
     if (viewKey === "verpackt") {
       return (
         <div className="space-y-4">
-          {packingSheetData ? (
-            <OrderPackingChecklistUi data={packingSheetData} />
-          ) : (
-            <p className="text-sm text-amber-700 dark:text-amber-400">
-              Checkliste verfügbar, sobald die Material-Zuweisung vollständig ist.
-            </p>
-          )}
+          <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
           {userCanAdmin && isViewingCurrent && leadEmail && (
             <QuoteFulfillmentWorkflow
               quote={quote}
               leadEmail={leadEmail}
               events={events}
+              blockMessage={warehouseBlockMessage}
               embedded
               hideAdvanceButtons
             />
@@ -292,6 +288,7 @@ export function QuoteOrderWorkflow({
           quote={quote}
           leadEmail={leadEmail}
           events={events}
+          blockMessage={warehouseBlockMessage}
           embedded
           hideAdvanceButtons={isViewingCurrent}
         />
@@ -311,29 +308,26 @@ export function QuoteOrderWorkflow({
 
   return (
     <>
-      <QuotePackingPrintModal
+      {openPrint && <QuotePackingPrintModal
         quoteId={quote.id}
         quoteStatus={quote.status}
         canPrint={warehousePanelProps.canPrint ?? false}
         allocationReady={warehousePanelProps.allocationReady ?? false}
-        packingSheetData={packingSheetData}
+        quote={quote}
+        primaryBooking={primaryBooking}
+        events={events}
         open={openPrint}
         onOpenChange={setOpenPrint}
         showTrigger={false}
         onConfirmPrint={() => void handleConfirmPrint()}
         confirmingPrint={actionPending}
-      />
+      />}
 
-      {primaryBooking && (
+      {primaryBooking && openMaterial && (
         <QuoteWarehouseModal
           open={openMaterial}
           onOpenChange={setOpenMaterial}
           quoteId={quote.id}
-          requiredMenge={quote.config_json?.menge ?? 0}
-          booking={primaryBooking}
-          bandBatchPools={warehousePanelProps.warehouseData.bandBatchPools}
-          stationInfo={warehousePanelProps.warehouseData.stationInfo}
-          availableBases={warehousePanelProps.warehouseData.availableBases}
         />
       )}
 

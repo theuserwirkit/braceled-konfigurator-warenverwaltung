@@ -175,6 +175,9 @@ export type PackingSheetData = {
   eventChecklistItems: PackingEventChecklistItem[]
 }
 
+export type PackingSheetQuote = Pick<QuoteRequest,
+  "id" | "config_json" | "lead_email" | "fulfillment_status" | "paid_at" | "submitted_at">
+
 function szenarioLabel(value?: string): string | null {
   if (!value) return null
   return SZENARIO_OPTIONS.find((o) => o.value === value)?.label ?? value
@@ -295,8 +298,8 @@ function buildEventChecklistItems(
 }
 
 export function buildPackingSheetData(
-  quote: QuoteRequest,
-  warehouse: QuoteWarehouseData,
+  quote: PackingSheetQuote,
+  warehouse: Pick<QuoteWarehouseData, "primaryBooking">,
   fulfillmentEvents: QuoteFulfillmentEvent[] = [],
 ): PackingSheetData {
   const config = quote.config_json

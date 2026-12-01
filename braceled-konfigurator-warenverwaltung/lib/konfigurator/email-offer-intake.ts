@@ -1,0 +1,302 @@
+import "server-only"
+
+import { z } from "zod"
+import { revalidatePath } from "next/cache"
+import { getDb, withInteractiveTransaction } from "@/lib/db"
+import { checkProductAvailability } from "@/lib/actions/n8n-api"
+import { createQuoteHoldBooking, linkQuoteToBooking } from "@/lib/actions/quote-booking-internal"
+import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
+import { createQuoteWithHold, getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { rechnePreis } from "@/lib/pricing/preis-engine"
+import { forwardedEmailReference } from "./email-offer-reference"
+import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, workdaysUntilEvent } from "./lieferpaket"
+import { checkGroupProgrammingAvailability } from "./group-allocation"
+import { gruppenVerteilungGueltig, normalizeGruppenGroessen } from "./gruppen-config"
+import { resolveKanalanzahlForConfig } from "./resolve-kanalanzahl"
+import { checkStationAvailability } from "./station-availability"
+import { ensureInitialQuoteVersion } from "./quote-versions"
+import {
+  createSevdeskOrderForQuote,
+  downloadSevdeskOfferPdf,
+  findSevdeskOffer,
+  getNextSevdeskOfferNumber,
+} from "./sevdesk-offer"
+import type { QuoteConfig, QuoteRequest } from "./types"
+
+const optionalText = (max: number) => z.string().trim().max(max).nullish()
+
+export const forwardedEmailSchema = z.object({
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  email: z.string().trim().toLowerCase().max(255).pipe(z.email()).nullish(),
+  subject: z.string().trim().max(500),
+  review: z.array(z.string().trim().min(1).max(300)).max(12).default([]),
+  config: z.object({
+    produkt: z.enum(["armband", "textilband"]).nullish(),
+    modus: z.enum(["miete", "kauf"]).nullish(),
+    menge: z.number().int().positive().nullish(),
+    von: z.iso.date().nullish(),
+    bis: z.iso.date().nullish(),
+    land: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/).nullish(),
+    kontaktName: optionalText(200),
+    kontaktFirma: optionalText(200),
+    kontaktTelefon: optionalText(50),
+    kontaktStrasse: optionalText(300),
+    kontaktPlz: optionalText(10),
+    kontaktOrt: optionalText(200),
+    veranstaltungsort: optionalText(500),
+    szenario: optionalText(200),
+    variante: z.enum(["standard", "premium"]).nullish(),
+    station: z.enum(["keine", "eco", "pro"]).nullish(),
+    stationModus: z.enum(["miete", "kauf"]).nullish(),
+    gruppen: z.number().int().min(0).max(20).nullish(),
+    gruppenGroessen: z.array(z.number().int().positive()).max(20).nullish(),
+    druck: z.boolean().nullish(),
+    druckTextilband: z.boolean().nullish(),
+    druckArt: z.enum(["logo", "vollflaechig"]).nullish(),
+    probedruckOption: z.enum(["none", "fotos", "versand"]).nullish(),
+    lieferpaket: z.enum(["regulaer", "express", "eil"]).nullish(),
+    flexRueckgabe: z.boolean().nullish(),
+  }),
+})
+
+type ForwardedEmail = z.infer<typeof forwardedEmailSchema>
+type IntakeStatus = "preparing" | "needs_review" | "ready" | "error"
+
+export async function listOpenEmailOfferIntakes() {
+  const sql = getDb()
+  const rows = await sql`
+    SELECT subject, customer_email,
+      CASE WHEN status = 'preparing' THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
+      quote_id, external_ref, CASE WHEN status = 'preparing' THEN 'error' ELSE status END AS status
+    FROM email_offer_intakes
+    WHERE status IN ('needs_review', 'error')
+      OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes')
+    ORDER BY updated_at DESC LIMIT 25
+  `
+  return rows as {
+    subject: string
+    customer_email: string | null
+    reasons: string[]
+    quote_id: number | null
+    external_ref: string
+    status: "needs_review" | "error"
+  }[]
+}
+
+export async function retryEmailOfferIntake(externalRef: string) {
+  const sql = getDb()
+  const [row] = await sql`
+    SELECT subject, customer_email, extracted_config
+    FROM email_offer_intakes WHERE external_ref = ${externalRef}
+      AND (status = 'error' OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'))
+  `
+  if (!row) return
+  const input = forwardedEmailSchema.safeParse({
+    fingerprint: externalRef.split(":").at(-1),
+    subject: row.subject,
+    email: row.customer_email,
+    config: row.extracted_config,
+  })
+  if (input.success) await importForwardedEmail(input.data)
+}
+
+function configurationFromEmail(input: ForwardedEmail): { config: QuoteConfig } | { reasons: string[] } {
+  const raw = input.config
+  const { produkt, modus, menge, land } = raw
+  const reasons = [...input.review]
+  if (!input.email) reasons.push("Die ursprüngliche Kundenadresse fehlt.")
+  if (!produkt) reasons.push("Das gewünschte LED-Armband ist unklar.")
+  if (!modus) reasons.push("Kauf oder Miete klären.")
+  if (!menge) reasons.push("Stückzahl klären.")
+  if (land && land !== "DE") reasons.push("Lieferung außerhalb Deutschlands manuell kalkulieren.")
+  if ((modus === "miete" || raw.stationModus === "miete" || raw.station === "pro") && !raw.von) {
+    reasons.push("Eventtermin für die Mietanfrage klären.")
+  }
+  if (raw.bis && (!raw.von || raw.bis < raw.von)) reasons.push("Eventzeitraum prüfen.")
+
+  const lieferpaket = raw.lieferpaket ?? "regulaer"
+  const days = raw.von ? workdaysUntilEvent(raw.von) : null
+  if (days !== null && !isLieferpaketAllowed(lieferpaket, days)) {
+    reasons.push("Das gewünschte Lieferpaket hat zu wenig Vorlauf.")
+  }
+  if (raw.flexRueckgabe && (days === null || !isFlexRueckgabeAllowed(days, lieferpaket))) {
+    reasons.push("Termin und Lieferpaket für Flex-Rückgabe prüfen.")
+  }
+  if (raw.gruppenGroessen?.length && (
+    raw.gruppenGroessen.length !== raw.gruppen || !gruppenVerteilungGueltig(raw.gruppenGroessen, menge ?? 0)
+  )) {
+    reasons.push("Gruppengrößen und Gesamtmenge passen nicht zusammen.")
+  }
+  if (reasons.length || !produkt || !modus || !menge) return { reasons }
+
+  return {
+    config: {
+      produkt, modus, menge,
+      land: land ?? "DE",
+      kontaktName: raw.kontaktName || undefined,
+      kontaktFirma: raw.kontaktFirma || undefined,
+      kontaktTelefon: raw.kontaktTelefon || undefined,
+      kontaktStrasse: raw.kontaktStrasse || undefined,
+      kontaktPlz: raw.kontaktPlz || undefined,
+      kontaktOrt: raw.kontaktOrt || undefined,
+      technikerAdresse: raw.veranstaltungsort || undefined,
+      szenario: raw.szenario || undefined,
+      variante: raw.variante ?? "standard",
+      von: raw.von ?? undefined,
+      bis: raw.bis ?? raw.von ?? undefined,
+      station: raw.station ?? "keine",
+      stationModus: raw.stationModus ?? (raw.station === "pro" ? "miete" : modus),
+      gruppen: raw.gruppen ?? 0,
+      gruppenGroessen: raw.gruppenGroessen ?? undefined,
+      druck: raw.druck ?? false,
+      druckTextilband: raw.druckTextilband ?? false,
+      druckArt: raw.druckArt ?? undefined,
+      probedruckOption: raw.probedruckOption ?? "none",
+      ...applyLieferpaket(lieferpaket, raw.flexRueckgabe ?? false),
+    },
+  }
+}
+
+async function getAvailabilityProblem(config: QuoteConfig) {
+  if (!config.von) return null
+  const [product, station, groups] = await Promise.all([
+    checkProductAvailability({
+      produkt: config.produkt, modus: config.modus, menge: config.menge,
+      von: config.von, bis: config.bis, kanalanzahl: config.kanalanzahl,
+    }),
+    config.station === "keine" ? null : checkStationAvailability({
+      station: config.station, stationModus: config.stationModus, kanalanzahl: config.kanalanzahl,
+      von: config.von, bis: config.bis,
+    }),
+    config.gruppen === 0 ? null : checkGroupProgrammingAvailability({
+      von: config.von, bis: config.bis, kanalanzahl: config.kanalanzahl,
+      produkt: config.produkt, gruppenGroessen: normalizeGruppenGroessen(config),
+    }),
+  ])
+  if (!product.verfuegbar) return "Der Bestand reicht zum gewünschten Termin nicht aus."
+  if (station && (!station.verfuegbar || station.bestand == null)) return "Verfügbarkeit der Basisstation prüfen."
+  if (groups && !groups.verfuegbar) return "Verfügbarkeit der gewünschten Gruppenprogrammierung prüfen."
+  return null
+}
+
+async function prepareEmailOfferPdf(quote: QuoteRequest) {
+  if (quote.sevdesk_order_id && quote.offer_pdf_filename) return
+
+  const sql = getDb()
+  const orderId = quote.sevdesk_order_id ?? await withInteractiveTransaction(async (query) => {
+    await query("SELECT pg_advisory_xact_lock(hashtextextended('braceled-sevdesk-offer-number', 0))")
+    let orderNumber = quote.sevdesk_order_number
+    let order
+    if (orderNumber) {
+      const existing = await findSevdeskOffer(orderNumber, quote.id)
+      if (existing.order) {
+        order = { orderId: String(existing.order.id), orderNumber: existing.order.orderNumber }
+      } else if (existing.numberTaken) {
+        orderNumber = null
+      }
+    }
+    if (!order) {
+      orderNumber ??= await getNextSevdeskOfferNumber()
+      // Die Nummer bleibt auch dann gespeichert, wenn sevDesk antwortet, die Antwort aber hier nicht ankommt.
+      await sql`UPDATE quote_requests SET sevdesk_order_number = ${orderNumber} WHERE id = ${quote.id}`
+      order = await createSevdeskOrderForQuote(quote, orderNumber)
+    }
+    await sql`
+      UPDATE quote_requests SET sevdesk_order_id = ${order.orderId}, sevdesk_order_number = ${order.orderNumber}
+      WHERE id = ${quote.id}
+    `
+    return order.orderId
+  })
+  const pdf = await downloadSevdeskOfferPdf(orderId, true)
+  await sql`
+    UPDATE quote_requests SET offer_pdf_filename = ${pdf.filename}, offer_pdf_data = ${pdf.pdfBuffer},
+      offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
+    WHERE id = ${quote.id}
+  `
+}
+
+export async function importForwardedEmail(input: ForwardedEmail) {
+  const externalRef = forwardedEmailReference(input.fingerprint)
+  const sql = getDb()
+  return withInteractiveTransaction(async (query) => {
+    const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [externalRef])
+    if (!lock?.acquired) return { status: "busy" as const }
+
+    const [existingIntake] = await sql`
+      SELECT status, quote_id FROM email_offer_intakes WHERE external_ref = ${externalRef}
+    `
+    if (existingIntake?.status === "ready") return { status: "ready" as const, quoteId: existingIntake.quote_id as number | null }
+
+    await sql`
+      INSERT INTO email_offer_intakes (external_ref, subject, customer_email, extracted_config)
+      VALUES (${externalRef}, ${input.subject}, ${input.email ?? null}, ${JSON.stringify(input.config)})
+      ON CONFLICT (external_ref) DO UPDATE SET subject = EXCLUDED.subject, customer_email = EXCLUDED.customer_email,
+        extracted_config = EXCLUDED.extracted_config, status = 'preparing', updated_at = NOW()
+    `
+
+    let quoteId: number | undefined
+    async function finish(status: IntakeStatus, reasons: string[] = []) {
+      await sql`
+        UPDATE email_offer_intakes SET status = ${status}, reasons = ${reasons},
+          quote_id = ${quoteId ?? null}, updated_at = NOW()
+        WHERE external_ref = ${externalRef}
+      `
+      revalidatePath("/warenverwaltung/auftraege")
+      if (quoteId) revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      return { status, quoteId, reasons }
+    }
+
+    try {
+      const [existingQuote] = await sql`
+        SELECT id FROM quote_requests WHERE source = 'n8n_email' AND external_ref = ${externalRef}
+      `
+      quoteId = existingQuote ? Number(existingQuote.id) : undefined
+      let quote = quoteId ? await getQuoteByIdInternal(quoteId) : null
+      if (!quote) {
+        const mapped = configurationFromEmail(input)
+        if ("reasons" in mapped) return finish("needs_review", mapped.reasons)
+        const config = mapped.config
+        const price = rechnePreis(config)
+        if (!price.gueltig) return finish("needs_review", price.fehler)
+        config.kanalanzahl = await resolveKanalanzahlForConfig(config)
+        const problem = await getAvailabilityProblem(config)
+        if (problem) return finish("needs_review", [problem])
+
+        const lead = await getOrCreateVerifiedLeadForEmail(input.email!)
+        const result = await createQuoteWithHold({
+          leadId: lead.id, config, price, source: "n8n_email", externalRef,
+          notes: input.subject ? `Weitergeleitete Anfrage · ${input.subject}` : "Weitergeleitete Anfrage",
+          sendCustomerEmail: false, skipNotifications: true,
+        })
+        quoteId = result.quoteId
+        quote = quoteId ? await getQuoteByIdInternal(quoteId) : null
+      }
+      if (!quote) throw new Error("Anfrage konnte nicht geladen werden.")
+      if (quote.archived_at || quote.status !== "submitted") {
+        return finish(quote.offer_pdf_filename && quote.sevdesk_order_id ? "ready" : "needs_review",
+          ["Der Vorgang wurde inzwischen bearbeitet."])
+      }
+      await ensureInitialQuoteVersion({
+        quoteRequestId: quote.id, config: quote.config_json, price: quote.price_snapshot_json, changedBy: "customer",
+      })
+      if (quote.config_json.modus === "miete" && !quote.booking_id) {
+        const [savedHold] = await sql`
+          SELECT id FROM bookings WHERE bemerkung = ${`n8n: Auftrag #${quote.id}`}
+            AND status = 'ANFRAGE' AND booking_type = 'MIETE_AUSGABE' LIMIT 1
+        `
+        const hold = savedHold
+          ? { success: true, bookingId: Number(savedHold.id) }
+          : await createQuoteHoldBooking(quote.id, quote.config_json, quote.lead_email ?? undefined)
+        if (!hold.success || !hold.bookingId) {
+          return finish("needs_review", [hold.error || "Für die Miete konnte kein Bestand vorgemerkt werden."])
+        }
+        await linkQuoteToBooking(quote.id, hold.bookingId)
+      }
+      await prepareEmailOfferPdf(quote)
+      return finish("ready")
+    } catch (error) {
+      console.error("Forwarded email offer failed:", quoteId, error instanceof Error ? error.name : "Unknown error")
+      return finish("error", ["Angebot oder PDF konnte nicht fertiggestellt werden. Der Import kann wiederholt werden."])
+    }
+  })
+}

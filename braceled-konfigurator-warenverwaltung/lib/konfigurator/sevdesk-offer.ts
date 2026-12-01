@@ -17,6 +17,7 @@ import { formatVersandCarrierPhrase } from "@/lib/konfigurator/versand-dienstlei
 import { isSevdeskConfigured, sevdeskJson } from "@/lib/konfigurator/sevdesk"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
+import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 
 const CUSTOMER_CATEGORY_ID = 3
 const DEFAULT_UNITY_ID = 1
@@ -37,20 +38,15 @@ type OrderPosPayload = {
   text?: string
 }
 
+type SevdeskOrderRef = { id: string; orderNumber: string; customerInternalNote?: string }
+
 type SaveOrderResponse = {
   objects: {
-    order: { id: string; orderNumber: string }
+    order: SevdeskOrderRef
   }
 }
 
-type PdfResponse = {
-  objects: {
-    filename: string
-    mimetype: string
-    base64Encoded: boolean
-    content: string
-  }
-}
+type PdfResponse = { filename?: string; content?: string }
 
 export type SevdeskOfferResult = {
   orderId: string
@@ -121,8 +117,14 @@ function buildOrderAddress(quote: QuoteRequest): string {
   if (name) lines.push(name)
   if (!firma && !name) lines.push("Kunde Wristlink")
 
-  const ort = config.technikerAdresse?.trim()
-  if (ort) lines.push(ort)
+  if (isForwardedEmailReference(quote.external_ref)) {
+    const street = config.kontaktStrasse?.trim()
+    const city = [config.kontaktPlz?.trim(), config.kontaktOrt?.trim()].filter(Boolean).join(" ")
+    if (street) lines.push(street)
+    if (city) lines.push(city)
+  } else if (config.technikerAdresse?.trim()) {
+    lines.push(config.technikerAdresse.trim())
+  }
 
   lines.push("Deutschland")
   return lines.join("\n")
@@ -265,12 +267,14 @@ function buildHeadText(quote: QuoteRequest): string {
   const blocks: string[] = [
     htmlParagraph("Sehr geehrte Damen und Herren,"),
     htmlParagraph(
-      "vielen Dank für Ihre Anfrage über den WIRKUNG Wristlink Konfigurator. Gerne unterbreiten wir Ihnen folgendes Angebot.",
+      isForwardedEmailReference(quote.external_ref)
+        ? "Vielen Dank für Ihre Anfrage. Gerne unterbreiten wir Ihnen folgendes Angebot."
+        : "vielen Dank für Ihre Anfrage über den WIRKUNG Wristlink Konfigurator. Gerne unterbreiten wir Ihnen folgendes Angebot.",
     ),
     htmlParagraph(`Anfrage-Nr.: #${quote.id}`),
   ]
 
-  if (quote.public_token) {
+  if (quote.public_token && !isForwardedEmailReference(quote.external_ref)) {
     blocks.push(htmlParagraph(`Referenz: ${quote.public_token}`))
   }
 
@@ -435,26 +439,46 @@ async function resolveContactPersonId(): Promise<number> {
   return Number(first)
 }
 
-async function getNextOrderNumber(): Promise<string> {
+export async function getNextSevdeskOfferNumber(): Promise<string> {
   const data = await sevdeskJson<{ objects: string }>(
     "Order/Factory/getNextOrderNumber?orderType=AN",
   )
   return String(data.objects)
 }
 
-async function downloadOrderPdf(orderId: string): Promise<{ filename: string; pdfBuffer: Buffer }> {
-  const data = await sevdeskJson<PdfResponse>(`Order/${orderId}/getPdf`)
-  const pdf = data.objects
+export async function findSevdeskOffer(orderNumber: string, quoteId: number) {
+  const query = new URLSearchParams({ orderNumber, orderType: "AN" })
+  const data = await sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order?${query}`)
+  const order = data.objects.find((order) => order.customerInternalNote === `Wristlink Auftrag #${quoteId}`)
+  return { order, numberTaken: data.objects.length > 0 }
+}
+
+export async function downloadSevdeskOfferPdf(orderId: string, preventSendBy = false) {
+  const suffix = preventSendBy ? "?preventSendBy=true" : ""
+  const data = await sevdeskJson<PdfResponse & { objects?: PdfResponse }>(`Order/${orderId}/getPdf${suffix}`)
+  const pdf = data.objects ?? data
   if (!pdf?.content) throw new Error("sevDesk PDF konnte nicht geladen werden")
+  const pdfBuffer = Buffer.from(pdf.content, "base64")
+  if (pdfBuffer.subarray(0, 5).toString() !== "%PDF-") {
+    throw new Error("sevDesk hat keine gültige PDF geliefert")
+  }
   return {
     filename: pdf.filename || `Angebot-${orderId}.pdf`,
-    pdfBuffer: Buffer.from(pdf.content, "base64"),
+    pdfBuffer,
   }
 }
 
-export async function createSevdeskOfferForQuote(
+export async function markSevdeskOfferAsEmailed(orderId: string) {
+  await sevdeskJson(`Order/${orderId}/sendBy`, {
+    method: "PUT",
+    body: JSON.stringify({ sendType: "VM", sendDraft: false }),
+  })
+}
+
+export async function createSevdeskOrderForQuote(
   quote: QuoteRequest,
-): Promise<SevdeskOfferResult> {
+  requestedOrderNumber?: string,
+): Promise<{ orderId: string; orderNumber: string }> {
   if (!isSevdeskConfigured()) {
     throw new Error("SEVDESK_API_TOKEN nicht gesetzt")
   }
@@ -471,7 +495,7 @@ export async function createSevdeskOfferForQuote(
   const [contactId, contactPersonId, orderNumber] = await Promise.all([
     resolveContactId(quote),
     resolveContactPersonId(),
-    getNextOrderNumber(),
+      requestedOrderNumber ?? getNextSevdeskOfferNumber(),
   ])
 
   const orderDate = new Date().toLocaleDateString("de-DE")
@@ -513,11 +537,14 @@ export async function createSevdeskOfferForQuote(
   const savedOrderNumber = saved.objects?.order?.orderNumber || orderNumber
   if (!orderId) throw new Error("sevDesk Angebot wurde nicht erstellt")
 
-  const pdf = await downloadOrderPdf(orderId)
+  return { orderId: String(orderId), orderNumber: savedOrderNumber }
+}
 
+export async function createSevdeskOfferForQuote(quote: QuoteRequest): Promise<SevdeskOfferResult> {
+  const order = await createSevdeskOrderForQuote(quote)
+  const pdf = await downloadSevdeskOfferPdf(order.orderId)
   return {
-    orderId,
-    orderNumber: savedOrderNumber,
+    ...order,
     pdfFilename: pdf.filename,
     pdfBuffer: pdf.pdfBuffer,
   }

@@ -43,12 +43,13 @@ export async function sendTemplatedEmail(params: {
   subject: string
   text: string
   attachments?: EmailAttachment[]
+  idempotencyKey?: string
 }): Promise<{ success: boolean; error?: string }> {
   try {
     const resend = getResend()
     const globalCc = await getGlobalCcEmail()
     const cc = resolveCcRecipients(params.email, globalCc)
-    await resend.emails.send({
+    const { error } = await resend.emails.send({
       from: getFromEmail(),
       to: params.email,
       ...(cc ? { cc } : {}),
@@ -58,7 +59,8 @@ export async function sendTemplatedEmail(params: {
         filename: a.filename,
         content: a.content,
       })),
-    })
+    }, params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined)
+    if (error) throw new Error(error.message)
     return { success: true }
   } catch (e) {
     console.error("Email send failed:", e)
@@ -72,6 +74,7 @@ export async function sendFromTemplateKey(params: {
   quote: QuoteRequest
   extraVars?: TemplateVars
   attachments?: EmailAttachment[]
+  idempotencyKey?: string
 }): Promise<{ success: boolean; error?: string }> {
   const template = await getEmailTemplateByKey(params.templateKey)
   if (!template) {
@@ -82,6 +85,7 @@ export async function sendFromTemplateKey(params: {
     email: params.email,
     subject: renderTemplateText(template.subject, vars),
     attachments: params.attachments,
+    idempotencyKey: params.idempotencyKey,
     text: renderTemplateText(template.body, vars),
   })
 }
@@ -171,12 +175,14 @@ export async function sendCustomerApprovedEmail(params: {
   quote: QuoteRequest
   paymentMode: OfferPaymentMode
   attachments?: EmailAttachment[]
+  idempotencyKey?: string
 }): Promise<{ success: boolean; error?: string }> {
   return sendFromTemplateKey({
     templateKey: params.paymentMode === "stripe" ? "quote_approved_stripe" : "quote_approved_manual",
     email: params.email,
     quote: params.quote,
     attachments: params.attachments,
+    idempotencyKey: params.idempotencyKey,
   })
 }
 

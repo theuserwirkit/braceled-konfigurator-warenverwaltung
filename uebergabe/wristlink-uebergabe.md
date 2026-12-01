@@ -1,5 +1,15 @@
 # Projekt-Übergabe: WIRKUNG Wristlink – Anfrage- & Angebots-Automation
 
+## Weitergeleitete LED-Armband-Anfragen
+
+Der aktuelle Workflow liest ausgewählte Weiterleitungen per Gmail. Der Originalkopf liefert die Kundenadresse. n8n übergibt die extrahierten Felder und eine Referenz der Originalmail an `POST /api/quote-requests/email`. BraceLED prüft Verfügbarkeit und Preis, erstellt das sevDesk-Angebot im Status Entwurf und legt das PDF am Vorgang ab. Die Kundenmail mit PDF wird in der Warenverwaltung über **Angebot an Kunden schicken** freigegeben. Klärfälle und fehlgeschlagene Importe erscheinen unter **E-Mail-Anfragen zur Klärung**.
+
+Den vorhandenen Workflow mit `node configure-n8n.mjs` prüfen. Das Skript verwendet `N8N_API_KEY` aus der Prozessumgebung und zeigt die Namen der im Workflow referenzierten Gmail-, BraceLED- und Anthropic-Credentials. `N8N_FORWARD_TO` ist die Adresse im Empfängerfeld der Weiterleitung. In `N8N_FORWARDERS` stehen die internen Absender als kommaseparierte Liste. `node configure-n8n.mjs --apply` speichert die Aktualisierung am bestehenden Workflow. Danach die Version in n8n veröffentlichen.
+
+Vor der Veröffentlichung Migration `33-email-offer-intake.sql` und Backend ausrollen und den Ablauf mit einer eigenen Testweiterleitung prüfen. Eine vollständige Weiterleitung soll genau einen Entwurf erzeugen. Eine Weiterleitung ohne Originalabsender oder Eventdatum bei Miete soll in der Klärliste erscheinen. Kontrollieren, dass die Kundenmail erst beim Freigabeklick an die Adresse der Originalmail geht und das gespeicherte PDF enthält.
+
+Die Abschnitte zum früheren Sheets-Prototyp dokumentieren den historischen Stand.
+
 Dieses Dokument übergibt den aktuellen Stand an eine weiterarbeitende KI. Es gibt drei zugehörige Dateien (siehe Abschnitt 2). Sprache des Projekts: Deutsch.
 
 ---

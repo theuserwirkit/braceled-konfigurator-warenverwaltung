@@ -24,6 +24,7 @@ import {
 } from "@/lib/konfigurator/order-pipeline"
 import type { PackingSheetData } from "@/lib/konfigurator/packing-sheet"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
+import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { STATUS_LABELS } from "@/lib/konfigurator/quote-status"
 import type { QuoteFulfillmentEvent, QuoteRequest, QuoteStatus } from "@/lib/konfigurator/types"
 import { toast } from "@/hooks/use-toast"
@@ -178,6 +179,7 @@ export function QuoteOrderWorkflow({
           quoteId={quote.id}
           status={quote.status}
           source={quote.source}
+          forwardedEmail={isForwardedEmailReference(quote.external_ref)}
           stripeConfigured={stripeConfigured}
           offerPdfFilename={quote.offer_pdf_filename}
           sevdeskConfigured={sevdeskConfigured}

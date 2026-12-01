@@ -3,7 +3,7 @@ import "server-only"
 import { randomUUID } from "crypto"
 import { after } from "next/server"
 import { revalidatePath } from "next/cache"
-import { getDb } from "@/lib/db"
+import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import {
   createQuoteHoldBooking,
@@ -71,6 +71,8 @@ import { priceSnapshotSchema, quoteConfigSchema, formatZodError } from "@/lib/ap
 import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import { asIsoString } from "@/lib/utils/date"
+import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { markSevdeskOfferAsEmailed } from "@/lib/konfigurator/sevdesk-offer"
 export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
   const { offer_pdf_data: _pdf, offer_pdf_mime_type: _mime, ...safeRow } = row
   return {
@@ -525,21 +527,30 @@ export async function updateQuoteByPublicToken(input: {
   }
 }
 
-function scheduleApprovalCustomerEmail(params: {
+export async function sendApprovalCustomerEmail(params: {
   quoteId: number
   email: string
   quote: QuoteRequest
   paymentMode: OfferPaymentMode
+  idempotencyKey?: string
 }) {
+  const pdf = await getQuoteOfferPdfForEmail(params.quoteId)
+  if (params.idempotencyKey && !pdf) {
+    return { success: false, error: "Angebots-PDF fehlt" }
+  }
+  return sendCustomerApprovedEmail({
+    email: params.email,
+    quote: params.quote,
+    paymentMode: params.paymentMode,
+    attachments: pdf ? [{ filename: pdf.filename, content: pdf.data }] : undefined,
+    idempotencyKey: params.idempotencyKey,
+  })
+}
+
+function scheduleApprovalCustomerEmail(params: Parameters<typeof sendApprovalCustomerEmail>[0]) {
   after(async () => {
     try {
-      const pdf = await getQuoteOfferPdfForEmail(params.quoteId)
-      const mailResult = await sendCustomerApprovedEmail({
-        email: params.email,
-        quote: params.quote,
-        paymentMode: params.paymentMode,
-        attachments: pdf ? [{ filename: pdf.filename, content: pdf.data }] : undefined,
-      })
+      const mailResult = await sendApprovalCustomerEmail(params)
       if (!mailResult.success) {
         console.error("Approval email failed:", mailResult.error)
       }
@@ -578,6 +589,49 @@ async function revalidateAvailability(quote: QuoteRequest): Promise<string | nul
   return null
 }
 
+async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, paymentMode: OfferPaymentMode) {
+  const orderId = quote.sevdesk_order_id
+  if (!orderId || !quote.offer_pdf_filename) {
+    return { success: false, error: "Das sevDesk-Angebots-PDF muss vor der Freigabe fertig sein." }
+  }
+
+  const expiresAt = computeOfferExpiry().toISOString()
+  try {
+    const approved = await withInteractiveTransaction(async (query) => {
+      const [updated] = await query(`
+        UPDATE quote_requests SET status = 'approved', approved_at = NOW(), offer_payment_mode = $2,
+          expires_at = $3, updated_at = NOW()
+        WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
+          AND sevdesk_order_id = $4 AND offer_pdf_filename = $5 AND offer_pdf_data IS NOT NULL
+        RETURNING id
+      `, [quote.id, paymentMode, expiresAt, orderId, quote.offer_pdf_filename])
+      if (!updated) return false
+
+      const mail = await sendApprovalCustomerEmail({
+        quoteId: quote.id, email, paymentMode,
+        quote: { ...quote, status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
+        idempotencyKey: `braceled-forwarded-offer/${quote.id}/${orderId}`,
+      })
+      if (!mail.success) throw new Error("Angebotsmail konnte nicht versendet werden.")
+      return true
+    })
+    if (!approved) return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
+  } catch (error) {
+    return { success: false, error: toSafeErrorMessage(error, "approveForwardedEmailOffer") }
+  }
+
+  after(async () => {
+    try {
+      await markSevdeskOfferAsEmailed(orderId)
+    } catch {
+      console.error("sevDesk-Versandstatus konnte nicht aktualisiert werden:", quote.id)
+    }
+  })
+  revalidatePath("/warenverwaltung/auftraege")
+  revalidatePath(`/warenverwaltung/auftraege/${quote.id}`)
+  return { success: true }
+}
+
 export async function approveQuoteRequest(
   quoteId: number,
   options?: { skipStripe?: boolean },
@@ -596,6 +650,11 @@ export async function approveQuoteRequest(
     if (!lead) return { success: false, error: "Lead nicht gefunden" }
 
     const sql = getDb()
+
+    if (quote.source === "n8n_email" && isForwardedEmailReference(quote.external_ref)) {
+      const paymentMode = !options?.skipStripe && isStripeConfigured() ? "stripe" : "manual"
+      return approveForwardedEmailOffer(quote, lead.email, paymentMode)
+    }
 
     if (quote.source === "n8n_email") {
       await sql`

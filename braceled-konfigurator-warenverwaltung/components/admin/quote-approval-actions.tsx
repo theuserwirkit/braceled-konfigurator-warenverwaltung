@@ -30,6 +30,7 @@ export function QuoteApprovalActions({
   quoteId,
   status,
   source,
+  forwardedEmail = false,
   stripeConfigured,
   offerPdfFilename,
   sevdeskConfigured = false,
@@ -39,6 +40,7 @@ export function QuoteApprovalActions({
   quoteId: number
   status: QuoteStatus
   source: QuoteSource
+  forwardedEmail?: boolean
   stripeConfigured: boolean
   offerPdfFilename?: string | null
   sevdeskConfigured?: boolean
@@ -56,11 +58,13 @@ export function QuoteApprovalActions({
   const [rejectPreview, setRejectPreview] = useState<{ subject: string; body: string } | null>(null)
 
   const skipStripe = paymentMode === "manual"
+  const isLegacyEmail = source === "n8n_email" && !forwardedEmail
+  const needsImportPdf = forwardedEmail && (!offerPdfFilename || !sevdeskOrderNumber)
 
   const loadPreviews = useCallback(async () => {
     if (status !== "submitted") return
     const approveKey =
-      source === "n8n_email"
+      isLegacyEmail
         ? null
         : skipStripe || !stripeConfigured
           ? "quote_approved_manual"
@@ -75,7 +79,7 @@ export function QuoteApprovalActions({
       reason: getRejectionMessage(reasonId),
     })
     setRejectPreview(rejected)
-  }, [quoteId, reasonId, skipStripe, source, status, stripeConfigured])
+  }, [quoteId, reasonId, skipStripe, isLegacyEmail, status, stripeConfigured])
 
   useEffect(() => {
     void loadPreviews()
@@ -88,7 +92,7 @@ export function QuoteApprovalActions({
     setError(null)
     try {
       const result = await adminApproveQuote(quoteId, {
-        skipStripe: source === "konfigurator" ? skipStripe : undefined,
+        skipStripe: source === "konfigurator" || forwardedEmail ? skipStripe : undefined,
       })
       if (!result.success) {
         setError(result.error || "Fehler")
@@ -165,13 +169,13 @@ export function QuoteApprovalActions({
           <CardTitle className="text-lg text-emerald-800 dark:text-emerald-200">Angebot versenden</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          {source !== "n8n_email" && (
+          {!isLegacyEmail && (
             <p className="text-sm text-muted-foreground">
               Der Kunde erhält das Angebot und kann es auf seiner Angebotsseite annehmen (AGB-Bestätigung).
               Erst danach wird bezahlt. Die Reservierung läuft nach 7 Tagen ohne Annahme ab.
             </p>
           )}
-          {source === "konfigurator" && (
+          {(source === "konfigurator" || forwardedEmail) && (
             <div className="space-y-2">
               <Label>Zahlungsart nach Annahme</Label>
               <Select
@@ -192,17 +196,36 @@ export function QuoteApprovalActions({
             </div>
           )}
 
-          <QuoteOfferPdfUpload
-            quoteId={quoteId}
-            filename={offerPdfFilename ?? null}
-            sevdeskConfigured={sevdeskConfigured}
-            sevdeskOrderNumber={sevdeskOrderNumber}
-          />
+          {forwardedEmail ? (
+            offerPdfFilename && (
+              <div className="space-y-1 rounded-md border p-3 text-sm">
+                <p>sevDesk-Angebot {sevdeskOrderNumber}</p>
+                <a
+                  href={`/api/admin/quotes/${quoteId}/offer-pdf`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary underline"
+                >
+                  {offerPdfFilename}
+                </a>
+              </div>
+            )
+          ) : (
+            <QuoteOfferPdfUpload
+              quoteId={quoteId}
+              filename={offerPdfFilename ?? null}
+              sevdeskConfigured={sevdeskConfigured}
+              sevdeskOrderNumber={sevdeskOrderNumber}
+            />
+          )}
 
-          {source === "n8n_email" && (
+          {isLegacyEmail && (
             <p className="text-sm text-muted-foreground">
               Der Angebotstext aus den Notizen wird per E-Mail versendet.
             </p>
+          )}
+          {needsImportPdf && (
+            <p className="text-sm text-muted-foreground">Das sevDesk-PDF muss vor der Freigabe fertig sein.</p>
           )}
           {approvePreview && (
             <div className="space-y-2">
@@ -210,7 +233,7 @@ export function QuoteApprovalActions({
               <EmailPreview subject={approvePreview.subject} body={approvePreview.body} />
             </div>
           )}
-          <Button onClick={handleApprove} disabled={loading !== null} className="w-full sm:w-auto">
+          <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf} className="w-full sm:w-auto">
             {loading === "approve" ? <Loader2 className="h-4 w-4 animate-spin" /> : approveLabel}
           </Button>
         </CardContent>
@@ -236,7 +259,7 @@ export function QuoteApprovalActions({
               </SelectContent>
             </Select>
           </div>
-          {rejectPreview && source === "konfigurator" && (
+          {rejectPreview && (source === "konfigurator" || forwardedEmail) && (
             <div className="space-y-2">
               <Label>Vorschau Ablehnungs-Mail</Label>
               <EmailPreview subject={rejectPreview.subject} body={rejectPreview.body} />

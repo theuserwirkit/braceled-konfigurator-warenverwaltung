@@ -1,4 +1,5 @@
 import Link from "next/link"
+import { Suspense } from "react"
 import { redirect } from "next/navigation"
 import { isAuthenticated, getUser, canAdmin } from "@/lib/auth"
 import { expireStaleQuotes } from "@/lib/quotes-internal"
@@ -6,6 +7,7 @@ import { getQuoteRequestStats, listPriorityFulfillmentOrders, listQuoteRequests 
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { QuotesListPanel } from "@/components/dashboard/quotes-list-panel"
 import { Button } from "@/components/ui/button"
+import { EmailOfferReview } from "@/components/admin/email-offer-review"
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
 export const dynamic = "force-dynamic"
@@ -57,6 +59,11 @@ export default async function AuftraegePage({
         </Button>
       }
     >
+      {userCanAdmin && !showArchived && (
+        <Suspense fallback={null}>
+          <EmailOfferReview />
+        </Suspense>
+      )}
       <QuotesListPanel
         quotes={quotes}
         stats={stats}

@@ -3,6 +3,7 @@ import { unauthorizedResponse, verifyApiKey } from "@/lib/api-auth"
 import { createExternalQuoteRequest, type ExternalQuoteInput } from "@/lib/quotes-internal"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { checkN8nApiRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
+import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 
 export const dynamic = "force-dynamic"
 
@@ -17,6 +18,10 @@ export async function POST(request: NextRequest) {
     body = await request.json()
   } catch {
     return Response.json({ error: "Ungültiger JSON-Body" }, { status: 400 })
+  }
+
+  if (typeof body?.external_ref === "string" && isForwardedEmailReference(body.external_ref)) {
+    return Response.json({ error: "Für weitergeleitete Anfragen gilt /api/quote-requests/email." }, { status: 400 })
   }
 
   if (!body.email || !body.config?.produkt || !body.config?.modus || !body.config?.menge) {

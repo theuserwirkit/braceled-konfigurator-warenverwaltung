@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { createSevdeskOfferForQuote } from "@/lib/konfigurator/sevdesk-offer"
+import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 
 async function saveSevdeskOfferToQuote(
   quoteId: number,
@@ -39,6 +40,9 @@ async function buildSevdeskOfferForQuoteId(
 
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
+  if (quote.status === "submitted" && isForwardedEmailReference(quote.external_ref)) {
+    return { success: false, error: "Das sevDesk-PDF wird über den E-Mail-Import erstellt." }
+  }
 
   if (quote.sevdesk_order_id && !options?.allowExisting) {
     return {

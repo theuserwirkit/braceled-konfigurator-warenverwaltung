@@ -80,7 +80,7 @@ function parseExtraction(response, forward) {
   }
 }
 
-const settingsMarker = 'const mailboxSettings = {"mailbox":"","forwarders":[]}'
+const settingsMarker = 'const mailboxSettings = {"mailbox":"","forwarders":[],"forwarderDomains":[]}'
 
 function code(id, name, position, jsCode, mode) {
   return { parameters: { mode, jsCode }, id, name, type: "n8n-nodes-base.code", typeVersion: 2, position }

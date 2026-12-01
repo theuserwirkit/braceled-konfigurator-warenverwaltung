@@ -54,9 +54,14 @@ try {
     const mailbox = (process.env.N8N_FORWARD_TO || "").trim().toLowerCase()
     const forwarders = [...new Set((process.env.N8N_FORWARDERS || "").split(",")
       .map((value) => value.trim().toLowerCase()).filter(Boolean))]
+    const forwarderDomains = [...new Set((process.env.N8N_FORWARDER_DOMAINS || "wirkung-digital.de").split(",")
+      .map((value) => value.trim().toLowerCase()).filter(Boolean))]
     const addressPattern = /^[a-z0-9._+'-]+@[a-z0-9.-]+\.[a-z]{2,}$/i
-    if (!addressPattern.test(mailbox) || !forwarders.length || forwarders.some((value) => !addressPattern.test(value))) {
-      throw new Error("N8N_FORWARD_TO und N8N_FORWARDERS als gültige E-Mail-Adressen setzen.")
+    const domainPattern = /^[a-z0-9.-]+\.[a-z]{2,}$/i
+    if (!addressPattern.test(mailbox) || !(forwarders.length || forwarderDomains.length) ||
+        forwarders.some((value) => !addressPattern.test(value)) ||
+        forwarderDomains.some((value) => !domainPattern.test(value))) {
+      throw new Error("N8N_FORWARD_TO und erlaubte Absender oder Absender-Domains müssen gültig sein.")
     }
 
     const path = new URL("./wristlink-n8n-workflow.json", import.meta.url)
@@ -66,11 +71,11 @@ try {
     const kiNode = nodes.find((node) => node.name === "KI: Klassifizieren")
     const importNode = nodes.find((node) => node.name === "Anfrage anlegen")
     gmailNode.parameters.filters.q = "in:inbox to:" + mailbox + " {" +
-      forwarders.map((email) => "from:" + email).join(" ") + "}"
+      [...forwarders, ...forwarderDomains.map((domain) => "@" + domain)].map((entry) => "from:" + entry).join(" ") + "}"
     gmailNode.credentials = { gmailOAuth2: gmail }
     parseNode.parameters.jsCode = parseNode.parameters.jsCode.replace(
-      'const mailboxSettings = {"mailbox":"","forwarders":[]}',
-      "const mailboxSettings = " + JSON.stringify({ mailbox, forwarders }),
+      'const mailboxSettings = {"mailbox":"","forwarders":[],"forwarderDomains":[]}',
+      "const mailboxSettings = " + JSON.stringify({ mailbox, forwarders, forwarderDomains }),
     )
     kiNode.credentials = { httpHeaderAuth: anthropic }
     importNode.credentials = { httpHeaderAuth: wristlink }

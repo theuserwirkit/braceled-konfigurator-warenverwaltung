@@ -71,9 +71,13 @@ assert(kiNode.parameters.jsonBody.includes("claude-sonnet-4-6"), "Extraktions-Pr
 console.log("OK – Workflow-Struktur")
 
 console.log("\n=== Unit: Kundenadresse, Dubletten und KI-Daten ===")
-const mailboxSettings = { mailbox: "team+angebote@example.com", forwarders: ["sales@example.com", "events@example.com"] }
+const mailboxSettings = {
+  mailbox: "team+angebote@example.com",
+  forwarders: ["sales@example.com"],
+  forwarderDomains: ["wirkung-digital.de"],
+}
 const normalize = new Function("require", "$input", node("Originalmail lesen").parameters.jsCode.replace(
-  'const mailboxSettings = {"mailbox":"","forwarders":[]}',
+  'const mailboxSettings = {"mailbox":"","forwarders":[],"forwarderDomains":[]}',
   "const mailboxSettings = " + JSON.stringify(mailboxSettings),
 ))
 const mail = {
@@ -91,7 +95,7 @@ const mail = {
 const outlookMail = {
   ...mail,
   id: "gmail-2",
-  from: "Events <events@example.com>",
+  from: "Events <events@wirkung-digital.de>",
   subject: "WG: 500 BraceLED-Armbänder",
   text: [
     "Noch einmal weitergeleitet.", "", "_______________________", "Von: Customer <client@example.org>",
@@ -101,7 +105,11 @@ const outlookMail = {
 }
 const unreadableForward = { ...mail, id: "gmail-3", text: "Bitte ein Angebot machen." }
 const output = normalize(createRequire(import.meta.url), {
-  all: () => [mail, outlookMail, unreadableForward, { ...mail, from: "external@example.net" }]
+  all: () => [
+    mail, outlookMail, unreadableForward,
+    { ...mail, from: "external@example.net" },
+    { ...mail, from: "imposter@extern-wirkung-digital.de" },
+  ]
     .map((json) => ({ json })),
 })
 assert(output.length === 3, "Fremde Absender werden ignoriert")

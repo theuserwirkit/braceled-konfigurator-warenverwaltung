@@ -46,7 +46,9 @@ function sentDay(value) {
 
 function parseForward(message, settings) {
   const outerSender = address(getHeader(message, "From"))
-  if (!outerSender || !settings.forwarders.includes(outerSender) || !settings.mailbox) return null
+  const isTeamAddress = (email) => settings.forwarders.includes(email) ||
+    settings.forwarderDomains.includes(email.split("@").at(-1))
+  if (!outerSender || !isTeamAddress(outerSender) || !settings.mailbox) return null
   const recipients = [getHeader(message, "To"), getHeader(message, "Delivered-To")]
     .flatMap((value) => typeof value === "string" ? value.split(",") : value?.value ?? [])
     .map((value) => address(value?.address ?? value))
@@ -92,7 +94,7 @@ function parseForward(message, settings) {
   }
 
   const email = address(headers.from)
-  if (!email || !headers.subject || (!headers.date && !headers.id) || settings.forwarders.includes(email)) {
+  if (!email || !headers.subject || (!headers.date && !headers.id) || email === settings.mailbox) {
     return review("Die ursprüngliche Kundenadresse oder der vollständige Originalkopf fehlt.")
   }
   const body = lines.slice(index).join("\n").trim()

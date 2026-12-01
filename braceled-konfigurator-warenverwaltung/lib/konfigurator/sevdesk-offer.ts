@@ -492,6 +492,25 @@ export async function downloadSevdeskOfferPdf(orderId: string, preventSendBy = f
   }
 }
 
+export async function renderSevdeskDraftPdf(orderId: string, quoteId: number) {
+  const { objects } = await sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order/${orderId}`)
+  const draft = objects?.[0]
+  if (!draft || String(draft.id) !== orderId || Number(draft.status) !== 100 ||
+      draft.customerInternalNote !== `Wristlink Auftrag #${quoteId}`) {
+    throw new Error("Der sevDesk-Entwurf gehört nicht zu diesem Auftrag oder wurde bereits freigegeben.")
+  }
+  const rendered = await sevdeskJson<{ pdf?: string }>(`Order/${orderId}/render`, {
+    method: "POST",
+    body: JSON.stringify({ forceReload: true }),
+  })
+  if (!rendered.pdf) return downloadSevdeskOfferPdf(orderId, true)
+  const pdfBuffer = Buffer.from(rendered.pdf, "base64")
+  if (pdfBuffer.subarray(0, 5).toString() !== "%PDF-") {
+    throw new Error("sevDesk hat keine gültige PDF geliefert")
+  }
+  return { filename: `${draft.orderNumber}.pdf`, pdfBuffer }
+}
+
 export async function markSevdeskOfferAsEmailed(orderId: string) {
   await sevdeskJson(`Order/${orderId}/sendBy`, {
     method: "PUT",

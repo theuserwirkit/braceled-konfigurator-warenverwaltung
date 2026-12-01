@@ -28,6 +28,7 @@ import {
   findSevdeskOffer,
   getNextSevdeskOfferNumber,
   markSevdeskOfferAsEmailed,
+  renderSevdeskDraftPdf,
 } from "./sevdesk-offer"
 import { isStripeConfigured } from "./stripe"
 import { ensureInitialQuoteVersion, snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
@@ -146,7 +147,7 @@ async function prepareSevdeskOffer(quote: QuoteRequest, query: TxQuery) {
   return { orderId, orderNumber }
 }
 
-export type ManualOfferAction = "prepare" | "send" | "sync"
+export type ManualOfferAction = "prepare" | "send" | "sync" | "refresh_pdf"
 
 export async function ensureManualOfferHold(quote: QuoteRequest) {
   const sql = getDb()
@@ -180,6 +181,28 @@ async function continueManualOffer(
     let quote = await getQuoteByIdInternal(quoteId)
     if (!quote || quote.source !== "manual" || quote.archived_at) {
       return { success: false, error: "Auftrag nicht gefunden." }
+    }
+    if (action === "refresh_pdf") {
+      stage = "Das sevDesk-PDF konnte nicht neu erzeugt werden."
+      if (!quote.external_ref || !isForwardedEmailReference(quote.external_ref) || quote.status !== "submitted" ||
+          !quote.sevdesk_order_id || job.offer_email_sent_at || job.email_dispatch_key) {
+        return { success: false, quoteId, error: "Nur ein unveröffentlichter E-Mail-Entwurf kann neu gerendert werden." }
+      }
+      const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [quote.external_ref])
+      if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet." }
+      if (await emailOfferDraftIsStale(quoteId)) {
+        return { success: false, quoteId, error: "Bitte zuerst die akzeptierten Daten in den Entwurf übernehmen." }
+      }
+      const pdf = await renderSevdeskDraftPdf(quote.sevdesk_order_id, quoteId)
+      const updated = await sql`
+        UPDATE quote_requests SET offer_pdf_filename = ${pdf.filename}, offer_pdf_data = ${pdf.pdfBuffer},
+          offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
+        WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL
+          AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL RETURNING id
+      `
+      if (!updated.length) return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
+      await snapshotOfferPdfOntoLatestVersion(quoteId)
+      return { success: true, quoteId, orderNumber: quote.sevdesk_order_number ?? undefined }
     }
     if (job.email_dispatch_key && !job.offer_email_sent_at) {
       return { success: false, quoteId, error: "Bitte die Versandfreigabe in der E-Mail-Anfrage fortsetzen." }
@@ -303,7 +326,7 @@ async function reviseEmailOfferDraft(
   try {
     await snapshotOfferPdfOntoLatestVersion(quoteId)
     await createSevdeskOrderForQuote({ ...quote, config_json: config, price_snapshot_json: price, notes }, quote.sevdesk_order_number, quote.sevdesk_order_id)
-    const pdf = await downloadSevdeskOfferPdf(quote.sevdesk_order_id, true)
+    const pdf = await renderSevdeskDraftPdf(quote.sevdesk_order_id, quoteId)
     const updated = await sql`
       WITH revised AS (
         UPDATE quote_requests

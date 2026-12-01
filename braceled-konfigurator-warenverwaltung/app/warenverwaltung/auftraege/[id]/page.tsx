@@ -193,7 +193,8 @@ export default async function AuftragDetailPage({
         </div>
 
         {quote.manual_offer_delivery && (
-          <ManualOfferReview quoteId={quote.id} status={quote.manual_offer_delivery} recipient={quote.lead_email || ""} />
+          <ManualOfferReview quoteId={quote.id} status={quote.manual_offer_delivery} recipient={quote.lead_email || ""}
+            canRefreshDraftPdf={Boolean(emailIntake && quote.status === "submitted")} />
         )}
         <AuftragDetailView
           quote={quoteForClient}

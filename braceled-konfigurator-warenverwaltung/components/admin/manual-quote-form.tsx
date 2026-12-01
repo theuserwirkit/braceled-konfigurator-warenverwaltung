@@ -48,10 +48,11 @@ export async function submitOffer(payload: object, logo?: File): Promise<OfferRe
   return response.json()
 }
 
-export function ManualOfferReview({ quoteId, status, recipient }: {
+export function ManualOfferReview({ quoteId, status, recipient, canRefreshDraftPdf = false }: {
   quoteId: number
   status: NonNullable<QuoteRequest["manual_offer_delivery"]>
   recipient: string
+  canRefreshDraftPdf?: boolean
 }) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
@@ -70,18 +71,19 @@ export function ManualOfferReview({ quoteId, status, recipient }: {
     sync: "Die Kundenmail wurde versendet. Der Versandstatus in sevdesk steht noch aus.",
   }[action]
 
-  async function submit() {
-    if (pending || (draftReady && !reviewed)) return
+  async function submit(requestedAction: typeof action | "refresh_pdf" = action) {
+    if (pending || (requestedAction === "send" && !reviewed)) return
     setPending(true)
     setError("")
     try {
-      const result = await submitOffer({ action, quoteId, reviewed })
+      const result = await submitOffer({ action: requestedAction, quoteId, reviewed })
       if (!result.success) setError(result.error || "Die Verarbeitung ist fehlgeschlagen.")
       else toast({ title: {
         prepare: "Angebotsentwurf erstellt",
         send: "Angebot versendet",
         sync: "sevdesk-Status aktualisiert",
-      }[action] })
+        refresh_pdf: "Entwurfs-PDF neu erzeugt",
+      }[requestedAction] })
       router.refresh()
     } catch {
       setError("Die Verbindung wurde unterbrochen. Bitte erneut versuchen.")
@@ -103,6 +105,11 @@ export function ManualOfferReview({ quoteId, status, recipient }: {
                 <FileText className="size-4" /> Angebots-PDF öffnen
               </Link>
             </Button>
+            {canRefreshDraftPdf && (
+              <Button type="button" className="w-fit" variant="outline" disabled={pending} onClick={() => submit("refresh_pdf")}>
+                PDF aus sevDesk neu erzeugen
+              </Button>
+            )}
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" className="mt-0.5" checked={reviewed} disabled={pending}
                 onChange={(event) => setReviewed(event.target.checked)} />
@@ -111,7 +118,7 @@ export function ManualOfferReview({ quoteId, status, recipient }: {
           </>
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="button" className="w-fit" onClick={submit} disabled={pending || (draftReady && !reviewed)}>
+        <Button type="button" className="w-fit" onClick={() => submit()} disabled={pending || (draftReady && !reviewed)}>
           {pending && <Loader2 className="size-4 animate-spin" />}
           {buttonLabel}
         </Button>

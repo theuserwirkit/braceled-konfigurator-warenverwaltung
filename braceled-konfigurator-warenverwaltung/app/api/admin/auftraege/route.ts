@@ -12,6 +12,7 @@ const existingOfferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("prepare"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
   z.object({ action: z.literal("sync"), quoteId: z.number().int().positive() }),
+  z.object({ action: z.literal("refresh_pdf"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("accept_email_data"), emailFingerprint: fingerprint, data: z.unknown() }),
   z.object({
     action: z.literal("prepare_email_offers"), emailFingerprint: fingerprint, revision: z.uuid(),
@@ -60,6 +61,10 @@ export async function POST(request: Request) {
         break
       case "dispatch_email_offers":
         result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds)
+        break
+      case "refresh_pdf":
+        if (!(await canAdmin(user))) return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })
+        result = await processManualOffer(action.quoteId, action.action)
         break
       case "prepare":
       case "send":

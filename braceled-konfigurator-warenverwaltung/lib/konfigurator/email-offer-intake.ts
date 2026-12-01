@@ -8,6 +8,7 @@ import { createQuoteHoldBooking, linkQuoteToBooking } from "@/lib/actions/quote-
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { createQuoteWithHold, getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
+import type { AcceptedEmailOfferData } from "./email-offer-draft"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, workdaysUntilEvent } from "./lieferpaket"
 import { checkGroupProgrammingAvailability } from "./group-allocation"
@@ -68,6 +69,7 @@ export type EmailOfferFields = ForwardedEmail["config"]
 type EmailOfferIntake = {
   subject: string
   source_text: string | null
+  accepted_data: AcceptedEmailOfferData | null
   customer_email: string | null
   reasons: string[]
   external_ref: string
@@ -77,11 +79,16 @@ type EmailOfferIntake = {
   created_at: string
 }
 
-type LinkedOffer = {
+export type LinkedOffer = {
   id: number
   modus: "kauf" | "miete"
   sevdesk_order_number: string | null
   has_pdf: boolean
+  status: QuoteRequest["status"]
+  recipient: string
+  email_dispatch_key: string | null
+  email_sent: boolean
+  sevdesk_synced: boolean
 }
 
 const reviewFilter = `review_closed_at IS NULL AND (
@@ -91,13 +98,13 @@ const closedFilter = "review_closed_at IS NOT NULL OR status = 'ready'"
 
 export type OrderEmailIntake = Pick<EmailOfferIntake,
   "subject" | "customer_email" | "external_ref" | "extracted_config" | "created_at" | "status" | "review_closed_at"
-> & { has_quote: boolean }
+> & { has_quote: boolean; data_accepted: boolean }
 
 export async function listOrderEmailIntakes() {
   const sql = getDb()
   return await sql`
     SELECT intake.subject, intake.customer_email, intake.external_ref, intake.extracted_config,
-      intake.created_at, intake.review_closed_at,
+      intake.created_at, intake.review_closed_at, intake.accepted_data IS NOT NULL AS data_accepted,
       CASE WHEN intake.status = 'preparing' AND intake.updated_at < NOW() - INTERVAL '3 minutes'
         THEN 'error' ELSE intake.status END AS status,
       EXISTS (
@@ -135,7 +142,7 @@ export async function getEmailOfferIntake(fingerprint: string) {
   const sql = getDb()
   const [[intake], offers] = await Promise.all([
     sql`
-      SELECT subject, source_text, customer_email, external_ref, extracted_config, created_at, review_closed_at,
+      SELECT subject, source_text, accepted_data, customer_email, external_ref, extracted_config, created_at, review_closed_at,
         CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
           THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
         CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
@@ -143,10 +150,16 @@ export async function getEmailOfferIntake(fingerprint: string) {
       FROM email_offer_intakes WHERE external_ref = ${reference}
     `,
     sql`
-      SELECT id, config_json->>'modus' AS modus, sevdesk_order_number, offer_pdf_filename IS NOT NULL AS has_pdf
-      FROM quote_requests WHERE external_ref = ${reference} AND source IN ('manual', 'n8n_email')
-        AND archived_at IS NULL AND status NOT IN ('cancelled', 'expired')
-      ORDER BY id
+      SELECT qr.id, qr.config_json->>'modus' AS modus, qr.sevdesk_order_number,
+        qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
+        qr.status, l.email AS recipient, qr.email_dispatch_key,
+        (qr.offer_email_sent_at IS NOT NULL OR (qr.source = 'n8n_email' AND qr.email_dispatch_key IS NULL
+          AND qr.status IN ('approved', 'payment_pending', 'paid'))) AS email_sent,
+        qr.sevdesk_sent_at IS NOT NULL AS sevdesk_synced
+      FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
+      WHERE qr.external_ref = ${reference} AND qr.source IN ('manual', 'n8n_email')
+        AND qr.archived_at IS NULL AND (qr.status NOT IN ('cancelled', 'expired') OR qr.email_dispatch_key IS NOT NULL)
+      ORDER BY qr.id
     `,
   ])
   return intake ? { ...(intake as EmailOfferIntake), offers: offers as LinkedOffer[] } : null
@@ -308,7 +321,7 @@ export async function importForwardedEmail(input: ForwardedEmail) {
     if (!lock?.acquired) return { status: "busy" as const }
 
     const [existingIntake] = await sql`
-      SELECT status, quote_id, review_closed_at FROM email_offer_intakes WHERE external_ref = ${externalRef}
+      SELECT status, quote_id, review_closed_at, accepted_data IS NOT NULL AS data_accepted FROM email_offer_intakes WHERE external_ref = ${externalRef}
     `
     const sourceText = input.sourceText || null
     if (existingIntake && sourceText) {
@@ -320,7 +333,7 @@ export async function importForwardedEmail(input: ForwardedEmail) {
       revalidatePath(`${EMAIL_OFFER_INBOX}/${input.fingerprint}`)
     }
     if (existingIntake?.status === "ready") return { status: "ready" as const, quoteId: existingIntake.quote_id as number | null }
-    if (existingIntake?.review_closed_at) return { status: "needs_review" as const }
+    if (existingIntake?.review_closed_at || existingIntake?.data_accepted) return { status: "needs_review" as const }
 
     if (existingIntake) {
       const [manualDraft] = await sql`

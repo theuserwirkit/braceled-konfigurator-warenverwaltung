@@ -1,11 +1,26 @@
 import { z } from "zod"
 import { canAdmin, canEdit, getUser } from "@/lib/auth"
-import { createManualOfferDraft, processManualOffer } from "@/lib/konfigurator/manual-offer"
+import { dispatchEmailOffers } from "@/lib/konfigurator/email-offer-dispatch"
+import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
+import { emailFingerprintPattern } from "@/lib/konfigurator/email-offer-reference"
+import { acceptEmailOfferData, createAcceptedEmailOfferDrafts, createManualOfferDraft, processManualOffer } from "@/lib/konfigurator/manual-offer"
 
+export const maxDuration = 180
+
+const fingerprint = z.string().regex(emailFingerprintPattern)
 const existingOfferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("prepare"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
   z.object({ action: z.literal("sync"), quoteId: z.number().int().positive() }),
+  z.object({ action: z.literal("accept_email_data"), emailFingerprint: fingerprint, data: z.unknown() }),
+  z.object({
+    action: z.literal("prepare_email_offers"), emailFingerprint: fingerprint, revision: z.uuid(),
+    modes: z.array(z.enum(EMAIL_OFFER_MODES)).min(1).max(2).refine((modes) => new Set(modes).size === modes.length),
+  }),
+  z.object({
+    action: z.literal("dispatch_email_offers"), emailFingerprint: fingerprint,
+    quoteIds: z.array(z.number().int().positive().max(2147483647)).min(1).max(2), reviewed: z.literal(true),
+  }),
 ])
 
 export async function POST(request: Request) {
@@ -34,9 +49,26 @@ export async function POST(request: Request) {
     if (!existing.success && payload && typeof payload === "object" && "action" in payload) {
       return Response.json({ success: false, error: "Bitte bestätige zuerst die Angebotsprüfung." }, { status: 422 })
     }
-    const result = existing.success
-      ? await processManualOffer(existing.data.quoteId, existing.data.action)
-      : await createManualOfferDraft(payload, logo)
+    const action = existing.data
+    let result
+    switch (action?.action) {
+      case "accept_email_data":
+        result = await acceptEmailOfferData(action.emailFingerprint, action.data, logo)
+        break
+      case "prepare_email_offers":
+        result = await createAcceptedEmailOfferDrafts(action.emailFingerprint, action.revision, action.modes)
+        break
+      case "dispatch_email_offers":
+        result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds)
+        break
+      case "prepare":
+      case "send":
+      case "sync":
+        result = await processManualOffer(action.quoteId, action.action)
+        break
+      default:
+        result = await createManualOfferDraft(payload, logo)
+    }
     return Response.json(result, { status: result.success ? 200 : 422 })
   } catch (error) {
     console.error("Manual offer request failed:", error)

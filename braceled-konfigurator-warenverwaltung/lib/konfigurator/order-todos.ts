@@ -21,7 +21,7 @@ export function getEmailIntakeAction(intake: OrderEmailIntake): string | null {
   if (!intake.review_closed_at) {
     return intake.status === "error" ? "E-Mail-Import prüfen" : "Rückfragen klären"
   }
-  return intake.has_quote ? null : "Angebotsentwurf erstellen"
+  return intake.has_quote ? null : intake.data_accepted ? "Angebotsentwurf erstellen" : "Daten abgleichen"
 }
 
 const fulfillmentAction = {

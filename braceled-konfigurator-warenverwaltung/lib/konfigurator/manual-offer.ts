@@ -1,5 +1,6 @@
 import "server-only"
 
+import { randomUUID } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
@@ -14,6 +15,7 @@ import {
 } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
+import { configForEmailOfferMode, EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData, type EmailOfferMode } from "./email-offer-draft"
 import { gruppenVerteilungGueltig } from "./gruppen-config"
 import { daysUntilEvent } from "./availability-stress"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, isTechnikerAllowed, workdaysUntilEvent } from "./lieferpaket"
@@ -63,6 +65,7 @@ type ManualOfferResult = { success: boolean; error?: string; quoteId?: number; o
 type ManualOfferJob = {
   id: number
   manual_submission_id: string
+  email_dispatch_key?: string | null
   offer_email_sent_at: string | null
   sevdesk_sent_at: string | null
 }
@@ -77,7 +80,7 @@ export function getManualOfferConfigurationError(stage: "prepare" | "send" = "pr
   return null
 }
 
-function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["config"], logo: File | null) {
+function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["config"], hasLogo: boolean) {
   const days = workdaysUntilEvent(config.von)
   if (config.bis && config.bis < config.von) return "Das Eventende liegt vor dem Beginn."
   if (!isLieferpaketAllowed(config.lieferpaket, days)) return "Das Lieferpaket hat zu wenig Vorlauf."
@@ -100,7 +103,7 @@ function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["c
   if ((config.vorprogrammiertZusenden || config.repeaterBasisstation) && config.station !== "pro") {
     return "Für die gewählten Zusatzoptionen ist eine PRO-Station erforderlich."
   }
-  if (config.druck && config.druckArt !== "vollflaechig" && !logo) {
+  if (config.druck && config.druckArt !== "vollflaechig" && !hasLogo) {
     return "Bitte die PNG-Datei für den Logo-Druck hochladen."
   }
   return null
@@ -144,6 +147,26 @@ async function prepareSevdeskOffer(quote: QuoteRequest, query: TxQuery) {
 
 export type ManualOfferAction = "prepare" | "send" | "sync"
 
+export async function ensureManualOfferHold(quote: QuoteRequest) {
+  const sql = getDb()
+  await ensureInitialQuoteVersion({
+    quoteRequestId: quote.id, config: quote.config_json, price: quote.price_snapshot_json, changedBy: "admin",
+  })
+  if (quote.status !== "submitted" || quote.config_json.modus !== "miete" || quote.booking_id) return null
+
+  const [existing] = await sql`
+    SELECT id FROM bookings WHERE bemerkung = ${`n8n: Auftrag #${quote.id}`}
+      AND status = 'ANFRAGE' AND booking_type = 'MIETE_AUSGABE'
+    LIMIT 1
+  `
+  const hold = existing
+    ? { success: true, bookingId: Number(existing.id) }
+    : await createQuoteHoldBooking(quote.id, quote.config_json, quote.lead_email)
+  if (!hold.success || !hold.bookingId) return hold.error || "Die Warenreservierung konnte nicht abgeschlossen werden."
+  await linkQuoteToBooking(quote.id, hold.bookingId)
+  return null
+}
+
 async function continueManualOffer(
   job: ManualOfferJob,
   query: TxQuery,
@@ -156,6 +179,9 @@ async function continueManualOffer(
     let quote = await getQuoteByIdInternal(quoteId)
     if (!quote || quote.source !== "manual" || quote.archived_at) {
       return { success: false, error: "Auftrag nicht gefunden." }
+    }
+    if (job.email_dispatch_key && !job.offer_email_sent_at) {
+      return { success: false, quoteId, error: "Bitte die Versandfreigabe in der E-Mail-Anfrage fortsetzen." }
     }
     if (job.offer_email_sent_at && (job.sevdesk_sent_at || action === "prepare")) {
       return { success: true, quoteId, orderNumber: quote.sevdesk_order_number ?? undefined }
@@ -177,21 +203,8 @@ async function continueManualOffer(
       }
 
       stage = "Die Warenreservierung konnte nicht abgeschlossen werden."
-      await ensureInitialQuoteVersion({
-        quoteRequestId: quoteId, config: quote.config_json, price: quote.price_snapshot_json, changedBy: "admin",
-      })
-      if (quote.status === "submitted" && quote.config_json.modus === "miete" && !quote.booking_id) {
-        const [existing] = await sql`
-          SELECT id FROM bookings WHERE bemerkung = ${`n8n: Auftrag #${quoteId}`}
-            AND status = 'ANFRAGE' AND booking_type = 'MIETE_AUSGABE'
-          LIMIT 1
-        `
-        const hold = existing
-          ? { success: true, bookingId: Number(existing.id) }
-          : await createQuoteHoldBooking(quoteId, quote.config_json, quote.lead_email)
-        if (!hold.success || !hold.bookingId) return { success: false, quoteId, error: hold.error || stage }
-        await linkQuoteToBooking(quoteId, hold.bookingId)
-      }
+      const holdError = await ensureManualOfferHold(quote)
+      if (holdError) return { success: false, quoteId, error: holdError }
 
       if (action === "prepare") {
         stage = "Das sevdesk-Angebot oder PDF konnte nicht erstellt werden."
@@ -247,7 +260,7 @@ async function withManualOfferLock(requestId: string, fn: (query: TxQuery) => Pr
   })
 }
 
-export async function createManualOfferDraft(input: unknown, logo: File | null): Promise<ManualOfferResult> {
+export async function createManualOfferDraft(input: unknown, logo: File | null, savedLogoId?: string): Promise<ManualOfferResult> {
   const parsed = manualSubmissionSchema.safeParse(input)
   if (!parsed.success) return { success: false, error: formatZodError(parsed.error) }
   const { requestId, emailFingerprint, email, notes, paymentMode, config: raw } = parsed.data
@@ -255,7 +268,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
   return withManualOfferLock(requestId, async (query) => {
     const sql = getDb()
     const [existing] = await sql`
-      SELECT id, manual_submission_id, offer_email_sent_at, sevdesk_sent_at
+      SELECT id, manual_submission_id, email_dispatch_key, offer_email_sent_at, sevdesk_sent_at
       FROM quote_requests WHERE manual_submission_id = ${requestId}
     `
     if (existing) return continueManualOffer(existing as ManualOfferJob, query, "prepare")
@@ -279,7 +292,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
           ? { success: true, quoteId: linkedOffer.id, orderNumber: linkedOffer.sevdesk_order_number ?? undefined }
           : { success: false, quoteId: linkedOffer.id, error: "Ein Angebotsentwurf ist bereits vorhanden. Bitte öffne ihn und prüfe den PDF-Status." }
       }
-      if (intake.status === "ready" || intake.status === "preparing") {
+      if (intake.status === "preparing") {
         return { success: false, error: "Bitte prüfe den Import- oder Angebotsstatus der E-Mail-Anfrage." }
       }
     }
@@ -288,9 +301,9 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
     if (paymentMode === "stripe" && !isStripeConfigured()) {
       return { success: false, error: "Stripe ist nicht eingerichtet. Bitte Rechnung wählen." }
     }
-    const configError = getConfigurationError(raw, logo)
+    const configError = getConfigurationError(raw, Boolean(logo || savedLogoId))
     if (configError) return { success: false, error: configError }
-    const config: QuoteConfig = { ...raw, ...applyLieferpaket(raw.lieferpaket, raw.flexRueckgabe ?? false) }
+    const config: QuoteConfig = { ...raw, logoId: savedLogoId, ...applyLieferpaket(raw.lieferpaket, raw.flexRueckgabe ?? false) }
     const price = rechnePreis(config)
     if (!price.gueltig) return { success: false, error: price.fehler.join(" · ") }
     config.kanalanzahl = await resolveKanalanzahlForConfig(config)
@@ -324,6 +337,76 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
   })
 }
 
+const emailOfferDataSchema = manualSubmissionSchema.omit({ requestId: true, emailFingerprint: true })
+
+export async function acceptEmailOfferData(fingerprint: string, input: unknown, logo: File | null) {
+  const validated = emailOfferDataSchema.safeParse(input)
+  if (!validated.success) return { success: false, error: formatZodError(validated.error) }
+
+  const reference = forwardedEmailReference(fingerprint)
+  return withInteractiveTransaction(async (query) => {
+    await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [reference])
+    const [intake] = await query("SELECT accepted_data FROM email_offer_intakes WHERE external_ref = $1", [reference])
+    if (!intake) return { success: false, error: "E-Mail-Anfrage nicht gefunden." }
+
+    const data = validated.data
+    const previous = intake.accepted_data as AcceptedEmailOfferData | null
+    if (data.config.bis && data.config.bis < data.config.von) {
+      return { success: false, error: "Das Eventende liegt vor dem Beginn." }
+    }
+
+    let logoId: string | undefined
+    if (data.config.druck && data.config.druckArt !== "vollflaechig") {
+      logoId = previous?.email === data.email ? previous.config.logoId : undefined
+      if (logo) {
+        const lead = await getOrCreateVerifiedLeadForEmail(data.email)
+        const saved = await saveLogoForLead(logo, lead.id)
+        if (!saved.success) return { success: false, error: saved.error }
+        logoId = saved.logoId
+      }
+      if (!logoId) return { success: false, error: "Bitte die PNG-Datei für den Logo-Druck hochladen." }
+    }
+    const accepted: AcceptedEmailOfferData = {
+      ...data,
+      config: { ...data.config, logoId },
+      revision: randomUUID(),
+      acceptedAt: new Date().toISOString(),
+      requestIds: { miete: randomUUID(), kauf: randomUUID() },
+    }
+    await query("UPDATE email_offer_intakes SET accepted_data = $2::jsonb WHERE external_ref = $1", [
+      reference, JSON.stringify(accepted),
+    ])
+    revalidatePath("/warenverwaltung/auftraege")
+    revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
+    return { success: true, revision: accepted.revision }
+  })
+}
+
+export async function createAcceptedEmailOfferDrafts(fingerprint: string, revision: string, modes: EmailOfferMode[]) {
+  const sql = getDb()
+  const reference = forwardedEmailReference(fingerprint)
+  const [row] = await sql`SELECT accepted_data FROM email_offer_intakes WHERE external_ref = ${reference}`
+  const accepted = row?.accepted_data as AcceptedEmailOfferData | null
+  if (!accepted || accepted.revision !== revision) {
+    return { success: false, error: "Die akzeptierten Daten wurden geändert. Bitte die Anfrage neu laden." }
+  }
+
+  const results: (ManualOfferResult & { mode: EmailOfferMode })[] = []
+  for (const mode of modes) {
+    const config = configForEmailOfferMode(accepted.config, mode)
+    const result = await createManualOfferDraft({
+      requestId: accepted.requestIds[mode], emailFingerprint: fingerprint, email: accepted.email,
+      notes: accepted.notes, paymentMode: accepted.paymentMode, config,
+    }, null, config.logoId)
+    results.push({ ...result, mode })
+  }
+  const failures = results.filter((result) => !result.success)
+  const error = failures.length ? failures.map((result) => ([
+    EMAIL_OFFER_MODE_LABELS[result.mode], result.error || "Entwurf konnte nicht vorbereitet werden.",
+  ]).join(": ")).join(" · ") : undefined
+  return { success: failures.length === 0, results, error }
+}
+
 export async function processManualOffer(quoteId: number, action: ManualOfferAction): Promise<ManualOfferResult> {
   const sql = getDb()
   const [job] = await sql`
@@ -333,7 +416,7 @@ export async function processManualOffer(quoteId: number, action: ManualOfferAct
   if (!job?.manual_submission_id) return { success: false, error: "Auftrag nicht gefunden." }
   return withManualOfferLock(String(job.manual_submission_id), async (query) => {
     const [current] = await sql`
-      SELECT id, manual_submission_id, offer_email_sent_at, sevdesk_sent_at FROM quote_requests WHERE id = ${quoteId}
+      SELECT id, manual_submission_id, email_dispatch_key, offer_email_sent_at, sevdesk_sent_at FROM quote_requests WHERE id = ${quoteId}
     `
     if (!current) return { success: false, error: "Auftrag nicht gefunden." }
     return continueManualOffer(current as ManualOfferJob, query, action)

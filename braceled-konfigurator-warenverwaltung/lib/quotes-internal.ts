@@ -583,7 +583,7 @@ function scheduleN8nApprovedOfferEmail(params: { email: string; offerText: strin
   })
 }
 
-async function revalidateAvailability(quote: QuoteRequest): Promise<string | null> {
+export async function revalidateAvailability(quote: QuoteRequest): Promise<string | null> {
   const config = quote.config_json
   if (config.modus !== "miete") return null
 
@@ -616,6 +616,7 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
           expires_at = $3, updated_at = NOW()
         WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
           AND sevdesk_order_id = $4 AND offer_pdf_filename = $5 AND offer_pdf_data IS NOT NULL
+          AND email_dispatch_key IS NULL
         RETURNING id
       `, [quote.id, paymentMode, expiresAt, orderId, quote.offer_pdf_filename])
       if (!updated) return false
@@ -626,6 +627,7 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
         idempotencyKey: `braceled-forwarded-offer/${quote.id}/${orderId}`,
       })
       if (!mail.success) throw new Error("Angebotsmail konnte nicht versendet werden.")
+      await query("UPDATE quote_requests SET offer_email_sent_at = NOW() WHERE id = $1", [quote.id])
       return true
     })
     if (!approved) return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
@@ -636,6 +638,8 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
   after(async () => {
     try {
       await markSevdeskOfferAsEmailed(orderId)
+      const sql = getDb()
+      await sql`UPDATE quote_requests SET sevdesk_sent_at = NOW() WHERE id = ${quote.id}`
     } catch {
       console.error("sevDesk-Versandstatus konnte nicht aktualisiert werden:", quote.id)
     }

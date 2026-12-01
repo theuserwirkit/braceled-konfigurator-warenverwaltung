@@ -5,7 +5,6 @@ import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
-import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Button } from "@/components/ui/button"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
@@ -24,29 +23,14 @@ export default async function NeuerAuftragPage({ searchParams }: {
   const { mail, modus } = await searchParams
   if (mail && !(await canAdmin(user))) redirect("/warenverwaltung/auftraege")
 
-  const [quoteStats, intake] = await Promise.all([
-    getQuoteRequestStats({ skipExpire: true }),
-    mail ? getEmailOfferIntake(mail) : Promise.resolve(null),
-  ])
-  if (mail && !intake) notFound()
-  const draftMode = modus === "kauf" || modus === "miete" ? modus : intake?.extracted_config.modus
-  const emailHref = mail ? `${EMAIL_OFFER_INBOX}/${mail}` : null
-  if (intake && emailHref) {
-    const offer = intake.offers.find((entry) => entry.modus === draftMode)
+  if (mail) {
+    const intake = await getEmailOfferIntake(mail)
+    if (!intake) notFound()
+    const offer = intake.offers.find((entry) => entry.modus === modus)
     if (offer) redirect(`/warenverwaltung/auftraege/${offer.id}`)
-    if (!draftMode || intake.status === "ready" || intake.status === "preparing") {
-      redirect(emailHref)
-    }
+    redirect(`${EMAIL_OFFER_INBOX}/${mail}`)
   }
-
-  const emailPrefill = mail && intake && draftMode ? {
-    fingerprint: mail,
-    config: intake.extracted_config,
-    email: intake.customer_email,
-    modus: draftMode,
-    subject: intake.subject,
-    reasons: intake.review_closed_at ? [] : intake.reasons,
-  } : undefined
+  const quoteStats = await getQuoteRequestStats({ skipExpire: true })
 
   return (
     <OperationsShell activeTab="auftraege" quoteStats={quoteStats} userCanManageOrders>
@@ -57,17 +41,14 @@ export default async function NeuerAuftragPage({ searchParams }: {
           size="sm"
           className="w-fit gap-2 -ml-2 text-muted-foreground hover:text-foreground"
         >
-          <Link href={emailHref ?? "/warenverwaltung/auftraege"}>
+          <Link href="/warenverwaltung/auftraege">
             <ArrowLeft className="h-4 w-4" />
-            {emailHref ? "Zurück zur E-Mail-Anfrage" : "Zurück zu Aufträgen"}
+            Zurück zu Aufträgen
           </Link>
         </Button>
 
         <h2 className="text-2xl font-bold">Neuer Auftrag</h2>
         <ManualQuoteForm
-          key={emailPrefill ? `${emailPrefill.fingerprint}:${emailPrefill.modus}` : "manual"}
-          emailPrefill={emailPrefill}
-          emailSource={intake && <EmailOfferSource source={intake.source_text} fields={intake.extracted_config} email={intake.customer_email} />}
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
         />

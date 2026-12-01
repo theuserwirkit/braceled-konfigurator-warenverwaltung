@@ -1,0 +1,179 @@
+import "server-only"
+
+import { revalidatePath } from "next/cache"
+import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
+import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
+import { mapQuoteRow, revalidateAvailability } from "@/lib/quotes-internal"
+import { asIsoString } from "@/lib/utils/date"
+import { computeOfferExpiry } from "./angebot-annahme"
+import { sendCustomerApprovedEmail, sendTemplatedEmail, type EmailAttachment } from "./email"
+import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
+import { getAppBaseUrl } from "./lead-auth"
+import { ensureManualOfferHold, getManualOfferConfigurationError } from "./manual-offer"
+import { markSevdeskOfferAsEmailed } from "./sevdesk-offer"
+import { isStripeConfigured } from "./stripe"
+import type { OfferPaymentMode, QuoteRequest } from "./types"
+
+type DispatchResult = { success: boolean; error?: string; syncPending?: boolean }
+type DispatchOffer = {
+  quote: QuoteRequest
+  orderId: string
+  paymentMode: OfferPaymentMode
+  emailSent: boolean
+  sevdeskSynced: boolean
+}
+
+async function deliverOffers(offers: DispatchOffer[], recipient: string, attachments: EmailAttachment[], idempotencyKey: string) {
+  if (offers.length === 1) {
+    const { quote, paymentMode } = offers[0]
+    return sendCustomerApprovedEmail({ quote, paymentMode, email: recipient, attachments, idempotencyKey })
+  }
+
+  const links = offers.map(({ quote }) => {
+    const title = quote.config_json.modus === "miete" ? "Mietangebot" : "Kaufangebot"
+    const number = quote.sevdesk_order_number ? ` (${quote.sevdesk_order_number})` : ""
+    return `${title}${number}\n${new URL(`/angebot/${quote.public_token}`, getAppBaseUrl())}`
+  })
+  return sendTemplatedEmail({
+    email: recipient,
+    subject: "Deine BraceLED-Angebote für Miete und Kauf",
+    text: `Hallo,\n\nim Anhang findest du dein Mietangebot und dein Kaufangebot für die LED-Armbänder. Bitte wähle das passende Angebot aus:\n\n${links.join("\n\n")}\n\nViele Grüße\nDein WIRKUNG-Team`,
+    attachments,
+    idempotencyKey,
+  })
+}
+
+async function processDispatch(reference: string, ids: number[], query: TxQuery): Promise<DispatchResult> {
+  const sql = getDb()
+  const key = `braceled-email-offers/${ids.join("-")}`
+  const rows = await sql`
+    SELECT qr.id, qr.public_token, qr.config_json, qr.price_snapshot_json, qr.status, qr.source, qr.booking_id,
+      qr.sevdesk_order_id, qr.sevdesk_order_number, qr.offer_pdf_filename, qr.offer_payment_mode, qr.expires_at,
+      qr.manual_submission_id, qr.email_dispatch_key, qr.email_dispatch_started_at,
+      qr.offer_email_sent_at, qr.sevdesk_sent_at, l.email AS lead_email
+    FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
+    WHERE qr.external_ref = ${reference} AND qr.id = ANY(${ids}::int[]) AND qr.archived_at IS NULL
+      AND qr.source IN ('manual', 'n8n_email')
+    ORDER BY qr.id
+  `
+  if (rows.length !== ids.length) return { success: false, error: "Bitte Angebote aus derselben E-Mail-Anfrage auswählen." }
+
+  const modes = new Set(rows.map((row) => row.config_json?.modus))
+  if (modes.size !== ids.length || [...modes].some((mode) => mode !== "miete" && mode !== "kauf")) {
+    return { success: false, error: "Bitte jeweils höchstens ein Miet- und ein Kaufangebot auswählen." }
+  }
+  const recipient = String(rows[0].lead_email || "").trim().toLowerCase()
+  if (!recipient || rows.some((row) => String(row.lead_email || "").trim().toLowerCase() !== recipient)) {
+    return { success: false, error: "Für den gemeinsamen Versand müssen alle ausgewählten Angebote dieselbe Empfängeradresse haben." }
+  }
+
+  const reserved = rows.every((row) => row.email_dispatch_key === key)
+  if (!reserved && rows.some((row) => row.email_dispatch_key || row.offer_email_sent_at || row.status !== "submitted")) {
+    return { success: false, error: "Die Auswahl enthält bereits freigegebene Angebote. Einen begonnenen Versand findest du in der E-Mail-Anfrage." }
+  }
+  const offers: DispatchOffer[] = rows.map((row) => ({
+    quote: mapQuoteRow(row),
+    orderId: String(row.sevdesk_order_id || ""),
+    paymentMode: row.offer_payment_mode || (isStripeConfigured() ? "stripe" : "manual"),
+    emailSent: Boolean(row.offer_email_sent_at),
+    sevdeskSynced: Boolean(row.sevdesk_sent_at),
+  }))
+
+  // Coordinate with the existing individual staff send and preparation controls.
+  for (const row of rows) {
+    if (!row.manual_submission_id) continue
+    const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [
+      `braceled-manual-offer:${row.manual_submission_id}`,
+    ])
+    if (!lock?.acquired) return { success: false, error: "Ein Angebot wird gerade bearbeitet. Bitte erneut versuchen." }
+  }
+
+  if (offers.some((offer) => !offer.emailSent)) {
+    const configurationError = getManualOfferConfigurationError("send")
+    if (configurationError) return { success: false, error: configurationError }
+    if (offers.some((offer) => offer.emailSent)) {
+      return { success: false, error: "Der Versandstatus der Auswahl ist uneinheitlich. Bitte den E-Mail-Versand prüfen." }
+    }
+    const started = asIsoString(rows[0].email_dispatch_started_at)
+    if (reserved && (!started || Date.now() - Date.parse(started) >= 24 * 60 * 60 * 1000)) {
+      return { success: false, error: "Bitte zuerst im Versandprotokoll prüfen, ob diese Mail bereits rausgegangen ist." }
+    }
+    if (reserved && offers.some(({ quote }) => quote.status !== "approved" || !quote.expires_at || Date.parse(quote.expires_at) <= Date.now())) {
+      return { success: false, error: "Ein Angebot wurde zwischenzeitlich geändert oder ist abgelaufen. Bitte den Versandstatus prüfen." }
+    }
+    if (offers.some(({ orderId, quote }) => !orderId || !quote.offer_pdf_filename)) {
+      return { success: false, error: "Bitte zuerst alle ausgewählten Angebots-PDFs fertigstellen." }
+    }
+    const files = await Promise.all(ids.map(getQuoteOfferPdfForEmail))
+    if (files.some((file) => !file)) return { success: false, error: "Mindestens ein Angebots-PDF fehlt." }
+    const attachments = offers.flatMap(({ quote }, index) => {
+      const file = files[index]
+      if (!file) return []
+      const prefix = quote.config_json.modus === "miete" ? "Mietangebot" : "Kaufangebot"
+      return [{ filename: offers.length === 2 ? `${prefix}-${file.filename}` : file.filename, content: file.data }]
+    })
+
+    if (!reserved) {
+      for (const { quote } of offers) {
+        const holdError = quote.source === "manual" ? await ensureManualOfferHold(quote) : null
+        const error = holdError || await revalidateAvailability(quote)
+        if (error) return { success: false, error: `Auftrag #${quote.id}: ${error}` }
+      }
+
+      const expiresAt = computeOfferExpiry().toISOString()
+      const updated = await sql`
+        WITH candidates AS (
+          SELECT id FROM quote_requests
+          WHERE id = ANY(${ids}::int[]) AND external_ref = ${reference}
+            AND status = 'submitted' AND archived_at IS NULL
+            AND email_dispatch_key IS NULL AND offer_email_sent_at IS NULL
+            AND sevdesk_order_id IS NOT NULL AND offer_pdf_data IS NOT NULL AND offer_pdf_filename IS NOT NULL
+          FOR UPDATE
+        )
+        UPDATE quote_requests
+        SET status = 'approved', approved_at = NOW(), expires_at = ${expiresAt},
+          offer_payment_mode = COALESCE(offer_payment_mode, ${isStripeConfigured() ? "stripe" : "manual"}),
+          accepted_at = NULL, accepted_ip = NULL, stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL,
+          email_dispatch_key = ${key}, email_dispatch_started_at = NOW(), updated_at = NOW()
+        WHERE id IN (SELECT id FROM candidates) AND (SELECT COUNT(*) FROM candidates) = ${ids.length}
+        RETURNING id
+      `
+      if (updated.length !== ids.length) return { success: false, error: "Mindestens ein Angebotsstatus hat sich geändert. Bitte neu laden und prüfen." }
+      for (const offer of offers) {
+        offer.quote = { ...offer.quote, status: "approved", offer_payment_mode: offer.paymentMode, expires_at: expiresAt }
+      }
+    }
+
+    const result = await deliverOffers(offers, recipient, attachments, key)
+    if (!result.success) return { success: false, error: "Der Versand konnte nicht bestätigt werden. Bitte denselben Versand erneut versuchen." }
+    await sql`
+      UPDATE quote_requests SET offer_email_sent_at = NOW(), updated_at = NOW()
+      WHERE id = ANY(${ids}::int[]) AND email_dispatch_key = ${key}
+    `
+  }
+
+  const synced = await Promise.allSettled(offers.filter((offer) => !offer.sevdeskSynced).map(async (offer) => {
+    await markSevdeskOfferAsEmailed(offer.orderId)
+    await sql`UPDATE quote_requests SET sevdesk_sent_at = NOW() WHERE id = ${offer.quote.id}`
+  }))
+  return { success: true, syncPending: synced.some((result) => result.status === "rejected") }
+}
+
+export async function dispatchEmailOffers(fingerprint: string, quoteIds: number[]): Promise<DispatchResult> {
+  const ids = [...new Set(quoteIds)].sort((a, b) => a - b)
+  if (!ids.length || ids.length > 2 || ids.length !== quoteIds.length) {
+    return { success: false, error: "Bitte ein Mietangebot, ein Kaufangebot oder beide auswählen." }
+  }
+  const reference = forwardedEmailReference(fingerprint)
+  try {
+    return await withInteractiveTransaction(async (query) => {
+      const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [reference])
+      if (!lock?.acquired) return { success: false, error: "Die E-Mail-Anfrage wird bereits verarbeitet." }
+      return processDispatch(reference, ids, query)
+    })
+  } finally {
+    revalidatePath("/warenverwaltung/auftraege")
+    revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
+    for (const id of ids) revalidatePath(`/warenverwaltung/auftraege/${id}`)
+  }
+}

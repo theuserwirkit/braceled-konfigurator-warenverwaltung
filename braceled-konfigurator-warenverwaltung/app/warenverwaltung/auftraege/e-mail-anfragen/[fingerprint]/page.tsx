@@ -4,8 +4,11 @@ import { revalidatePath } from "next/cache"
 import { ArrowLeft, ArrowRight, Mail } from "lucide-react"
 import { canAdmin, getUser, requireRole } from "@/lib/auth"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
-import { getEmailOfferIntake, retryEmailOfferIntake, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
+import { getEmailOfferIntake, getRetryEmailOfferInput, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { enqueueEmailImport } from "@/lib/konfigurator/offer-preparation-jobs"
+import { startOfferPreparation } from "@/lib/konfigurator/offer-preparation-worker"
+import { PendingEmailImport } from "@/components/admin/pending-email-import"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
 import { EmailOfferDrafts } from "@/components/admin/email-offer-drafts"
 import { EMAIL_OFFER_MODES, EMAIL_OFFER_MODE_LABELS } from "@/lib/konfigurator/email-offer-draft"
@@ -38,6 +41,8 @@ export default async function EmailAnfragePage({ params, searchParams }: {
   if (!intake) notFound()
 
   const config = intake.extracted_config
+  const importJobId = intake.status === "preparing" ? intake.active_job_id : null
+  const source = <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />
   const activeOffer = intake.offers.find((offer) => String(offer.id) === auftrag)
     ?? intake.offers.findLast((offer) => offer.status === "submitted")
   const pipelineSteps = getOrderPipelineSteps(activeOffer?.has_print ?? Boolean(config.druck), true)
@@ -64,7 +69,10 @@ export default async function EmailAnfragePage({ params, searchParams }: {
   async function retry() {
     "use server"
     await requireRole(["ADMIN"])
-    await retryEmailOfferIntake(forwardedEmailReference(fingerprint))
+    const input = await getRetryEmailOfferInput(forwardedEmailReference(fingerprint))
+    if (!input) return
+    const result = await enqueueEmailImport(input)
+    if (result.status === "preparing" && result.jobId) startOfferPreparation(result.jobId)
     revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
   }
 
@@ -105,6 +113,7 @@ export default async function EmailAnfragePage({ params, searchParams }: {
             {closed ? "Rückfragen erledigt" : intake.status === "preparing" ? "Im Import" : "Rückfragen offen"}
           </Badge>
         </div>
+        {importJobId && <PendingEmailImport id={importJobId} />}
         <Card className="gap-3 py-4">
           <CardHeader><CardTitle>Auftragsabwicklung</CardTitle></CardHeader>
           <CardContent className="grid gap-3">
@@ -112,23 +121,23 @@ export default async function EmailAnfragePage({ params, searchParams }: {
             {activeOffer && (
               <Button asChild size="sm" className="w-fit">
                 <Link href={`/warenverwaltung/auftraege/${activeOffer.id}`}>
-                  {activeOffer.email_sent ? "Auftrag öffnen" : "Weiter zur Freigabe"} · {EMAIL_OFFER_MODE_LABELS[activeOffer.modus]}
+                  {activeOffer.email_sent || !activeOffer.has_pdf || activeOffer.revise_pending || importJobId ? "Auftrag öffnen" : "Weiter zur Freigabe"} · {EMAIL_OFFER_MODE_LABELS[activeOffer.modus]}
                   <ArrowRight />
                 </Link>
               </Button>
             )}
           </CardContent>
         </Card>
-        <ManualQuoteForm key={saved?.revision ?? fingerprint}
+        {importJobId ? source : <ManualQuoteForm key={saved?.revision ?? fingerprint}
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
           emailReview={{
             fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes,
             offers: <EmailOfferDrafts offers={intake.offers} />,
-            source: <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />,
+            source,
             questions,
           }}
-        />
+        />}
       </div>
     </OperationsShell>
   )

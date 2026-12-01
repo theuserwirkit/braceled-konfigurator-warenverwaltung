@@ -576,6 +576,7 @@ export async function createSevdeskOrderForQuote(
   quote: QuoteRequest,
   requestedOrderNumber?: string,
   existingOrderId?: string,
+  beforeCreate?: (orderNumber: string) => Promise<void>,
 ): Promise<{ orderId: string; orderNumber: string }> {
   if (!isSevdeskConfigured()) {
     throw new Error("SEVDESK_API_TOKEN nicht gesetzt")
@@ -627,47 +628,45 @@ export async function createSevdeskOrderForQuote(
     previousIds = new Set(positions.map(({ id }) => String(id)))
   }
 
-  const [contactId, contactPersonId, orderNumber] = await Promise.all([
+  const [contactId, contactPersonId, orderNumber, footText] = await Promise.all([
     resolveContactId(quote),
     resolveContactPersonId(),
     requestedOrderNumber ?? getNextSevdeskOfferNumber(),
+    buildFootText(),
   ])
 
   const orderDate = new Date().toLocaleDateString("de-DE")
   const header = buildOfferHeader(quote.config_json)
-  const footText = await buildFootText()
   const address = buildOrderAddress(quote)
-
-  const saved = await sevdeskJson<SaveOrderResponse>("Order/Factory/saveOrder", {
-    method: "POST",
-    body: JSON.stringify({
-      order: {
-        ...(existingOrderId ? { id: existingOrderId } : {}),
-        objectName: "Order",
-        mapAll: true,
-        orderNumber,
-        orderType: "AN",
-        contact: { id: contactId, objectName: "Contact" },
-        orderDate,
-        status: 100,
-        header,
-        headText: buildHeadText(quote, optionalPrintPrice),
-        footText,
-        address,
-        addressCountry: { id: 1, objectName: "StaticCountry" },
-        version: 0,
-        contactPerson: { id: contactPersonId, objectName: "SevUser" },
-        taxRate: 0,
-        taxRule: { id: 1, objectName: "TaxRule" },
-        taxText: "Umsatzsteuer",
-        taxType: "default",
-        currency: "EUR",
-        showNet: true,
-        customerInternalNote: `Wristlink Auftrag #${quote.id}`,
-      },
-      orderPosSave: orderedPositions,
-    }),
+  const body = JSON.stringify({
+    order: {
+      ...(existingOrderId ? { id: existingOrderId } : {}),
+      objectName: "Order",
+      mapAll: true,
+      orderNumber,
+      orderType: "AN",
+      contact: { id: contactId, objectName: "Contact" },
+      orderDate,
+      status: 100,
+      header,
+      headText: buildHeadText(quote, optionalPrintPrice),
+      footText,
+      address,
+      addressCountry: { id: 1, objectName: "StaticCountry" },
+      version: 0,
+      contactPerson: { id: contactPersonId, objectName: "SevUser" },
+      taxRate: 0,
+      taxRule: { id: 1, objectName: "TaxRule" },
+      taxText: "Umsatzsteuer",
+      taxType: "default",
+      currency: "EUR",
+      showNet: true,
+      customerInternalNote: `Wristlink Auftrag #${quote.id}`,
+    },
+    orderPosSave: orderedPositions,
   })
+  if (!existingOrderId) await beforeCreate?.(orderNumber)
+  const saved = await sevdeskJson<SaveOrderResponse>("Order/Factory/saveOrder", { method: "POST", body })
 
   const orderId = saved.objects?.order?.id
   const savedOrderNumber = saved.objects?.order?.orderNumber || orderNumber

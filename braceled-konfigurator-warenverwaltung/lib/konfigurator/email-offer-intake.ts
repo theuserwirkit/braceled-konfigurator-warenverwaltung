@@ -17,12 +17,7 @@ import { gruppenVerteilungGueltig, normalizeGruppenGroessen } from "./gruppen-co
 import { resolveKanalanzahlForConfig } from "./resolve-kanalanzahl"
 import { checkStationAvailability } from "./station-availability"
 import { ensureInitialQuoteVersion } from "./quote-versions"
-import {
-  createSevdeskOrderForQuote,
-  downloadSevdeskOfferPdf,
-  findSevdeskOffer,
-  getNextSevdeskOfferNumber,
-} from "./sevdesk-offer"
+import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import type { QuoteConfig, QuoteRequest } from "./types"
 
 const optionalText = (max: number) => z.string().trim().max(max).nullish()
@@ -62,7 +57,7 @@ export const forwardedEmailSchema = z.object({
   }),
 })
 
-type ForwardedEmail = z.infer<typeof forwardedEmailSchema>
+export type ForwardedEmail = z.infer<typeof forwardedEmailSchema>
 type IntakeStatus = "preparing" | "needs_review" | "ready" | "error"
 
 export type EmailOfferFields = ForwardedEmail["config"]
@@ -78,6 +73,7 @@ type EmailOfferIntake = {
   extracted_config: EmailOfferFields
   review_closed_at: string | null
   created_at: string
+  active_job_id: string | null
 }
 
 export type LinkedOffer = {
@@ -97,8 +93,13 @@ export type LinkedOffer = {
   sevdesk_synced: boolean
 }
 
+const importJobKey = "'email_import:' || intake.external_ref"
+const activeImport = `SELECT job.id FROM offer_preparation_jobs AS job
+  WHERE job.dedupe_key = ${importJobKey} AND job.status IN ('queued', 'running')`
+const interruptedImport = `intake.status = 'preparing' AND intake.updated_at < NOW() - INTERVAL '3 minutes'
+  AND NOT EXISTS (${activeImport})`
 const reviewFilter = `review_closed_at IS NULL AND (
-  status IN ('needs_review', 'error') OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes')
+  status IN ('needs_review', 'error') OR (${interruptedImport})
 )`
 const closedFilter = "review_closed_at IS NOT NULL OR status = 'ready'"
 
@@ -108,10 +109,10 @@ export type OrderEmailIntake = Pick<EmailOfferIntake,
 
 export async function listOrderEmailIntakes() {
   const sql = getDb()
-  return await sql`
+  return await sql.query(`
     SELECT intake.subject, intake.customer_email, intake.external_ref, intake.extracted_config,
       intake.created_at, intake.review_closed_at, intake.accepted_data IS NOT NULL AS data_accepted,
-      CASE WHEN intake.status = 'preparing' AND intake.updated_at < NOW() - INTERVAL '3 minutes'
+      CASE WHEN ${interruptedImport}
         THEN 'error' ELSE intake.status END AS status,
       EXISTS (
         SELECT 1 FROM quote_requests AS quote
@@ -120,7 +121,7 @@ export async function listOrderEmailIntakes() {
       ) AS has_quote
     FROM email_offer_intakes AS intake
     ORDER BY intake.created_at DESC, intake.external_ref
-  ` as OrderEmailIntake[]
+  `) as OrderEmailIntake[]
 }
 
 export async function listEmailOfferIntakes(closed: boolean, offset: number, limit: number) {
@@ -132,7 +133,7 @@ export async function listEmailOfferIntakes(closed: boolean, offset: number, lim
     ) AS offer_count
     FROM (
       SELECT subject, customer_email, external_ref, extracted_config, created_at, status
-      FROM email_offer_intakes WHERE ${closed ? closedFilter : reviewFilter}
+      FROM email_offer_intakes AS intake WHERE ${closed ? closedFilter : reviewFilter}
       ORDER BY created_at DESC, external_ref LIMIT $1 OFFSET $2
     ) AS intake
     ORDER BY created_at DESC, external_ref
@@ -147,14 +148,14 @@ export async function getEmailOfferIntake(fingerprint: string) {
   const reference = forwardedEmailReference(fingerprint)
   const sql = getDb()
   const [[intake], offers] = await Promise.all([
-    sql`
-      SELECT subject, source_text, accepted_data, customer_email, external_ref, extracted_config, created_at, review_closed_at,
-        CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+    sql.query(`
+      SELECT (${activeImport}) AS active_job_id, subject, source_text, accepted_data, customer_email, external_ref, extracted_config, created_at, review_closed_at,
+        CASE WHEN ${interruptedImport}
           THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
-        CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+        CASE WHEN ${interruptedImport}
           THEN 'error' ELSE status END AS status
-      FROM email_offer_intakes WHERE external_ref = ${reference}
-    `,
+      FROM email_offer_intakes AS intake WHERE external_ref = $1
+    `, [reference]),
     sql`
       SELECT qr.id, qr.config_json->>'modus' AS modus, qr.sevdesk_order_number,
         qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
@@ -200,14 +201,14 @@ export async function setEmailOfferReviewClosed(fingerprint: string, closed: boo
   revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
 }
 
-export async function retryEmailOfferIntake(externalRef: string) {
+export async function getRetryEmailOfferInput(externalRef: string) {
   const sql = getDb()
-  const [row] = await sql`
+  const [row] = await sql.query(`
     SELECT subject, customer_email, extracted_config
-    FROM email_offer_intakes WHERE external_ref = ${externalRef}
+    FROM email_offer_intakes AS intake WHERE external_ref = $1
       AND review_closed_at IS NULL
-      AND (status = 'error' OR (status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'))
-  `
+      AND (status = 'error' OR (${interruptedImport}))
+  `, [externalRef])
   if (!row) return
   const input = forwardedEmailSchema.safeParse({
     fingerprint: externalRef.split(":").at(-1),
@@ -215,7 +216,7 @@ export async function retryEmailOfferIntake(externalRef: string) {
     email: row.customer_email,
     config: row.extracted_config,
   })
-  if (input.success) await importForwardedEmail(input.data)
+  return input.success ? input.data : undefined
 }
 
 function configurationFromEmail(input: ForwardedEmail): { config: QuoteConfig } | { reasons: string[] } {
@@ -297,42 +298,6 @@ async function getAvailabilityProblem(config: QuoteConfig) {
   return null
 }
 
-async function prepareEmailOfferPdf(quote: QuoteRequest) {
-  if (quote.sevdesk_order_id && quote.offer_pdf_filename) return
-
-  const sql = getDb()
-  const orderId = quote.sevdesk_order_id ?? await withInteractiveTransaction(async (query) => {
-    await query("SELECT pg_advisory_xact_lock(hashtextextended('braceled-sevdesk-offer-number', 0))")
-    let orderNumber = quote.sevdesk_order_number
-    let order
-    if (orderNumber) {
-      const existing = await findSevdeskOffer(orderNumber, quote.id)
-      if (existing.order) {
-        order = { orderId: String(existing.order.id), orderNumber: existing.order.orderNumber }
-      } else if (existing.numberTaken) {
-        orderNumber = null
-      }
-    }
-    if (!order) {
-      orderNumber ??= await getNextSevdeskOfferNumber()
-      // Die Nummer bleibt auch dann gespeichert, wenn sevDesk antwortet, die Antwort aber hier nicht ankommt.
-      await sql`UPDATE quote_requests SET sevdesk_order_number = ${orderNumber} WHERE id = ${quote.id}`
-      order = await createSevdeskOrderForQuote(quote, orderNumber)
-    }
-    await sql`
-      UPDATE quote_requests SET sevdesk_order_id = ${order.orderId}, sevdesk_order_number = ${order.orderNumber}
-      WHERE id = ${quote.id}
-    `
-    return order.orderId
-  })
-  const pdf = await downloadSevdeskOfferPdf(orderId, true)
-  await sql`
-    UPDATE quote_requests SET offer_pdf_filename = ${pdf.filename}, offer_pdf_data = ${pdf.pdfBuffer},
-      offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
-    WHERE id = ${quote.id}
-  `
-}
-
 export async function importForwardedEmail(input: ForwardedEmail) {
   const externalRef = forwardedEmailReference(input.fingerprint)
   const sql = getDb()
@@ -343,17 +308,8 @@ export async function importForwardedEmail(input: ForwardedEmail) {
     const [existingIntake] = await sql`
       SELECT status, quote_id, review_closed_at, accepted_data IS NOT NULL AS data_accepted FROM email_offer_intakes WHERE external_ref = ${externalRef}
     `
-    const sourceText = input.sourceText || null
-    if (existingIntake && sourceText) {
-      // Attach the mail on a replay even if an offer already exists or review has finished.
-      await sql`
-        UPDATE email_offer_intakes SET source_text = ${sourceText}
-        WHERE external_ref = ${externalRef} AND source_text IS NULL
-      `
-      revalidatePath(`${EMAIL_OFFER_INBOX}/${input.fingerprint}`)
-    }
     if (existingIntake?.status === "ready") return { status: "ready" as const, quoteId: existingIntake.quote_id as number | null }
-    if (existingIntake?.review_closed_at || existingIntake?.data_accepted) return { status: "needs_review" as const }
+    if (existingIntake?.status === "needs_review" || existingIntake?.review_closed_at || existingIntake?.data_accepted) return { status: "needs_review" as const }
 
     if (existingIntake) {
       const [manualDraft] = await sql`
@@ -364,23 +320,13 @@ export async function importForwardedEmail(input: ForwardedEmail) {
     }
 
     await sql`
-      INSERT INTO email_offer_intakes (external_ref, subject, customer_email, extracted_config, source_text)
-      VALUES (${externalRef}, ${input.subject}, ${input.email ?? null}, ${JSON.stringify(input.config)}, ${sourceText})
-      ON CONFLICT (external_ref) DO UPDATE SET subject = EXCLUDED.subject, customer_email = EXCLUDED.customer_email,
-        extracted_config = EXCLUDED.extracted_config, status = 'preparing', updated_at = NOW()
+      UPDATE email_offer_intakes SET subject = ${input.subject}, customer_email = ${input.email ?? null},
+        extracted_config = ${JSON.stringify(input.config)}, updated_at = NOW()
+      WHERE external_ref = ${externalRef}
     `
 
     let quoteId: number | undefined
-    async function finish(status: IntakeStatus, reasons: string[] = []) {
-      await sql`
-        UPDATE email_offer_intakes SET status = ${status}, reasons = ${reasons},
-          quote_id = ${quoteId ?? null}, updated_at = NOW()
-        WHERE external_ref = ${externalRef}
-      `
-      revalidatePath("/warenverwaltung/auftraege")
-      revalidatePath(EMAIL_OFFER_INBOX)
-      revalidatePath(`${EMAIL_OFFER_INBOX}/${input.fingerprint}`)
-      if (quoteId) revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+    function finish(status: "ready" | "needs_review", reasons: string[] = []) {
       return { status, quoteId, reasons }
     }
 
@@ -430,11 +376,14 @@ export async function importForwardedEmail(input: ForwardedEmail) {
         }
         await linkQuoteToBooking(quote.id, hold.bookingId)
       }
-      await prepareEmailOfferPdf(quote)
+      await prepareSevdeskDraft(quote, query)
       return finish("ready")
     } catch (error) {
       console.error("Forwarded email offer failed:", quoteId, error instanceof Error ? error.name : "Unknown error")
-      return finish("error", ["Angebot oder PDF konnte nicht fertiggestellt werden. Der Import kann wiederholt werden."])
+      return { status: "error" as const, quoteId, reasons: [
+        error instanceof SevdeskCreationPending ? error.message
+          : "Angebot oder PDF konnte nicht fertiggestellt werden. Der Import kann wiederholt werden.",
+      ] }
     }
   })
 }

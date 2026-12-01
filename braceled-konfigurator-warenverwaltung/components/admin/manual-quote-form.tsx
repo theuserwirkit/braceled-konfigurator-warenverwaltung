@@ -58,6 +58,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
 }) {
   const router = useRouter()
   const [refreshing, startRefresh] = useTransition()
+  const [queued, setQueued] = useState(false)
   const [pendingAction, setPendingAction] = useState<ManualOfferAction | null>(null)
   const [reviewed, setReviewed] = useState(false)
   const [preview, setPreview] = useState<ManualOfferResult["preview"]>()
@@ -85,7 +86,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     setPendingAction(nextAction)
     setError("")
     try {
-      const result = await submitOffer({ action: nextAction, quoteId, reviewed, previewId: preview?.id })
+      const result = await submitOffer({ action: nextAction, quoteId, reviewed, previewId: preview?.id }, undefined, () => setQueued(true))
       if (!result.success) {
         setError(result.error || "Die Verarbeitung ist fehlgeschlagen.")
         if (nextAction === "send") setPreview(undefined)
@@ -111,6 +112,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     } catch {
       setError("Die Verbindung wurde unterbrochen. Bitte erneut versuchen.")
     } finally {
+      setQueued(false)
       setPendingAction(null)
     }
   }
@@ -119,7 +121,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     <Card>
       <CardHeader><CardTitle>Angebotsprüfung</CardTitle></CardHeader>
       <CardContent className="grid gap-4">
-        <p className="text-sm text-muted-foreground" role="status">{description}</p>
+        <p className="text-sm text-muted-foreground" role="status">{queued ? "Angebotsvorbereitung läuft im Hintergrund …" : description}</p>
         {draftReady && (
           <>
             <Button asChild variant="outline" className="w-fit">
@@ -208,6 +210,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const scenarioOption = SZENARIO_OPTIONS.find(({ value, label }) => value === scenario || label === scenario)
   const router = useRouter()
   const requestId = useRef<string | null>(null)
+  const [queued, setQueued] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState<ManualOfferResult | null>(null)
   const [produkt, setProdukt] = useState(emailReview ? (products.some(({ value }) => value === extracted?.produkt) ? extracted?.produkt ?? "" : "") : "armband")
@@ -301,7 +304,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
         action: "accept_email_data", emailFingerprint: emailReview.fingerprint, data,
       } : {
         requestId: requestId.current, ...data,
-      }, file instanceof File ? file : undefined)
+      }, file instanceof File ? file : undefined, () => setQueued(true))
       if (!result.success) {
         setFailure(result)
         return
@@ -318,24 +321,37 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     } catch {
       setFailure({ success: false, error: "Die Verbindung wurde unterbrochen. Bitte erneut versuchen." })
     } finally {
+      setQueued(false)
       setSubmitting(false)
     }
   }
 
-  async function createEmailDrafts(modes: EmailOfferMode[]) {
+  async function createEmailDrafts(modes: EmailOfferMode[], onQueued: () => void) {
     if (!emailReview || !revision || dirty) return "Bitte zuerst die Daten akzeptieren."
     setCreating(true)
+    setFailure(null)
     try {
       const result = await submitOffer({
         action: "prepare_email_offers", emailFingerprint: emailReview.fingerprint, revision, modes,
+      }, undefined, () => {
+        setQueued(true)
+        onQueued()
       })
       router.refresh()
-      if (!result.success) return result.error || "Ein Angebot konnte nicht erstellt werden."
+      if (!result.success) {
+        setFailure(result)
+        return result.error || "Ein Angebot konnte nicht erstellt werden."
+      }
       toast({ title: modes.some((mode) => emailReview.reviseModes.includes(mode))
         ? "Angebotsentwürfe aktualisiert" : modes.length === 2 ? "Zwei Angebotsentwürfe erstellt" : "Angebotsentwurf erstellt" })
       document.getElementById("anfragen-angebote")?.scrollIntoView({ block: "start" })
       return undefined
+    } catch {
+      const error = "Die Verbindung wurde unterbrochen. Bitte erneut versuchen."
+      setFailure({ success: false, error })
+      return error
     } finally {
+      setQueued(false)
       setCreating(false)
     }
   }
@@ -471,13 +487,14 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {!emailReview && <p className="text-sm text-muted-foreground">Versand nach Prüfung und Freigabe.</p>}
             {!emailReview && <>
               {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
+              {queued && <p className="text-sm text-muted-foreground" role="status">Angebotsvorbereitung läuft im Hintergrund …</p>}
               {failure && <Alert variant="destructive"><AlertDescription>{failure.error || "Die Verarbeitung ist fehlgeschlagen."}</AlertDescription></Alert>}
               {failure?.quoteId ? (
                 <Button asChild><Link href={`/warenverwaltung/auftraege/${failure.quoteId}`}>Auftrag öffnen und fortsetzen</Link></Button>
               ) : (
                 <Button type="submit" disabled={submitting || !sendReady}>
                   {submitting ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
-                  {submitting ? "Angebotsentwurf wird erstellt …" : "Angebotsentwurf erstellen"}
+                  {submitting ? "Angebotsentwurf wird vorbereitet …" : "Angebotsentwurf erstellen"}
                 </Button>
               )}
             </>}
@@ -502,12 +519,13 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
               {submitting && <Loader2 className="size-4 animate-spin" />}
               Daten akzeptieren
             </Button>
-            <EmailOfferDraftDialog disabled={!revision || dirty || submitting || Boolean(configurationError)}
+            <EmailOfferDraftDialog disabled={!revision || dirty || submitting || creating || Boolean(configurationError)}
               options={options} reviseModes={emailReview.reviseModes}
               suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />
             {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
             {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
           </div>
+          {queued && <p className="text-sm text-muted-foreground" role="status">Angebotsvorbereitung läuft im Hintergrund …</p>}
           {(failure?.error || configurationError) && (
             <Alert variant="destructive"><AlertDescription>{failure?.error || configurationError}</AlertDescription></Alert>
           )}

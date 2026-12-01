@@ -27,17 +27,16 @@ import { isSevdeskConfigured } from "./sevdesk"
 import {
   createSevdeskOrderForQuote,
   downloadSevdeskOfferPdf,
-  findSevdeskOffer,
-  getNextSevdeskOfferNumber,
   markSevdeskOfferAsEmailed,
   readSevdeskOfferTotals,
   renderSevdeskDraftPdf,
 } from "./sevdesk-offer"
+import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import { isStripeConfigured } from "./stripe"
 import { ensureInitialQuoteVersion, snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
 import type { QuoteConfig, QuoteRequest } from "./types"
 
-const manualSubmissionSchema = z.object({
+export const manualSubmissionSchema = z.object({
   requestId: z.uuid(),
   emailFingerprint: z.string().regex(emailFingerprintPattern).optional(),
   email: z.string().trim().toLowerCase().max(255).pipe(z.email()),
@@ -66,6 +65,8 @@ const manualSubmissionSchema = z.object({
   }).omit({ logoId: true, kanalanzahl: true, showDesign: true }),
 })
 
+export type ManualOfferSubmission = z.infer<typeof manualSubmissionSchema>
+
 type ManualOfferPreview = {
   id: string
   subject: string
@@ -80,6 +81,7 @@ export type ManualOfferResult = {
   quoteId?: number
   orderNumber?: string
   preview?: ManualOfferPreview
+  retryable?: boolean
 }
 
 type ManualOfferJob = {
@@ -125,42 +127,6 @@ function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["c
     return "Für die gewählten Zusatzoptionen ist eine PRO-Station erforderlich."
   }
   return null
-}
-
-async function prepareSevdeskOffer(quote: QuoteRequest, query: TxQuery) {
-  const sql = getDb()
-  let orderId = quote.sevdesk_order_id
-  let orderNumber = quote.sevdesk_order_number
-
-  if (!orderId) {
-    // Den Nummernkreis zwischen parallelen Mitarbeiteraufträgen serialisieren.
-    await query("SELECT pg_advisory_xact_lock(hashtextextended('braceled-sevdesk-offer-number', 0))")
-    const match = orderNumber ? await findSevdeskOffer(orderNumber, quote.id) : null
-    if (match?.order) {
-      orderId = String(match.order.id)
-      orderNumber = match.order.orderNumber
-    } else {
-      if (match?.numberTaken) orderNumber = null
-      orderNumber ??= await getNextSevdeskOfferNumber()
-      await sql`UPDATE quote_requests SET sevdesk_order_number = ${orderNumber} WHERE id = ${quote.id}`
-      const order = await createSevdeskOrderForQuote(quote, orderNumber)
-      orderId = order.orderId
-      orderNumber = order.orderNumber
-    }
-    await sql`
-      UPDATE quote_requests SET sevdesk_order_id = ${orderId}, sevdesk_order_number = ${orderNumber}
-      WHERE id = ${quote.id}
-    `
-  }
-  if (!quote.offer_pdf_filename) {
-    const pdf = await downloadSevdeskOfferPdf(orderId, true)
-    await sql`
-      UPDATE quote_requests SET offer_pdf_filename = ${pdf.filename},
-        offer_pdf_data = ${pdf.pdfBuffer}, offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
-      WHERE id = ${quote.id}
-    `
-  }
-  return { orderId, orderNumber }
 }
 
 export type ManualOfferAction = "prepare" | "preview" | "send" | "reject" | "reimport" | "sync" | "refresh_pdf"
@@ -296,7 +262,7 @@ async function continueManualOffer(
         return { success: false, quoteId, error: "Nur ein unveröffentlichter E-Mail-Entwurf kann neu gerendert werden." }
       }
       const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [quote.external_ref])
-      if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet." }
+      if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet.", retryable: true }
       if (await emailOfferDraftIsStale(quoteId)) {
         return { success: false, quoteId, error: "Bitte zuerst die akzeptierten Daten in den Entwurf übernehmen." }
       }
@@ -320,7 +286,7 @@ async function continueManualOffer(
       }
       if (action === "send" && isForwardedEmailReference(quote.external_ref)) {
         const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [quote.external_ref])
-        if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet." }
+        if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet.", retryable: true }
         if (await emailOfferDraftIsStale(quoteId)) {
           return { success: false, quoteId, error: "Bitte zuerst den PDF-Entwurf mit den akzeptierten Daten aktualisieren." }
         }
@@ -358,7 +324,7 @@ async function continueManualOffer(
 
       if (action === "prepare") {
         stage = "Das sevdesk-Angebot oder PDF konnte nicht erstellt werden."
-        const offer = await prepareSevdeskOffer(quote, query)
+        const offer = await prepareSevdeskDraft(quote, query)
         return { success: true, quoteId, orderNumber: offer.orderNumber ?? undefined }
       }
       if (!mail) return { success: false, quoteId, error: "Die Mailvorschau fehlt." }
@@ -398,7 +364,8 @@ async function continueManualOffer(
     return { success: true, quoteId, orderNumber: quote.sevdesk_order_number ?? undefined }
   } catch (error) {
     console.error("Manual offer failed:", quoteId, stage, error)
-    return { success: false, quoteId, error: stage }
+    return { success: false, quoteId, error: error instanceof SevdeskCreationPending ? error.message : stage,
+      retryable: action === "prepare" || action === "refresh_pdf" || action === "reimport" }
   } finally {
     if (action !== "preview") {
       revalidatePath("/warenverwaltung/auftraege")
@@ -412,7 +379,7 @@ async function withManualOfferLock(requestId: string, fn: (query: TxQuery) => Pr
     const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [
       `braceled-manual-offer:${requestId}`,
     ])
-    if (!lock?.acquired) return { success: false, error: "Der Auftrag wird bereits verarbeitet." }
+    if (!lock?.acquired) return { success: false, error: "Der Auftrag wird bereits verarbeitet.", retryable: true }
     return fn(query)
   })
 }
@@ -435,7 +402,7 @@ async function reviseEmailOfferDraft(
   const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [
     `braceled-manual-offer:${previousRequestId}`,
   ])
-  if (!lock?.acquired) return { success: false, quoteId, error: "Der Entwurf wird bereits bearbeitet." }
+  if (!lock?.acquired) return { success: false, quoteId, error: "Der Entwurf wird bereits bearbeitet.", retryable: true }
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote || quote.status !== "submitted" || quote.archived_at || quote.booking_id || quote.lead_email?.toLowerCase() !== email) {
     return { success: false, quoteId, error: "Dieser Entwurf kann nur mit gleichem Empfänger und ohne aktive Reservierung aktualisiert werden." }
@@ -472,7 +439,7 @@ async function reviseEmailOfferDraft(
     return { success: true, quoteId, orderNumber: quote.sevdesk_order_number }
   } catch (error) {
     console.error("Email draft update failed:", quoteId, error)
-    return { success: false, quoteId, error: "Der sevDesk-Entwurf oder sein PDF konnte nicht aktualisiert werden." }
+    return { success: false, quoteId, error: "Der sevDesk-Entwurf oder sein PDF konnte nicht aktualisiert werden.", retryable: true }
   } finally {
     revalidatePath("/warenverwaltung/auftraege")
     revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
@@ -496,6 +463,8 @@ export async function createManualOfferDraft(input: unknown, logo: File | null, 
       await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [externalRef])
       const [intake] = await sql`
         SELECT CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+          AND NOT EXISTS (SELECT 1 FROM offer_preparation_jobs
+            WHERE dedupe_key = 'email_import:' || ${externalRef} AND status IN ('queued', 'running'))
           THEN 'error' ELSE status END AS status, accepted_data->>'revision' AS accepted_revision
         FROM email_offer_intakes WHERE external_ref = ${externalRef}
       `

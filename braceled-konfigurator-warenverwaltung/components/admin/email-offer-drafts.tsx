@@ -27,7 +27,7 @@ export function EmailOfferDrafts({ offers }: { offers: LinkedOffer[] }) {
                 <div className="flex flex-wrap gap-2">
                   <Button asChild size="sm" variant="outline">
                     <Link href={`/warenverwaltung/auftraege/${offer.id}`}>
-                      {offer.email_sent ? "Auftrag öffnen" : "Zur Freigabe"} · {offer.sevdesk_order_number || `#${offer.id}`}
+                      {offer.email_sent || !offer.has_pdf || offer.revise_pending ? "Auftrag öffnen" : "Zur Freigabe"} · {offer.sevdesk_order_number || `#${offer.id}`}
                     </Link>
                   </Button>
                   {offer.has_pdf && (

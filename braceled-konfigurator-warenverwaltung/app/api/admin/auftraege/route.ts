@@ -1,9 +1,13 @@
 import { z } from "zod"
+import { formatZodError } from "@/lib/api-schemas"
+import { readOfferLogo } from "@/lib/konfigurator/logo-storage"
+import { enqueueOfferPreparation, type OfferPreparation } from "@/lib/konfigurator/offer-preparation-jobs"
+import { startOfferPreparation } from "@/lib/konfigurator/offer-preparation-worker"
 import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { dispatchEmailOffers, MAX_DISPATCH_BODY_LENGTH } from "@/lib/konfigurator/email-offer-dispatch"
 import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
 import { emailFingerprintPattern } from "@/lib/konfigurator/email-offer-reference"
-import { acceptEmailOfferData, createAcceptedEmailOfferDrafts, createManualOfferDraft, processManualOffer } from "@/lib/konfigurator/manual-offer"
+import { acceptEmailOfferData, manualSubmissionSchema, processManualOffer } from "@/lib/konfigurator/manual-offer"
 
 export const maxDuration = 180
 
@@ -32,6 +36,12 @@ const existingOfferSchema = z.discriminatedUnion("action", [
   }),
 ])
 
+async function acceptPreparation(job: Exclude<OfferPreparation, { kind: "email_import" }>) {
+  const { id, enqueued } = await enqueueOfferPreparation(job)
+  if (enqueued) startOfferPreparation(id)
+  return Response.json({ success: true, jobId: id }, { status: 202 })
+}
+
 export async function POST(request: Request) {
   const user = await getUser()
   if (!user) return Response.json({ success: false, error: "Bitte anmelden." }, { status: 401 })
@@ -59,14 +69,18 @@ export async function POST(request: Request) {
       return Response.json({ success: false, error: "Bitte bestätige zuerst die Angebotsprüfung." }, { status: 422 })
     }
     const action = existing.data
+    if (action?.action === "refresh_pdf" && !(await canAdmin(user))) {
+      return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })
+    }
     let result
     switch (action?.action) {
       case "accept_email_data":
         result = await acceptEmailOfferData(action.emailFingerprint, action.data, logo)
         break
       case "prepare_email_offers":
-        result = await createAcceptedEmailOfferDrafts(action.emailFingerprint, action.revision, action.modes)
-        break
+        return await acceptPreparation({
+          kind: "email_drafts", fingerprint: action.emailFingerprint, revision: action.revision, modes: action.modes,
+        })
       case "dispatch_email_offers":
         result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds, {
           kind: "send", previewId: action.previewId, body: action.body,
@@ -76,21 +90,28 @@ export async function POST(request: Request) {
         result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds, { kind: "preview" })
         break
       case "refresh_pdf":
-        if (!(await canAdmin(user))) return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })
-        result = await processManualOffer(action.quoteId, action.action)
-        break
+      case "prepare":
+      case "reimport":
+        return await acceptPreparation({ kind: "manual_action", quoteId: action.quoteId, action: action.action })
       case "send":
         result = await processManualOffer(action.quoteId, action.action, action.previewId)
         break
-      case "prepare":
       case "preview":
       case "reject":
-      case "reimport":
       case "sync":
         result = await processManualOffer(action.quoteId, action.action)
         break
-      default:
-        result = await createManualOfferDraft(payload, logo)
+      default: {
+        const input = manualSubmissionSchema.safeParse(payload)
+        if (!input.success) return Response.json({ success: false, error: formatZodError(input.error) }, { status: 422 })
+        const useLogo = input.data.config.druck && input.data.config.druckArt !== "vollflaechig"
+        const image = useLogo && logo ? await readOfferLogo(logo) : null
+        if (image && "error" in image) return Response.json({ success: false, error: image.error }, { status: 422 })
+        return await acceptPreparation({
+          kind: "manual", input: input.data, logo: image && logo
+            ? { name: logo.name, png: image.buffer.toString("base64") } : undefined,
+        })
+      }
     }
     return Response.json(result, { status: result.success ? 200 : 422 })
   } catch (error) {

@@ -16,28 +16,35 @@ function hasPngSignature(buffer: Buffer): boolean {
   return buffer.length >= PNG_SIGNATURE.length && buffer.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
 }
 
-export async function saveLogoForLead(
-  file: File,
-  leadId: number,
-): Promise<{ success: true; logoId: string } | { success: false; error: string }> {
+export async function readOfferLogo(file: File): Promise<{ buffer: Buffer } | { error: string }> {
   if (file.type !== "image/png") {
-    return { success: false, error: "Nur PNG-Dateien mit transparentem Hintergrund erlaubt" }
+    return { error: "Nur PNG-Dateien mit transparentem Hintergrund erlaubt" }
   }
 
   if (file.size > MAX_LOGO_BYTES) {
-    return { success: false, error: "Datei zu groß (max. 2 MB)" }
+    return { error: "Datei zu groß (max. 2 MB)" }
   }
 
   const buffer = Buffer.from(await file.arrayBuffer())
   if (!hasPngSignature(buffer)) {
-    return { success: false, error: "Datei ist kein gültiges PNG" }
+    return { error: "Datei ist kein gültiges PNG" }
   }
+
+  return { buffer }
+}
+
+export async function saveLogoForLead(
+  file: File,
+  leadId: number,
+): Promise<{ success: true; logoId: string } | { success: false; error: string }> {
+  const logo = await readOfferLogo(file)
+  if ("error" in logo) return { success: false, error: logo.error }
 
   const sql = getDb()
 
   const rows = await sql`
     INSERT INTO konfigurator_logos (lead_id, filename, mime_type, file_data)
-    VALUES (${leadId}, ${file.name || "logo.png"}, ${file.type}, ${buffer})
+    VALUES (${leadId}, ${file.name || "logo.png"}, ${file.type}, ${logo.buffer})
     RETURNING id
   `
 

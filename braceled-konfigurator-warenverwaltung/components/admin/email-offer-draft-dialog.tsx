@@ -16,7 +16,7 @@ export function EmailOfferDraftDialog({ disabled, options, reviseModes, suggeste
   options: ModeOption[]
   reviseModes: EmailOfferMode[]
   suggestedMode?: EmailOfferMode | null
-  onCreate: (modes: EmailOfferMode[]) => Promise<string | undefined>
+  onCreate: (modes: EmailOfferMode[], onQueued: () => void) => Promise<string | undefined>
 }) {
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<EmailOfferMode[]>([])
@@ -41,7 +41,7 @@ export function EmailOfferDraftDialog({ disabled, options, reviseModes, suggeste
     setPending(true)
     setError("")
     try {
-      const problem = await onCreate(selectedModes)
+      const problem = await onCreate(selectedModes, () => setOpen(false))
       if (problem) setError(problem)
       else setOpen(false)
     } catch {

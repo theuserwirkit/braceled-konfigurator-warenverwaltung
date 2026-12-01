@@ -1,9 +1,12 @@
 import type { NextRequest } from "next/server"
 import { unauthorizedResponse, verifyApiKey } from "@/lib/api-auth"
 import { checkN8nApiRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
-import { forwardedEmailSchema, importForwardedEmail } from "@/lib/konfigurator/email-offer-intake"
+import { forwardedEmailSchema } from "@/lib/konfigurator/email-offer-intake"
 
-export const maxDuration = 120
+import { enqueueEmailImport } from "@/lib/konfigurator/offer-preparation-jobs"
+import { startOfferPreparation } from "@/lib/konfigurator/offer-preparation-worker"
+
+export const maxDuration = 180
 
 export async function POST(request: NextRequest) {
   if (!verifyApiKey(request)) return unauthorizedResponse()
@@ -17,7 +20,10 @@ export async function POST(request: NextRequest) {
       { status: 400 })
   }
 
-  const result = await importForwardedEmail(input.data)
-  const status = result.status === "busy" || result.status === "error" ? 503 : 200
-  return Response.json(result, { status })
+  const result = await enqueueEmailImport(input.data)
+  if (result.status === "preparing") {
+    if (result.jobId) startOfferPreparation(result.jobId)
+    return Response.json({ status: result.status }, { status: 202 })
+  }
+  return Response.json(result)
 }

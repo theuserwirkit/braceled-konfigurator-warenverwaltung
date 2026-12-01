@@ -17,6 +17,7 @@ export const dynamic = "force-dynamic"
 
 const number = new Intl.NumberFormat("de-DE")
 const modeLabel = { kauf: "Kauf", miete: "Miete" } as const
+const draftAction = { kauf: "Kaufentwurf vorbereiten", miete: "Mietentwurf vorbereiten" } as const
 
 export default async function EmailAnfragePage({ params }: { params: Promise<{ fingerprint: string }> }) {
   const user = await getUser()
@@ -36,7 +37,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
   const missingModes = modes.filter((mode) => !intake.offers.some((offer) => offer.modus === mode))
   const subject = intake.subject || "E-Mail ohne Betreff"
   const replyTo = intake.customer_email
-    ? `mailto:${encodeURIComponent(intake.customer_email)}?subject=${encodeURIComponent(/^(re|aw):/i.test(subject) ? subject : `Re: ${subject}`)}`
+    ? `mailto:${encodeURIComponent(intake.customer_email).replace(/%40/g, "@")}?subject=${encodeURIComponent(/^(re|aw):/i.test(subject) ? subject : `Re: ${subject}`)}`
     : undefined
   const facts = [
     ["Ansprechpartner", config.kontaktName],
@@ -116,7 +117,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
                     {missingModes.map((mode) => (
                       <Button asChild key={mode} variant={mode === "miete" && missingModes.length === 2 ? "outline" : "default"}>
                         <Link href={`/warenverwaltung/auftraege/neu?mail=${fingerprint}&modus=${mode}`}>
-                          <FileText /> {modeLabel[mode]}entwurf vorbereiten
+                          <FileText /> {draftAction[mode]}
                         </Link>
                       </Button>
                     ))}

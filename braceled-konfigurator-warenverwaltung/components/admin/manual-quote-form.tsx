@@ -357,7 +357,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailPre
           ) : (
             <Button type="submit" disabled={submitting || !sendReady}>
               {submitting ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
-              {submitting ? "Angebotsentwurf wird erstellt …" : "Auftrag anlegen und Angebot erstellen"}
+              {submitting ? "Angebotsentwurf wird erstellt …" : "Angebotsentwurf erstellen"}
             </Button>
           )}
         </CardContent>

@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { canAdmin, canEdit, getUser } from "@/lib/auth"
-import { dispatchEmailOffers } from "@/lib/konfigurator/email-offer-dispatch"
+import { dispatchEmailOffers, MAX_DISPATCH_BODY_LENGTH } from "@/lib/konfigurator/email-offer-dispatch"
 import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
 import { emailFingerprintPattern } from "@/lib/konfigurator/email-offer-reference"
 import { acceptEmailOfferData, createAcceptedEmailOfferDrafts, createManualOfferDraft, processManualOffer } from "@/lib/konfigurator/manual-offer"
@@ -8,6 +8,7 @@ import { acceptEmailOfferData, createAcceptedEmailOfferDrafts, createManualOffer
 export const maxDuration = 180
 
 const fingerprint = z.string().regex(emailFingerprintPattern)
+const quoteIds = z.array(z.number().int().positive().max(2147483647)).min(1).max(2)
 const existingOfferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("prepare"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("preview"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
@@ -22,8 +23,12 @@ const existingOfferSchema = z.discriminatedUnion("action", [
     modes: z.array(z.enum(EMAIL_OFFER_MODES)).min(1).max(2).refine((modes) => new Set(modes).size === modes.length),
   }),
   z.object({
+    action: z.literal("preview_email_offers"), emailFingerprint: fingerprint, quoteIds, reviewed: z.literal(true),
+  }),
+  z.object({
     action: z.literal("dispatch_email_offers"), emailFingerprint: fingerprint,
-    quoteIds: z.array(z.number().int().positive().max(2147483647)).min(1).max(2), reviewed: z.literal(true),
+    quoteIds, previewId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    body: z.string().max(MAX_DISPATCH_BODY_LENGTH).optional(),
   }),
 ])
 
@@ -63,7 +68,12 @@ export async function POST(request: Request) {
         result = await createAcceptedEmailOfferDrafts(action.emailFingerprint, action.revision, action.modes)
         break
       case "dispatch_email_offers":
-        result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds)
+        result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds, {
+          kind: "send", previewId: action.previewId, body: action.body,
+        })
+        break
+      case "preview_email_offers":
+        result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds, { kind: "preview" })
         break
       case "refresh_pdf":
         if (!(await canAdmin(user))) return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })

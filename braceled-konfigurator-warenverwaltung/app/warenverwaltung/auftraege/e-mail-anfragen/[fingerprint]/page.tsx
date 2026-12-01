@@ -1,17 +1,18 @@
 import Link from "next/link"
 import { notFound, redirect } from "next/navigation"
 import { revalidatePath } from "next/cache"
-import { ArrowLeft, Mail } from "lucide-react"
+import { ArrowLeft, ArrowRight, Mail } from "lucide-react"
 import { canAdmin, getUser, requireRole } from "@/lib/auth"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
 import { getEmailOfferIntake, retryEmailOfferIntake, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
-import { EmailOfferSendPanel } from "@/components/admin/email-offer-send-panel"
-import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
+import { EmailOfferDrafts } from "@/components/admin/email-offer-drafts"
+import { EMAIL_OFFER_MODES, EMAIL_OFFER_MODE_LABELS } from "@/lib/konfigurator/email-offer-draft"
 import { getManualOfferConfigurationError } from "@/lib/konfigurator/manual-offer"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { formatDate } from "@/lib/utils/date"
+import { getOrderPipelineSteps } from "@/lib/konfigurator/order-pipeline"
 import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
@@ -21,12 +22,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 
 export const dynamic = "force-dynamic"
 
-export default async function EmailAnfragePage({ params }: { params: Promise<{ fingerprint: string }> }) {
+export default async function EmailAnfragePage({ params, searchParams }: {
+  params: Promise<{ fingerprint: string }>
+  searchParams: Promise<{ auftrag?: string }>
+}) {
   const user = await getUser()
   if (!user) redirect("/login")
   if (!(await canAdmin(user))) redirect("/warenverwaltung/auftraege")
 
-  const { fingerprint } = await params
+  const [{ fingerprint }, { auftrag }] = await Promise.all([params, searchParams])
   const [intake, quoteStats] = await Promise.all([
     getEmailOfferIntake(fingerprint),
     getQuoteRequestStats({ skipExpire: true }),
@@ -34,6 +38,9 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
   if (!intake) notFound()
 
   const config = intake.extracted_config
+  const activeOffer = intake.offers.find((offer) => String(offer.id) === auftrag)
+    ?? intake.offers.findLast((offer) => offer.status === "submitted")
+  const pipelineSteps = getOrderPipelineSteps(activeOffer?.has_print ?? Boolean(config.druck), true)
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
   const reviseModes = EMAIL_OFFER_MODES.filter((mode) =>
     intake.offers.some((offer) => offer.modus === mode && offer.revisable && offer.revise_pending))
@@ -100,14 +107,24 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
         </div>
         <Card className="gap-3 py-4">
           <CardHeader><CardTitle>Auftragsabwicklung</CardTitle></CardHeader>
-          <CardContent><OrderPipelineStepper steps={[{ key: "emailanfrage", label: "E-Mailanfrage" }]} currentIndex={0} firstStepNumber={0} /></CardContent>
+          <CardContent className="grid gap-3">
+            <OrderPipelineStepper steps={pipelineSteps} currentIndex={0} firstStepNumber={0} />
+            {activeOffer && (
+              <Button asChild size="sm" className="w-fit">
+                <Link href={`/warenverwaltung/auftraege/${activeOffer.id}`}>
+                  {activeOffer.email_sent ? "Auftrag öffnen" : "Weiter zur Freigabe"} · {EMAIL_OFFER_MODE_LABELS[activeOffer.modus]}
+                  <ArrowRight />
+                </Link>
+              </Button>
+            )}
+          </CardContent>
         </Card>
         <ManualQuoteForm key={saved?.revision ?? fingerprint}
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
           emailReview={{
             fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes,
-            offers: <EmailOfferSendPanel fingerprint={fingerprint} offers={intake.offers} />,
+            offers: <EmailOfferDrafts offers={intake.offers} />,
             source: <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />,
             questions,
           }}

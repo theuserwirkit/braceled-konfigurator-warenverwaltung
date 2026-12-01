@@ -76,7 +76,8 @@ import { markSevdeskOfferAsEmailed } from "@/lib/konfigurator/sevdesk-offer"
 export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
   const {
     offer_pdf_data: _pdf, offer_pdf_mime_type: _mime,
-    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at, ...safeRow
+    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at,
+    email_dispatch_message: _dispatchMessage, ...safeRow
   } = row
   return {
     ...safeRow,

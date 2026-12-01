@@ -4,6 +4,7 @@ import { useId, useRef, useState, useTransition, type FormEvent, type ReactNode 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FileText, Loader2, TriangleAlert } from "lucide-react"
+import { EmailOfferDispatchReview } from "@/components/admin/email-offer-dispatch-review"
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
 import { EmailOfferDraftDialog } from "@/components/admin/email-offer-draft-dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -21,7 +22,8 @@ import {
 } from "@/lib/konfigurator/product-info"
 import { configForEmailOfferMode, type AcceptedEmailOfferData, type EmailOfferMode } from "@/lib/konfigurator/email-offer-draft"
 import type { ManualOfferAction, ManualOfferResult } from "@/lib/konfigurator/manual-offer"
-import type { EmailOfferFields } from "@/lib/konfigurator/email-offer-intake"
+import type { EmailOfferFields, LinkedOffer } from "@/lib/konfigurator/email-offer-intake"
+import { submitOffer } from "@/lib/konfigurator/staff-offer-request"
 import type { OfferPaymentMode, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
 
@@ -36,18 +38,6 @@ function Options({ options }: { options: ReadonlyArray<{ value: string; label: s
   return <>{options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</>
 }
 
-type OfferResult = ManualOfferResult & { revision?: string; syncPending?: boolean }
-
-export async function submitOffer(payload: object, logo?: File): Promise<OfferResult> {
-  const body = new FormData()
-  body.set("payload", JSON.stringify(payload))
-  if (logo?.size) body.set("logo", logo)
-  const response = await fetch("/api/admin/auftraege", {
-    method: "POST", body, headers: { "x-braceled-staff": "1" },
-  })
-  return response.json()
-}
-
 const reviewActionLabels: Record<ManualOfferAction, string> = {
   prepare: "Angebotsentwurf fertigstellen",
   preview: "Mailvorschau öffnen",
@@ -58,12 +48,13 @@ const reviewActionLabels: Record<ManualOfferAction, string> = {
   refresh_pdf: "PDF aus sevDesk neu erzeugen",
 }
 
-export function ManualOfferReview({ quoteId, status, orderNumber, canReject, canRefreshDraftPdf = false }: {
+export function ManualOfferReview({ quoteId, status, orderNumber, canReject, canRefreshDraftPdf = false, emailDispatch }: {
   quoteId: number
   status: NonNullable<QuoteRequest["manual_offer_delivery"]>
   orderNumber: string | null
   canReject: boolean
   canRefreshDraftPdf?: boolean
+  emailDispatch?: { fingerprint: string; offer: LinkedOffer; relatedOffers: LinkedOffer[] }
 }) {
   const router = useRouter()
   const [refreshing, startRefresh] = useTransition()
@@ -141,19 +132,19 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
                 {reviewActionLabels.refresh_pdf}
               </Button>
             )}
-            <label className="flex items-start gap-2 text-sm">
+            {!emailDispatch && <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" className="mt-0.5" checked={reviewed} disabled={pending}
                 onChange={(event) => {
                   setReviewed(event.target.checked)
                   setPreview(undefined)
                 }} />
               <span>Ich habe das Angebots-PDF geprüft.</span>
-            </label>
+            </label>}
           </>
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="flex flex-wrap gap-2">
-          {!preview && (
+          {!preview && !emailDispatch && (
             <Button type="button" onClick={() => submit(action)} disabled={pending || (draftReady && !reviewed)}>
               {pendingAction === action && <Loader2 className="size-4 animate-spin" />}
               {reviewActionLabels[action]}
@@ -171,6 +162,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
             </Button>
           )}
         </div>
+        {emailDispatch && <EmailOfferDispatchReview {...emailDispatch} disabled={pending} />}
         {draftReady && reviewed && preview && (
           <section aria-label="Vorschau der Angebotsmail" className="min-w-0 space-y-3">
             <h3 className="text-sm font-semibold">Vorschau der Angebotsmail</h3>
@@ -217,7 +209,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const router = useRouter()
   const requestId = useRef<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [failure, setFailure] = useState<OfferResult | null>(null)
+  const [failure, setFailure] = useState<ManualOfferResult | null>(null)
   const [produkt, setProdukt] = useState(emailReview ? (products.some(({ value }) => value === extracted?.produkt) ? extracted?.produkt ?? "" : "") : "armband")
   const [modus, setModus] = useState<string>(emailReview?.extracted.modus ?? "miete")
   const [variante, setVariante] = useState<string>(extracted?.variante ?? "standard")

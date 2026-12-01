@@ -20,7 +20,8 @@ type AuftragDetailViewProps = {
   warehousePanelProps: QuoteWarehousePanelProps
   packingSheetData: PackingSheetData | null
   infoTab: ReactNode
-  emailStep?: ReactNode
+  emailStepHref?: string
+  offerReview?: ReactNode
 }
 
 export function AuftragDetailView({
@@ -34,7 +35,8 @@ export function AuftragDetailView({
   warehousePanelProps,
   packingSheetData,
   infoTab,
-  emailStep,
+  emailStepHref,
+  offerReview,
 }: AuftragDetailViewProps) {
   return (
     <Tabs defaultValue="abwicklung" className="gap-4">
@@ -55,7 +57,8 @@ export function AuftragDetailView({
           warehouseContext={warehouseContext}
           warehousePanelProps={warehousePanelProps}
           packingSheetData={packingSheetData}
-          emailStep={emailStep}
+          emailStepHref={emailStepHref}
+          offerReview={offerReview}
         />
       </TabsContent>
 

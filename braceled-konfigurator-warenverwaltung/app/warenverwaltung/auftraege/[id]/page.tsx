@@ -29,9 +29,8 @@ import { loadPackingSheetForQuote } from "@/lib/konfigurator/packing-sheet-loade
 import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status"
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
-import { EMAIL_OFFER_INBOX, emailFingerprintPattern, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
-import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { ManualOfferReview } from "@/components/admin/manual-quote-form"
 
 export const dynamic = "force-dynamic"
@@ -123,6 +122,27 @@ export default async function AuftragDetailPage({
   // Client-Workflow-Komponenten benötigen `public_token` nicht – nur der
   // serverseitig gerenderte Info-Tab (unten) erhält den vollen `quote`.
   const { public_token: _publicToken, ...quoteForClient } = quote
+  const emailStepHref = emailIntake && emailFingerprint
+    ? `${EMAIL_OFFER_INBOX}/${emailFingerprint}?auftrag=${quote.id}`
+    : undefined
+  const linkedOffer = emailIntake?.offers.find((offer) => offer.id === quote.id)
+  const emailDispatch = emailIntake && emailFingerprint && linkedOffer && (
+    (quote.status === "submitted" && quote.manual_offer_delivery === "draft_ready") ||
+    (linkedOffer.email_dispatch_key && ["draft_ready", "email_sent"].includes(quote.manual_offer_delivery ?? ""))
+  ) ? { fingerprint: emailFingerprint, offer: linkedOffer, relatedOffers: emailIntake.offers } : undefined
+  const offerReview = quote.manual_offer_delivery ? (
+    <ManualOfferReview
+      key={`${quote.id}:${quote.manual_offer_delivery}:${linkedOffer?.email_dispatch_key ?? ""}`}
+      quoteId={quote.id}
+      status={quote.manual_offer_delivery}
+      orderNumber={quote.sevdesk_order_number}
+      canReject={quote.status === "submitted"}
+      canRefreshDraftPdf={Boolean(emailIntake && quote.status === "submitted")}
+      emailDispatch={emailDispatch}
+    />
+  ) : undefined
+  const showSyncAboveWorkflow = quote.manual_offer_delivery === "email_sent" &&
+    quote.status !== "approved" && quote.status !== "payment_pending"
 
   const resolvedWarehouseContext = {
     ...warehouseContext,
@@ -175,9 +195,9 @@ export default async function AuftragDetailPage({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {emailFingerprint && emailFingerprintPattern.test(emailFingerprint) && (
+            {emailStepHref && (
               <Button asChild size="sm" variant="outline">
-                <Link href={`${EMAIL_OFFER_INBOX}/${emailFingerprint}`}><Mail /> Zur E-Mail-Anfrage</Link>
+                <Link href={emailStepHref}><Mail /> Zur E-Mail-Anfrage</Link>
               </Button>
             )}
             <Badge variant="outline">{SOURCE_LABELS[quote.source]}</Badge>
@@ -192,16 +212,7 @@ export default async function AuftragDetailPage({
           </div>
         </div>
 
-        {quote.manual_offer_delivery && (
-          <ManualOfferReview
-            key={`${quote.id}:${quote.manual_offer_delivery}`}
-            quoteId={quote.id}
-            status={quote.manual_offer_delivery}
-            orderNumber={quote.sevdesk_order_number}
-            canReject={quote.status === "submitted"}
-            canRefreshDraftPdf={Boolean(emailIntake && quote.status === "submitted")}
-          />
-        )}
+        {showSyncAboveWorkflow && offerReview}
         <AuftragDetailView
           quote={quoteForClient}
           userCanAdmin={userCanAdmin}
@@ -212,17 +223,8 @@ export default async function AuftragDetailPage({
           warehouseContext={resolvedWarehouseContext}
           warehousePanelProps={warehousePanelProps}
           packingSheetData={packingSheetData}
-          emailStep={emailIntake && emailFingerprint ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="break-words font-medium">{emailIntake.subject || "E-Mail ohne Betreff"}</p>
-                <Button asChild variant="outline" size="sm">
-                  <Link href={`${EMAIL_OFFER_INBOX}/${emailFingerprint}`}>Erkannte Daten und Rückfragen</Link>
-                </Button>
-              </div>
-              <EmailOfferSource source={emailIntake.source_text} fields={emailIntake.extracted_config} email={emailIntake.customer_email} />
-            </div>
-          ) : undefined}
+          emailStepHref={emailStepHref}
+          offerReview={showSyncAboveWorkflow ? undefined : offerReview}
           infoTab={<AuftragInfoTab quote={quote} config={config} price={price} versions={versions} />}
         />
       </div>

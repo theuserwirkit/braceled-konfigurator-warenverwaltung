@@ -85,6 +85,7 @@ export type LinkedOffer = {
   modus: "kauf" | "miete"
   sevdesk_order_number: string | null
   has_pdf: boolean
+  has_print: boolean
   rental_hold_pending: boolean
   revise_pending: boolean
   revisable: boolean
@@ -158,6 +159,7 @@ export async function getEmailOfferIntake(fingerprint: string) {
       SELECT qr.id, qr.config_json->>'modus' AS modus, qr.sevdesk_order_number,
         qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
         qr.status, l.email AS recipient, qr.email_dispatch_key, qr.manual_submission_id AS manual_request_id,
+        COALESCE(qr.config_json->>'druck' = 'true', false) AS has_print,
         (qr.source = 'manual' AND qr.status = 'submitted' AND qr.booking_id IS NULL
           AND qr.offer_email_sent_at IS NULL AND qr.email_dispatch_key IS NULL AND qr.manual_submission_id IS NOT NULL
           AND qr.sevdesk_order_id IS NOT NULL) AS revisable,

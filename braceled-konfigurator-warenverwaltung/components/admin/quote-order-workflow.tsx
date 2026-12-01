@@ -50,7 +50,8 @@ export function QuoteOrderWorkflow({
   warehouseContext,
   warehousePanelProps,
   packingSheetData,
-  emailStep,
+  emailStepHref,
+  offerReview,
 }: {
   /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
   quote: Omit<QuoteRequest, "public_token">
@@ -62,20 +63,22 @@ export function QuoteOrderWorkflow({
   warehouseContext: WarehousePipelineContext
   warehousePanelProps: QuoteWarehousePanelProps
   packingSheetData: PackingSheetData | null
-  emailStep?: ReactNode
+  emailStepHref?: string
+  offerReview?: ReactNode
 }) {
   const router = useRouter()
-  const [viewIndex, setViewIndex] = useState(0)
   const [openMaterial, setOpenMaterial] = useState(false)
   const [openPrint, setOpenPrint] = useState(false)
   const [actionPending, setActionPending] = useState(false)
 
   const isTerminalStatus = TERMINAL_STATUSES.includes(quote.status)
   const hasDruck = Boolean(quote.config_json?.druck)
-  const hasEmailStep = Boolean(emailStep)
+  const hasEmailStep = Boolean(emailStepHref)
   const steps = getOrderPipelineSteps(hasDruck, hasEmailStep)
-  const currentIndex = getOrderPipelineProgressIndex(quote, hasDruck, warehouseContext) + Number(hasEmailStep)
-  const phase = getOrderPipelinePhase(quote, hasDruck, warehouseContext)
+  const awaitingOfferDispatch = Boolean(offerReview && quote.manual_offer_delivery !== "email_sent")
+  const phase = awaitingOfferDispatch ? "freigabe" : getOrderPipelinePhase(quote, hasDruck, warehouseContext)
+  const currentIndex = (awaitingOfferDispatch ? 0 : getOrderPipelineProgressIndex(quote, hasDruck, warehouseContext)) + Number(hasEmailStep)
+  const [viewIndex, setViewIndex] = useState(currentIndex)
   const complete = isOrderPipelineComplete(quote, hasDruck)
   const orderContext = buildOrderContext(quote)
   const viewStep = steps[viewIndex]
@@ -88,6 +91,14 @@ export function QuoteOrderWorkflow({
     if (isTerminalStatus) return
     setViewIndex(currentIndex)
   }, [currentIndex, isTerminalStatus])
+
+  function selectStep(index: number) {
+    if (index === 0 && emailStepHref) {
+      router.push(emailStepHref)
+      return
+    }
+    setViewIndex(index)
+  }
 
   async function handleConfirmPrint() {
     setActionPending(true)
@@ -171,12 +182,6 @@ export function QuoteOrderWorkflow({
             Keine weitere Abwicklung – Status:{" "}
             {STATUS_LABELS[quote.status] || quote.status}.
           </p>
-          {emailStep && (
-            <details className="mt-4">
-              <summary className="cursor-pointer font-medium">0 · E-Mailanfrage</summary>
-              <div className="mt-4">{emailStep}</div>
-            </details>
-          )}
         </CardContent>
       </Card>
     )
@@ -184,7 +189,8 @@ export function QuoteOrderWorkflow({
 
   function renderStepContent() {
     if (!viewKey) return null
-    if (viewKey === "emailanfrage") return emailStep
+    if (viewKey === "freigabe" && awaitingOfferDispatch) return offerReview
+    if (viewKey === "geldeingang" && offerReview && !userCanAdmin) return offerReview
     if ((!userCanAdmin || (quote.manual_offer_delivery && quote.manual_offer_delivery !== "email_sent")) &&
         (viewKey === "freigabe" || viewKey === "geldeingang")) {
       return null
@@ -209,6 +215,7 @@ export function QuoteOrderWorkflow({
     if (viewKey === "geldeingang") {
       return (
         <div className="space-y-4">
+          {offerReview}
           <QuotePaymentActions
             quoteId={quote.id}
             status={quote.status}
@@ -342,7 +349,7 @@ export function QuoteOrderWorkflow({
             currentIndex={currentIndex}
             viewIndex={viewIndex}
             firstStepNumber={hasEmailStep ? 0 : 1}
-            onStepSelect={setViewIndex}
+            onStepSelect={selectStep}
           />
 
           {showFooter && (
@@ -352,7 +359,7 @@ export function QuoteOrderWorkflow({
                 variant="outline"
                 className="w-full sm:w-auto"
                 disabled={viewIndex <= 0}
-                onClick={() => setViewIndex((i) => Math.max(0, i - 1))}
+                onClick={() => selectStep(Math.max(0, viewIndex - 1))}
               >
                 <ArrowLeft className="h-4 w-4" />
                 Zum letzten Schritt

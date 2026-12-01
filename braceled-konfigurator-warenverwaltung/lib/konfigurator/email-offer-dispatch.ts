@@ -1,12 +1,13 @@
 import "server-only"
 
+import { createHash } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
 import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
 import { mapQuoteRow, revalidateAvailability } from "@/lib/quotes-internal"
 import { asIsoString } from "@/lib/utils/date"
 import { computeOfferExpiry } from "./angebot-annahme"
-import { sendCustomerApprovedEmail, sendTemplatedEmail, type EmailAttachment } from "./email"
+import { renderEmailPreview, sendTemplatedEmail } from "./email"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
 import { getAppBaseUrl } from "./lead-auth"
 import { emailOfferDraftIsStale, ensureManualOfferHold, getManualOfferConfigurationError } from "./manual-offer"
@@ -14,7 +15,27 @@ import { markSevdeskOfferAsEmailed } from "./sevdesk-offer"
 import { isStripeConfigured } from "./stripe"
 import type { OfferPaymentMode, QuoteRequest } from "./types"
 
-type DispatchResult = { success: boolean; error?: string; syncPending?: boolean }
+export const MAX_DISPATCH_BODY_LENGTH = 20000
+
+export type DispatchPreview = {
+  id: string
+  recipient: string
+  subject: string
+  body: string
+  editable: boolean
+  attachments: { quoteId: number; filename: string }[]
+}
+
+type DispatchResult = {
+  success: boolean
+  error?: string
+  syncPending?: boolean
+  dispatchPreview?: DispatchPreview
+  previewChanged?: boolean
+}
+type DispatchRequest = { kind: "preview" } | { kind: "send"; previewId?: string; body?: string }
+type DispatchMessage = Pick<DispatchPreview, "subject" | "body">
+
 type DispatchOffer = {
   quote: QuoteRequest
   orderId: string
@@ -23,10 +44,14 @@ type DispatchOffer = {
   sevdeskSynced: boolean
 }
 
-async function deliverOffers(offers: DispatchOffer[], recipient: string, attachments: EmailAttachment[], idempotencyKey: string) {
+async function renderDispatchMessage(offers: DispatchOffer[], recipient: string): Promise<DispatchMessage | null> {
   if (offers.length === 1) {
     const { quote, paymentMode } = offers[0]
-    return sendCustomerApprovedEmail({ quote, paymentMode, email: recipient, attachments, idempotencyKey })
+    return renderEmailPreview({
+      quote,
+      templateKey: paymentMode === "stripe" ? "quote_approved_stripe" : "quote_approved_manual",
+      leadEmail: recipient,
+    })
   }
 
   const links = offers.map(({ quote }) => {
@@ -34,22 +59,19 @@ async function deliverOffers(offers: DispatchOffer[], recipient: string, attachm
     const number = quote.sevdesk_order_number ? ` (${quote.sevdesk_order_number})` : ""
     return `${title}${number}\n${new URL(`/angebot/${quote.public_token}`, getAppBaseUrl())}`
   })
-  return sendTemplatedEmail({
-    email: recipient,
+  return {
     subject: "Deine BraceLED-Angebote für Miete und Kauf",
-    text: `Hallo,\n\nim Anhang findest du dein Mietangebot und dein Kaufangebot für die LED-Armbänder. Bitte wähle das passende Angebot aus:\n\n${links.join("\n\n")}\n\nViele Grüße\nDein WIRKUNG-Team`,
-    attachments,
-    idempotencyKey,
-  })
+    body: `Hallo,\n\nim Anhang findest du dein Mietangebot und dein Kaufangebot für die LED-Armbänder. Bitte wähle das passende Angebot aus:\n\n${links.join("\n\n")}\n\nViele Grüße\nDein WIRKUNG-Team`,
+  }
 }
 
-async function processDispatch(reference: string, ids: number[], query: TxQuery): Promise<DispatchResult> {
+async function processDispatch(reference: string, ids: number[], query: TxQuery, request: DispatchRequest): Promise<DispatchResult> {
   const sql = getDb()
   const key = `braceled-email-offers/${ids.join("-")}`
   const rows = await sql`
     SELECT qr.id, qr.public_token, qr.config_json, qr.price_snapshot_json, qr.status, qr.source, qr.booking_id,
       qr.sevdesk_order_id, qr.sevdesk_order_number, qr.offer_pdf_filename, qr.offer_payment_mode, qr.expires_at,
-      qr.manual_submission_id, qr.email_dispatch_key, qr.email_dispatch_started_at,
+      qr.manual_submission_id, qr.email_dispatch_key, qr.email_dispatch_started_at, qr.email_dispatch_message,
       qr.offer_email_sent_at, qr.sevdesk_sent_at, l.email AS lead_email
     FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
     WHERE qr.external_ref = ${reference} AND qr.id = ANY(${ids}::int[]) AND qr.archived_at IS NULL
@@ -78,6 +100,9 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
     emailSent: Boolean(row.offer_email_sent_at),
     sevdeskSynced: Boolean(row.sevdesk_sent_at),
   }))
+  if (request.kind === "preview" && offers.every((offer) => offer.emailSent)) {
+    return { success: false, error: "Diese Angebotsmail wurde bereits versendet." }
+  }
 
   // Coordinate with the existing individual staff send and preparation controls.
   for (const row of rows) {
@@ -92,8 +117,6 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
     if (!reserved && (await Promise.all(ids.map(emailOfferDraftIsStale))).some(Boolean)) {
       return { success: false, error: "Bitte zuerst die Entwurfs-PDFs mit den akzeptierten Daten aktualisieren." }
     }
-    const configurationError = getManualOfferConfigurationError("send")
-    if (configurationError) return { success: false, error: configurationError }
     if (offers.some((offer) => offer.emailSent)) {
       return { success: false, error: "Der Versandstatus der Auswahl ist uneinheitlich. Bitte den E-Mail-Versand prüfen." }
     }
@@ -113,8 +136,45 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
       const file = files[index]
       if (!file) return []
       const prefix = quote.config_json.modus === "miete" ? "Mietangebot" : "Kaufangebot"
-      return [{ filename: offers.length === 2 ? `${prefix}-${file.filename}` : file.filename, content: file.data }]
+      return [{ quoteId: quote.id, filename: offers.length === 2 ? `${prefix}-${file.filename}` : file.filename, content: file.data }]
     })
+
+    const expiresAt = computeOfferExpiry().toISOString()
+    const storedMessage = reserved ? rows[0].email_dispatch_message as DispatchMessage | null : null
+    const message = storedMessage ?? await renderDispatchMessage(
+      reserved ? offers : offers.map((offer) => ({
+        ...offer,
+        quote: { ...offer.quote, status: "approved", offer_payment_mode: offer.paymentMode, expires_at: expiresAt },
+      })),
+      recipient,
+    )
+    if (!message) return { success: false, error: "Die Mailvorlage konnte nicht geladen werden." }
+    const previewAttachments = attachments.map(({ quoteId, filename }) => ({ quoteId, filename }))
+    const hash = createHash("sha256").update(JSON.stringify([
+      reference, ids, recipient, message, reserved, previewAttachments,
+      offers.map(({ orderId, paymentMode }) => ({ orderId, paymentMode })),
+    ]))
+    for (const { content } of attachments) hash.update(createHash("sha256").update(content).digest())
+    const id = hash.digest("hex")
+    if (request.kind === "preview") {
+      return {
+        success: true,
+        dispatchPreview: { id, recipient, ...message, editable: !reserved, attachments: previewAttachments },
+      }
+    }
+
+    if (request.previewId !== id) {
+      return {
+        success: false, previewChanged: true,
+        error: "Das Angebot oder die Mailvorschau hat sich geändert. Bitte öffne die Vorschau erneut.",
+      }
+    }
+    const body = reserved ? message.body : request.body
+    if (!body?.trim() || body.length > MAX_DISPATCH_BODY_LENGTH) {
+      return { success: false, error: "Bitte prüfe den Mailtext." }
+    }
+    const configurationError = getManualOfferConfigurationError("send")
+    if (configurationError) return { success: false, error: configurationError }
 
     if (!reserved) {
       for (const { quote } of offers) {
@@ -123,7 +183,6 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
         if (error) return { success: false, error: `Auftrag #${quote.id}: ${error}` }
       }
 
-      const expiresAt = computeOfferExpiry().toISOString()
       const updated = await sql`
         WITH candidates AS (
           SELECT id FROM quote_requests
@@ -137,17 +196,22 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
         SET status = 'approved', approved_at = NOW(), expires_at = ${expiresAt},
           offer_payment_mode = COALESCE(offer_payment_mode, ${isStripeConfigured() ? "stripe" : "manual"}),
           accepted_at = NULL, accepted_ip = NULL, stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL,
-          email_dispatch_key = ${key}, email_dispatch_started_at = NOW(), updated_at = NOW()
+          email_dispatch_key = ${key}, email_dispatch_started_at = NOW(),
+          email_dispatch_message = ${JSON.stringify({ subject: message.subject, body })}::jsonb,
+          updated_at = NOW()
         WHERE id IN (SELECT id FROM candidates) AND (SELECT COUNT(*) FROM candidates) = ${ids.length}
         RETURNING id
       `
       if (updated.length !== ids.length) return { success: false, error: "Mindestens ein Angebotsstatus hat sich geändert. Bitte neu laden und prüfen." }
-      for (const offer of offers) {
-        offer.quote = { ...offer.quote, status: "approved", offer_payment_mode: offer.paymentMode, expires_at: expiresAt }
-      }
     }
 
-    const result = await deliverOffers(offers, recipient, attachments, key)
+    const result = await sendTemplatedEmail({
+      email: recipient,
+      subject: message.subject,
+      text: body,
+      attachments,
+      idempotencyKey: key,
+    })
     if (!result.success) return { success: false, error: "Der Versand konnte nicht bestätigt werden. Bitte denselben Versand erneut versuchen." }
     await sql`
       UPDATE quote_requests SET offer_email_sent_at = NOW(), updated_at = NOW()
@@ -162,7 +226,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery)
   return { success: true, syncPending: synced.some((result) => result.status === "rejected") }
 }
 
-export async function dispatchEmailOffers(fingerprint: string, quoteIds: number[]): Promise<DispatchResult> {
+export async function dispatchEmailOffers(fingerprint: string, quoteIds: number[], request: DispatchRequest): Promise<DispatchResult> {
   const ids = [...new Set(quoteIds)].sort((a, b) => a - b)
   if (!ids.length || ids.length > 2 || ids.length !== quoteIds.length) {
     return { success: false, error: "Bitte ein Mietangebot, ein Kaufangebot oder beide auswählen." }
@@ -172,11 +236,13 @@ export async function dispatchEmailOffers(fingerprint: string, quoteIds: number[
     return await withInteractiveTransaction(async (query) => {
       const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [reference])
       if (!lock?.acquired) return { success: false, error: "Die E-Mail-Anfrage wird bereits verarbeitet." }
-      return processDispatch(reference, ids, query)
+      return processDispatch(reference, ids, query, request)
     })
   } finally {
-    revalidatePath("/warenverwaltung/auftraege")
-    revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
-    for (const id of ids) revalidatePath(`/warenverwaltung/auftraege/${id}`)
+    if (request.kind === "send") {
+      revalidatePath("/warenverwaltung/auftraege")
+      revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
+      for (const id of ids) revalidatePath(`/warenverwaltung/auftraege/${id}`)
+    }
   }
 }

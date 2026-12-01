@@ -697,7 +697,8 @@ export function ConfiguratorWizard({
           setError(data.error || "Fehler beim Absenden der Änderung")
           return
         }
-        router.push(`/angebot/${editToken}`)
+        // Die Angebotsseite hat eine eigene CSP für das Bewertungswidget.
+        window.location.assign(`/angebot/${editToken}`)
         return
       }
       const res = await fetch("/api/konfigurator/submit", {

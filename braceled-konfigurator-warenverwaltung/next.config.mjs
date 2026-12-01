@@ -9,7 +9,9 @@ if (
   )
 }
 
-const contentSecurityPolicy = [
+const frameSourcePolicy = "frame-src https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://www.googletagmanager.com"
+
+const contentSecurityDirectives = [
   "default-src 'self'",
   // Dev: unsafe-eval für Next.js HMR; Prod: ohne eval
   // Marketing: OpenAI Ads Pixel + Google Ads (nur nach Consent geladen)
@@ -22,13 +24,12 @@ const contentSecurityPolicy = [
   isDev
     ? "connect-src 'self' https://api.stripe.com https://bzr.openai.com https://bzrcdn.openai.com https://www.google.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://www.googletagmanager.com ws: wss:"
     : "connect-src 'self' https://api.stripe.com https://vitals.vercel-insights.com https://bzr.openai.com https://bzrcdn.openai.com https://www.google.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://www.googletagmanager.com",
-  "frame-src https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://www.googletagmanager.com",
   "form-action 'self' https://checkout.stripe.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "object-src 'none'",
   "worker-src 'self' blob:",
-].join("; ")
+]
 
 const securityHeaders = [
   {
@@ -68,7 +69,7 @@ const securityHeaders = [
   },
   {
     key: "Content-Security-Policy",
-    value: contentSecurityPolicy,
+    value: [...contentSecurityDirectives, frameSourcePolicy].join("; "),
   },
 ]
 
@@ -87,6 +88,15 @@ const nextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+      {
+        source: "/angebot/:token",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value: [...contentSecurityDirectives, `${frameSourcePolicy} https://widget.trustpilot.com`].join("; "),
+          },
+        ],
       },
     ]
   },

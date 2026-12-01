@@ -74,7 +74,10 @@ import { asIsoString } from "@/lib/utils/date"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { markSevdeskOfferAsEmailed } from "@/lib/konfigurator/sevdesk-offer"
 export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
-  const { offer_pdf_data: _pdf, offer_pdf_mime_type: _mime, ...safeRow } = row
+  const {
+    offer_pdf_data: _pdf, offer_pdf_mime_type: _mime,
+    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, ...safeRow
+  } = row
   return {
     ...safeRow,
     source: (row.source as QuoteSource) || "konfigurator",
@@ -102,6 +105,13 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
     offer_pdf_filename: (row.offer_pdf_filename as string | null) ?? null,
     sevdesk_order_id: (row.sevdesk_order_id as string | null) ?? null,
     sevdesk_order_number: (row.sevdesk_order_number as string | null) ?? null,
+    manual_offer_delivery: manual_submission_id && !row.archived_at
+      ? offer_email_sent_at
+        ? (sevdesk_sent_at ? undefined : "email_sent")
+        : row.offer_payment_mode && ["submitted", "approved"].includes(String(row.status))
+          ? "pending"
+          : undefined
+      : undefined,
     config_json: typeof row.config_json === "string" ? JSON.parse(row.config_json) : row.config_json,
     price_snapshot_json:
       typeof row.price_snapshot_json === "string"
@@ -233,6 +243,7 @@ export async function createQuoteWithHold(input: {
   notes?: string
   sendCustomerEmail?: boolean
   skipNotifications?: boolean
+  manualSubmission?: { id: string; paymentMode: OfferPaymentMode }
 }): Promise<{ success: boolean; error?: string; quoteId?: number; publicToken?: string }> {
   const publicToken = randomUUID()
   const sql = getDb()
@@ -240,7 +251,7 @@ export async function createQuoteWithHold(input: {
   const inserted = await sql`
     INSERT INTO quote_requests (
       lead_id, public_token, config_json, price_snapshot_json, status, source,
-      external_ref, notes, submitted_at
+      external_ref, notes, submitted_at, manual_submission_id, offer_payment_mode
     ) VALUES (
       ${input.leadId},
       ${publicToken},
@@ -250,7 +261,9 @@ export async function createQuoteWithHold(input: {
       ${input.source},
       ${input.externalRef || null},
       ${input.notes || null},
-      NOW()
+      NOW(),
+      ${input.manualSubmission?.id ?? null},
+      ${input.manualSubmission?.paymentMode ?? null}
     )
     RETURNING id
   `
@@ -262,7 +275,7 @@ export async function createQuoteWithHold(input: {
     quoteRequestId: quoteId,
     config: input.config,
     price: input.price as unknown as Record<string, unknown>,
-    changedBy: "customer",
+    changedBy: input.source === "manual" ? "admin" : "customer",
   })
 
   // Hold-Fehler blockiert die Anfrage nicht (Soft-Submit): Quote bleibt submitted,
@@ -634,13 +647,16 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
 
 export async function approveQuoteRequest(
   quoteId: number,
-  options?: { skipStripe?: boolean },
+  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean },
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const quote = await getQuoteByIdInternal(quoteId)
     if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
     if (quote.status !== "submitted") {
       return { success: false, error: `Status ${quote.status} kann nicht freigegeben werden` }
+    }
+    if (quote.manual_offer_delivery === "pending" && !options?.deferCustomerEmail) {
+      return { success: false, error: "Bitte den automatischen Angebotsversand am Auftrag fortsetzen." }
     }
 
     const availError = await revalidateAvailability(quote)
@@ -696,7 +712,7 @@ export async function approveQuoteRequest(
       return { success: false, error: "Status hat sich zwischenzeitlich geändert" }
     }
 
-    scheduleApprovalCustomerEmail({
+    if (!options?.deferCustomerEmail) scheduleApprovalCustomerEmail({
       quoteId,
       email: lead.email,
       quote: {

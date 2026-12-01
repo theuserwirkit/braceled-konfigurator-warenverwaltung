@@ -11,7 +11,7 @@ interface OperationsShellProps {
   children: ReactNode
   headerActions?: ReactNode
   quoteStats?: Record<string, number>
-  userCanAdmin?: boolean
+  userCanManageOrders?: boolean
 }
 
 const TABS: { id: OperationsTab; label: string; href: string }[] = [
@@ -29,7 +29,7 @@ export function OperationsShell({
   children,
   headerActions,
   quoteStats = {},
-  userCanAdmin = false,
+  userCanManageOrders = false,
 }: OperationsShellProps) {
   const pendingQuotes = (quoteStats.submitted || 0) + (quoteStats.payment_pending || 0)
 
@@ -52,7 +52,7 @@ export function OperationsShell({
 
             <nav className="flex items-center gap-2 flex-wrap">
               {TABS.map((tab) => {
-                if (tab.id === "auftraege" && !userCanAdmin) return null
+                if (tab.id === "auftraege" && !userCanManageOrders) return null
 
                 const isActive = activeTab === tab.id
                 return (

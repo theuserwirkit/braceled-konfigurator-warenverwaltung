@@ -11,6 +11,7 @@ import type { ReactNode } from "react"
 type AuftragDetailViewProps = {
   /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
   quote: Omit<QuoteRequest, "public_token">
+  userCanAdmin: boolean
   leadEmail: string
   events: QuoteFulfillmentEvent[]
   stripeConfigured: boolean
@@ -23,6 +24,7 @@ type AuftragDetailViewProps = {
 
 export function AuftragDetailView({
   quote,
+  userCanAdmin,
   leadEmail,
   events,
   stripeConfigured,
@@ -43,6 +45,7 @@ export function AuftragDetailView({
       <TabsContent value="abwicklung" className="mt-0">
         <QuoteOrderWorkflow
           quote={quote}
+          userCanAdmin={userCanAdmin}
           leadEmail={leadEmail}
           events={events}
           stripeConfigured={stripeConfigured}

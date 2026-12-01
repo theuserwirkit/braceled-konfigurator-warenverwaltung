@@ -42,7 +42,7 @@ export default async function BuchungenPage() {
     getCustomers(),
     getOpenRentals(),
     getInventoryLots(),
-    getQuoteRequestStats(),
+    userCanEdit ? getQuoteRequestStats() : Promise.resolve({}),
   ])
 
   return (
@@ -57,7 +57,7 @@ export default async function BuchungenPage() {
       <OperationsShell
         activeTab="buchungen"
         quoteStats={quoteStats}
-        userCanAdmin={userCanAdmin}
+        userCanManageOrders={userCanEdit}
         headerActions={
           <OperationsHeaderActions
             userCanEdit={userCanEdit}

@@ -311,7 +311,7 @@ export function QuotesListPanel({
                         </TableCell>
                         <TableCell>
                           <Badge variant={statusBadgeVariant(q.status)}>
-                            {STATUS_LABELS[q.status] || q.status}
+                            {q.manual_offer_delivery === "pending" ? "Angebotsversand ausstehend" : STATUS_LABELS[q.status]}
                           </Badge>
                         </TableCell>
                         <TableCell>

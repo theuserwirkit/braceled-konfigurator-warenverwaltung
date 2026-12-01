@@ -1,335 +1,293 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useRef, useState, type FormEvent } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Loader2 } from "lucide-react"
+import { Loader2, Send } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import {
-  PRODUCT_OPTIONS,
-  SZENARIO_OPTIONS,
-  STATION_OPTIONS,
-  isProductKonfiguratorAvailable,
-} from "@/lib/konfigurator/product-info"
-import { maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
-import { createManualQuoteRequest } from "@/lib/actions/quotes"
 import { toast } from "@/hooks/use-toast"
+import { equalSplitToMenge, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
+import { applyLieferpaket, firstAllowedLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, LIEFERPAKET_OPTIONS, workdaysUntilEvent, type Lieferpaket } from "@/lib/konfigurator/lieferpaket"
+import {
+  getDruckArtOptions, getProbedruckOptions, LIEFERLAND_OPTIONS, MAX_MENGE, MENGE_STEP, MIN_MENGE,
+  PRODUCT_OPTIONS, STATION_OPTIONS, SZENARIO_OPTIONS, TECHNIKER_STEUERPULT_OPTIONS,
+  TEXTILBAND_MAX_GRUPPEN, VARIANTE_OPTIONS, type DruckArt, type ProbedruckOption,
+} from "@/lib/konfigurator/product-info"
+import type { OfferPaymentMode, QuoteConfig } from "@/lib/konfigurator/types"
+import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
 
-const PRODUKT_OPTIONS = PRODUCT_OPTIONS.filter((p) => isProductKonfiguratorAvailable(p.value))
+const products = PRODUCT_OPTIONS.filter((product) => product.available)
+const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 
-export function ManualQuoteForm() {
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <label className="grid min-w-0 content-start gap-1.5 text-sm font-medium">{label}{children}</label>
+}
+
+function Options({ options }: { options: ReadonlyArray<{ value: string; label: string }> }) {
+  return <>{options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</>
+}
+
+type OfferResult = { success: boolean; error?: string; quoteId?: number; orderNumber?: string }
+
+async function submitOffer(payload: object, logo?: File): Promise<OfferResult> {
+  const body = new FormData()
+  body.set("payload", JSON.stringify(payload))
+  if (logo?.size) body.set("logo", logo)
+  const response = await fetch("/api/admin/auftraege", {
+    method: "POST", body, headers: { "x-braceled-staff": "1" },
+  })
+  return response.json()
+}
+
+export function ManualOfferRetry({ quoteId, emailSent }: { quoteId: number; emailSent: boolean }) {
   const router = useRouter()
-  const [submitting, setSubmitting] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState("")
+  async function retry() {
+    setPending(true)
+    setError("")
+    try {
+      const result = await submitOffer({ retryQuoteId: quoteId })
+      if (!result.success) setError(result.error || "Die Verarbeitung ist fehlgeschlagen.")
+      else toast({ title: emailSent ? "sevdesk-Status aktualisiert" : "Angebot versendet" })
+      router.refresh()
+    } catch {
+      setError("Die Verbindung wurde unterbrochen. Bitte erneut versuchen.")
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Alert>
+      <AlertDescription className="flex flex-wrap items-center gap-3">
+        <div role="status" className="grow">
+          {emailSent ? "Kundenmail versendet · sevdesk-Status ausstehend" : "Angebotserstellung oder Versand ausstehend"}
+          {error && <p className="mt-1 text-destructive">{error}</p>}
+        </div>
+        <Button type="button" size="sm" variant="outline" onClick={retry} disabled={pending}>
+          {pending && <Loader2 className="size-4 animate-spin" />}
+          {emailSent ? "sevdesk-Status aktualisieren" : "Angebot weiterverarbeiten"}
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
 
-  const [email, setEmail] = useState("")
-  const [kontaktName, setKontaktName] = useState("")
-  const [kontaktFirma, setKontaktFirma] = useState("")
-  const [produkt, setProdukt] = useState(PRODUKT_OPTIONS[0]?.value ?? "armband")
-  const [modus, setModus] = useState<"miete" | "kauf">("miete")
+export function ManualQuoteForm({ stripeConfigured, configurationError }: {
+  stripeConfigured: boolean
+  configurationError: string | null
+}) {
+  const router = useRouter()
+  const requestId = useRef<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [failure, setFailure] = useState<OfferResult | null>(null)
+  const [produkt, setProdukt] = useState("armband")
+  const [modus, setModus] = useState("miete")
+  const [variante, setVariante] = useState("standard")
   const [menge, setMenge] = useState("300")
   const [von, setVon] = useState("")
-  const [bis, setBis] = useState("")
   const [station, setStation] = useState("keine")
-  const [gruppen, setGruppen] = useState("1")
-  const [druck, setDruck] = useState(false)
-  const [szenario, setSzenario] = useState("")
-  const [notes, setNotes] = useState("")
+  const [ecoModus, setEcoModus] = useState("miete")
+  const [gruppen, setGruppen] = useState(1)
+  const [druck, setDruck] = useState<"none" | DruckArt>("none")
+  const [probedruckOption, setProbedruck] = useState<ProbedruckOption>("none")
+  const [druckTextilband, setDruckTextilband] = useState(false)
+  const [paket, setPaket] = useState<Lieferpaket>("regulaer")
+  const [flex, setFlex] = useState(false)
+  const [land, setLand] = useState("DE")
+  const [techniker, setTechniker] = useState(false)
+  const [technikerTage, setTechnikerTage] = useState("1")
+  const [technikerKm, setTechnikerKm] = useState("")
+  const [technikerSteuerpult, setTechnikerSteuerpult] = useState<"mitbuchen" | "vorhanden">("vorhanden")
+  const [vorprogrammiertZusenden, setVorprogrammiert] = useState(false)
+  const [paymentMode, setPaymentMode] = useState<OfferPaymentMode>(stripeConfigured ? "stripe" : "manual")
+  const amount = Number(menge)
+  const pro = station === "pro"
+  const textil = produkt === "textilband"
+  const print = modus === "kauf" ? druck : "none"
+  const groupLimit = Math.max(1, Math.min(maxGruppenAnzahl(amount), textil ? TEXTILBAND_MAX_GRUPPEN : 20))
+  const groupCount = pro ? Math.max(1, Math.min(gruppen, groupLimit)) : 0
+  const daysToEvent = von ? workdaysUntilEvent(von) : null
+  const deliveryPackage = isLieferpaketAllowed(paket, daysToEvent) ? paket : (firstAllowedLieferpaket(daysToEvent) ?? paket)
+  const flexAvailable = modus === "miete" && isFlexRueckgabeAllowed(daysToEvent, deliveryPackage)
+  const config: QuoteConfig = {
+    produkt, modus, variante: textil ? "standard" : variante, menge: amount, von,
+    station, stationModus: pro ? "miete" : ecoModus, gruppen: groupCount,
+    druck: print !== "none", druckArt: print === "none" ? undefined : print,
+    druckTextilband: textil && druckTextilband, probedruckOption: print === "logo" ? probedruckOption : "none",
+    land, ...applyLieferpaket(deliveryPackage, flexAvailable && flex),
+    techniker: pro && techniker,
+    technikerTage: pro && techniker ? Number(technikerTage) : undefined,
+    technikerKm: pro && techniker && technikerKm !== "" ? Number(technikerKm) : undefined,
+    technikerSteuerpult: pro && techniker ? technikerSteuerpult : undefined,
+    vorprogrammiertZusenden: pro && vorprogrammiertZusenden,
+  }
+  const price = rechnePreis(config)
+  const sendReady = !configurationError && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
 
-  const mengeNum = Number(menge)
-  const maxGruppen = Number.isFinite(mengeNum) ? maxGruppenAnzahl(mengeNum) : 20
-
-  const stationOptions = useMemo(
-    () =>
-      STATION_OPTIONS.filter((opt) => {
-        if (modus === "kauf" && opt.mieteOnly) return false
-        return true
-      }),
-    [modus],
-  )
-
-  useEffect(() => {
-    if (modus === "kauf" && station === "pro") {
-      setStation("keine")
-    }
-  }, [modus, station])
-
-  useEffect(() => {
-    if (station !== "pro") return
-    const parsed = Number(gruppen)
-    if (!Number.isFinite(parsed) || parsed < 1) {
-      setGruppen("1")
-    } else if (parsed > maxGruppen) {
-      setGruppen(String(maxGruppen))
-    }
-  }, [station, gruppen, maxGruppen])
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (submitting || !sendReady || failure?.quoteId) return
+    const fields = new FormData(event.currentTarget)
+    const field = (name: string) => String(fields.get(name) || "").trim()
+    const file = fields.get("logo")
+    requestId.current ??= crypto.randomUUID()
     setSubmitting(true)
-
-    if (!Number.isFinite(mengeNum) || mengeNum <= 0) {
-      toast({ title: "Fehler", description: "Bitte gültige Menge eingeben", variant: "destructive" })
+    setFailure(null)
+    try {
+      const result = await submitOffer({
+        requestId: requestId.current, email: field("email"), notes: field("notes"), paymentMode,
+        config: {
+          ...config,
+          kontaktName: field("kontaktName"), kontaktFirma: field("kontaktFirma"),
+          kontaktTelefon: field("kontaktTelefon"), kontaktStrasse: field("kontaktStrasse"),
+          kontaktPlz: field("kontaktPlz"), kontaktOrt: field("kontaktOrt"),
+          szenario: field("szenario"), bis: field("bis") || undefined,
+          technikerAdresse: field("technikerAdresse"),
+          gruppenGroessen: fields.getAll("gruppengroesse").map(Number),
+          repeaterBasisstation: pro && fields.has("repeater"),
+        },
+      }, file instanceof File ? file : undefined)
+      if (!result.success || !result.quoteId) {
+        setFailure(result)
+        return
+      }
+      toast({ title: "Angebot versendet", description: result.orderNumber })
+      router.push(`/warenverwaltung/auftraege/${result.quoteId}`)
+    } catch {
+      setFailure({ success: false, error: "Die Verbindung wurde unterbrochen. Erneut senden setzt denselben Auftrag fort." })
+    } finally {
       setSubmitting(false)
-      return
     }
-
-    if (modus === "kauf" && station === "pro") {
-      toast({
-        title: "Fehler",
-        description: "PRO-Basis-Station ist nur zur Miete verfügbar.",
-        variant: "destructive",
-      })
-      setSubmitting(false)
-      return
-    }
-
-    const result = await createManualQuoteRequest({
-      email,
-      kontaktName: kontaktName || undefined,
-      kontaktFirma: kontaktFirma || undefined,
-      produkt,
-      modus,
-      menge: mengeNum,
-      von: modus === "miete" ? von || undefined : undefined,
-      bis: modus === "miete" ? bis || undefined : undefined,
-      station,
-      gruppen: station === "pro" ? Number(gruppen) : undefined,
-      druck,
-      szenario: szenario || undefined,
-      notes: notes || undefined,
-    })
-
-    setSubmitting(false)
-
-    if (!result.success) {
-      toast({
-        title: "Auftrag konnte nicht erstellt werden",
-        description: result.error || "Unbekannter Fehler",
-        variant: "destructive",
-      })
-      return
-    }
-
-    toast({ title: "Auftrag erstellt", description: `Auftrag #${result.quoteId} wurde angelegt` })
-    router.push(`/warenverwaltung/auftraege/${result.quoteId}`)
   }
 
   return (
-    <Card className="border-2">
-      <CardHeader>
-        <CardTitle>Manuellen Auftrag anlegen</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2 sm:col-span-2">
-              <Label htmlFor="email">E-Mail *</Label>
-              <Input
-                id="email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="kunde@firma.de"
-                className="border-2"
-              />
+    <form onSubmit={handleSubmit} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]">
+      <fieldset disabled={submitting || Boolean(failure?.quoteId)} className="grid min-w-0 gap-5">
+        <Card>
+          <CardHeader><CardTitle>Kunde</CardTitle></CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Field label="Firma"><Input name="kontaktFirma" required maxLength={200} /></Field>
+            <Field label="Ansprechpartner"><Input name="kontaktName" required maxLength={200} /></Field>
+            <Field label="E-Mail für den Angebotsversand"><Input name="email" type="email" required maxLength={255} /></Field>
+            <Field label="Telefon"><Input name="kontaktTelefon" type="tel" required maxLength={50} /></Field>
+            <Field label="Straße und Hausnummer"><Input name="kontaktStrasse" required maxLength={300} /></Field>
+            <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
+              <Field label="Firmen-PLZ"><Input name="kontaktPlz" inputMode="numeric" pattern="[0-9]{5}" maxLength={5} required /></Field>
+              <Field label="Ort"><Input name="kontaktOrt" required maxLength={200} /></Field>
             </div>
+          </CardContent>
+        </Card>
 
-            <div className="space-y-2">
-              <Label htmlFor="kontaktName">Name</Label>
-              <Input
-                id="kontaktName"
-                value={kontaktName}
-                onChange={(e) => setKontaktName(e.target.value)}
-                placeholder="Max Mustermann"
-                className="border-2"
-              />
-            </div>
+        <Card>
+          <CardHeader><CardTitle>Veranstaltung und Lieferung</CardTitle></CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Field label="Veranstaltungsart"><select name="szenario" className={selectClass} defaultValue="corporate"><Options options={SZENARIO_OPTIONS} /></select></Field>
+            <Field label="Veranstaltungsadresse"><Input name="technikerAdresse" required maxLength={500} /></Field>
+            <Field label="Eventbeginn"><Input type="date" required value={von} onChange={(event) => setVon(event.target.value)} /></Field>
+            <Field label="Eventende (optional)"><Input type="date" name="bis" min={von || undefined} /></Field>
+            <Field label="Lieferland"><select className={selectClass} value={land} onChange={(event) => setLand(event.target.value)}><Options options={LIEFERLAND_OPTIONS} /></select></Field>
+            <Field label="Lieferpaket">
+              <select className={selectClass} value={deliveryPackage} onChange={(event) => setPaket(event.target.value as Lieferpaket)}>
+                {LIEFERPAKET_OPTIONS.map((item) => <option key={item.value} value={item.value} disabled={!isLieferpaketAllowed(item.value, daysToEvent)}>{item.label}</option>)}
+              </select>
+            </Field>
+            {land !== "DE" && <p className="text-sm text-muted-foreground">Versandkosten für dieses Lieferland nach Absprache.</p>}
+            {modus === "miete" && <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={flexAvailable && flex} disabled={!flexAvailable} onChange={(event) => setFlex(event.target.checked)} /> Flex-Rückgabe
+            </label>}
+            {!isLieferpaketAllowed(deliveryPackage, daysToEvent) && <p className="text-sm text-destructive sm:col-span-2">Kein Lieferpaket mit ausreichendem Vorlauf verfügbar.</p>}
+          </CardContent>
+        </Card>
 
-            <div className="space-y-2">
-              <Label htmlFor="kontaktFirma">Firma</Label>
-              <Input
-                id="kontaktFirma"
-                value={kontaktFirma}
-                onChange={(e) => setKontaktFirma(e.target.value)}
-                placeholder="Firma GmbH"
-                className="border-2"
-              />
-            </div>
+        <Card>
+          <CardHeader><CardTitle>Produkt und Druck</CardTitle></CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Field label="Produkt"><select className={selectClass} value={produkt} onChange={(event) => setProdukt(event.target.value)}><Options options={products} /></select></Field>
+            <Field label="Miete oder Kauf"><select className={selectClass} value={modus} onChange={(event) => setModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>
+            <Field label="Menge"><Input type="number" value={menge} onChange={(event) => setMenge(event.target.value)} min={MIN_MENGE} max={MAX_MENGE} step={MENGE_STEP} required /></Field>
+            {!textil && <Field label="Variante"><select className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
+            {modus === "kauf" && <Field label="Druck">
+              <select className={selectClass} value={druck} onChange={(event) => setDruck(event.target.value as typeof druck)}>
+                <option value="none">Kein Druck</option><Options options={getDruckArtOptions(produkt)} />
+              </select>
+            </Field>}
+            {textil && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={druckTextilband} onChange={(event) => setDruckTextilband(event.target.checked)} /> Textilband bedrucken</label>}
+            {print === "logo" && <>
+              <Field label="Probedruck"><select className={selectClass} value={probedruckOption} onChange={(event) => setProbedruck(event.target.value as ProbedruckOption)}><Options options={getProbedruckOptions(produkt)} /></select></Field>
+              <Field label="Logo (PNG, max. 2 MB)"><Input type="file" accept="image/png" name="logo" required /></Field>
+            </>}
+          </CardContent>
+        </Card>
 
-            <div className="space-y-2">
-              <Label htmlFor="produkt">Produkt *</Label>
-              <Select value={produkt} onValueChange={setProdukt}>
-                <SelectTrigger id="produkt" className="border-2">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PRODUKT_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="modus">Modus *</Label>
-              <Select
-                value={modus}
-                onValueChange={(v) => setModus(v as "miete" | "kauf")}
-              >
-                <SelectTrigger id="modus" className="border-2">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="miete">Miete</SelectItem>
-                  <SelectItem value="kauf">Kauf</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="menge">Menge *</Label>
-              <Input
-                id="menge"
-                type="number"
-                required
-                min={100}
-                step={50}
-                value={menge}
-                onChange={(e) => setMenge(e.target.value)}
-                className="border-2"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="station">Station</Label>
-              <Select value={station} onValueChange={setStation}>
-                <SelectTrigger id="station" className="border-2">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {stationOptions.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {modus === "kauf" && (
-                <p className="text-xs text-muted-foreground">
-                  PRO-Basis-Station nur bei Modus „Miete“ verfügbar.
-                </p>
-              )}
-            </div>
-
-            {station === "pro" && (
-              <div className="space-y-2">
-                <Label htmlFor="gruppen">Gruppen (PRO) *</Label>
-                <Input
-                  id="gruppen"
-                  type="number"
-                  required
-                  min={1}
-                  max={maxGruppen}
-                  value={gruppen}
-                  onChange={(e) => setGruppen(e.target.value)}
-                  className="border-2"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Gruppenprogrammierung: 1–{maxGruppen} Gruppen bei {mengeNum || "…"} Bändern.
-                </p>
+        <Card>
+          <CardHeader><CardTitle>Steuerung und Technik</CardTitle></CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Field label="Basis-Station"><select className={selectClass} value={station} onChange={(event) => setStation(event.target.value)}><Options options={STATION_OPTIONS} /></select></Field>
+            {station === "eco" && <Field label="ECO Handcontroller"><select className={selectClass} value={ecoModus} onChange={(event) => setEcoModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>}
+            {pro && <>
+              <Field label="Anzahl Gruppen"><Input type="number" min={1} max={groupLimit} value={groupCount} onChange={(event) => setGruppen(event.target.valueAsNumber || 1)} required /></Field>
+              <div key={`${groupCount}-${amount}`} className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-4">
+                {equalSplitToMenge(Math.min(MAX_MENGE, amount), groupCount).map((size, index) => (
+                  <Field key={index} label={`Gruppe ${index + 1}`}><Input type="number" name="gruppengroesse" min={50} max={MAX_MENGE} step={50} defaultValue={size} required /></Field>
+                ))}
               </div>
-            )}
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={vorprogrammiertZusenden} onChange={(event) => setVorprogrammiert(event.target.checked)} /> Szenen vorprogrammieren</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="repeater" /> Repeater-Basisstation</label>
+              <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={techniker} onChange={(event) => setTechniker(event.target.checked)} /> Techniker vor Ort buchen</label>
+              {techniker && <>
+                <Field label="Einsatztage"><Input type="number" min={1} required value={technikerTage} onChange={(event) => setTechnikerTage(event.target.value)} /></Field>
+                <Field label="Einfache Fahrtstrecke (km)"><Input type="number" min={0} required value={technikerKm} onChange={(event) => setTechnikerKm(event.target.value)} /></Field>
+                <Field label="Licht-Steuerpult"><select className={selectClass} value={technikerSteuerpult} onChange={(event) => setTechnikerSteuerpult(event.target.value as typeof technikerSteuerpult)}><Options options={TECHNIKER_STEUERPULT_OPTIONS} /></select></Field>
+              </>}
+            </>}
+          </CardContent>
+        </Card>
 
-            {modus === "miete" && (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="von">Event von *</Label>
-                  <Input
-                    id="von"
-                    type="date"
-                    required
-                    value={von}
-                    onChange={(e) => setVon(e.target.value)}
-                    className="border-2"
-                  />
+        <Card>
+          <CardHeader><CardTitle>Interne Notizen</CardTitle></CardHeader>
+          <CardContent><Textarea aria-label="Interne Notizen" name="notes" maxLength={5000} rows={3} /></CardContent>
+        </Card>
+      </fieldset>
+
+      <Card className="lg:sticky lg:top-6">
+        <CardHeader><CardTitle>Angebot und Versand</CardTitle></CardHeader>
+        <CardContent className="grid gap-4">
+          {price.gueltig ? (
+            <div className="grid gap-2 text-sm">
+              {price.positionen.map((position) => (
+                <div key={position.pos} className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{position.pos}</span>
+                  <span className="shrink-0 tabular-nums">{formatEur(position.summe)}</span>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="bis">Event bis</Label>
-                  <Input
-                    id="bis"
-                    type="date"
-                    value={bis}
-                    onChange={(e) => setBis(e.target.value)}
-                    className="border-2"
-                  />
-                </div>
-              </>
-            )}
-
-            <div className="space-y-2 sm:col-span-2">
-              <Label htmlFor="szenario">Event / Szenario</Label>
-              <Select value={szenario || "none"} onValueChange={(v) => setSzenario(v === "none" ? "" : v)}>
-                <SelectTrigger id="szenario" className="border-2">
-                  <SelectValue placeholder="Optional wählen" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Kein Szenario</SelectItem>
-                  {SZENARIO_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              ))}
+              <div className="flex justify-between gap-4 border-t pt-2 font-medium"><span>Gesamt netto</span><span>{formatEur(price.gesamt_netto)}</span></div>
+              <div className="flex justify-between gap-4 font-medium"><span>Gesamt brutto</span><span>{formatEur(price.gesamt_brutto)}</span></div>
             </div>
-
-            <div className="flex items-center gap-2 sm:col-span-2">
-              <Checkbox
-                id="druck"
-                checked={druck}
-                onCheckedChange={(checked) => setDruck(checked === true)}
-                disabled={modus === "miete"}
-              />
-              <Label htmlFor="druck" className="font-normal cursor-pointer">
-                Bedruckung (nur Kauf)
-              </Label>
-            </div>
-
-            <div className="space-y-2 sm:col-span-2">
-              <Label htmlFor="notes">Interne Notizen</Label>
-              <Textarea
-                id="notes"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Optionale Hinweise für das Team"
-                rows={3}
-                className="border-2"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button type="submit" disabled={submitting} className="gap-2">
-              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Auftrag anlegen
+          ) : <p className="text-sm text-destructive">{price.fehler.join(" · ")}</p>}
+          <Field label="Zahlungsart nach Annahme">
+            <select className={selectClass} value={paymentMode} disabled={submitting || Boolean(failure?.quoteId)} onChange={(event) => setPaymentMode(event.target.value as OfferPaymentMode)}>
+              {stripeConfigured && <option value="stripe">Online-Zahlung mit Stripe</option>}
+              <option value="manual">Rechnung / Überweisung</option>
+            </select>
+          </Field>
+          <p className="text-sm text-muted-foreground">Der Kunde erhält das sevdesk-PDF und den Link zur Angebotsannahme per E-Mail.</p>
+          {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
+          {failure && <Alert variant="destructive"><AlertDescription>{failure.error || "Die Verarbeitung ist fehlgeschlagen."}</AlertDescription></Alert>}
+          {failure?.quoteId ? (
+            <Button asChild><Link href={`/warenverwaltung/auftraege/${failure.quoteId}`}>Auftrag öffnen und fortsetzen</Link></Button>
+          ) : (
+            <Button type="submit" disabled={submitting || !sendReady}>
+              {submitting ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+              {submitting ? "Auftrag wird verarbeitet …" : "Auftrag anlegen und Angebot senden"}
             </Button>
-          </div>
-        </form>
-      </CardContent>
-    </Card>
+          )}
+        </CardContent>
+      </Card>
+    </form>
   )
 }

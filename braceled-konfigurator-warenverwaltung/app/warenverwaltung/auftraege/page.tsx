@@ -1,7 +1,7 @@
 import Link from "next/link"
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
-import { isAuthenticated, getUser, canAdmin } from "@/lib/auth"
+import { canEdit, getUser, canAdmin } from "@/lib/auth"
 import { expireStaleQuotes } from "@/lib/quotes-internal"
 import { getQuoteRequestStats, listPriorityFulfillmentOrders, listQuoteRequests } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
@@ -17,9 +17,9 @@ export default async function AuftraegePage({
 }: {
   searchParams: Promise<{ status?: string; source?: string; archiv?: string }>
 }) {
-  if (!(await isAuthenticated())) redirect("/login")
-
   const user = await getUser()
+  if (!user) redirect("/login")
+  if (!(await canEdit(user))) redirect("/warenverwaltung")
   const userCanAdmin = await canAdmin(user)
 
   const params = await searchParams
@@ -47,8 +47,8 @@ export default async function AuftraegePage({
     <OperationsShell
       activeTab="auftraege"
       quoteStats={quoteStats}
-      userCanAdmin={userCanAdmin}
-      headerActions={
+      userCanManageOrders
+      headerActions={userCanAdmin && (
         <Button
           asChild
           variant="outline"
@@ -57,7 +57,7 @@ export default async function AuftraegePage({
         >
           <Link href="/admin/einstellungen/e-mails">E-Mails</Link>
         </Button>
-      }
+      )}
     >
       {userCanAdmin && !showArchived && (
         <Suspense fallback={null}>

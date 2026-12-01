@@ -117,12 +117,11 @@ function buildOrderAddress(quote: QuoteRequest): string {
   if (name) lines.push(name)
   if (!firma && !name) lines.push("Kunde Wristlink")
 
-  if (isForwardedEmailReference(quote.external_ref)) {
-    const street = config.kontaktStrasse?.trim()
-    const city = [config.kontaktPlz?.trim(), config.kontaktOrt?.trim()].filter(Boolean).join(" ")
-    if (street) lines.push(street)
-    if (city) lines.push(city)
-  } else if (config.technikerAdresse?.trim()) {
+  const street = config.kontaktStrasse?.trim()
+  const city = [config.kontaktPlz?.trim(), config.kontaktOrt?.trim()].filter(Boolean).join(" ")
+  if (street) lines.push(street)
+  if (city) lines.push(city)
+  if (!street && !city && config.technikerAdresse?.trim() && !isForwardedEmailReference(quote.external_ref)) {
     lines.push(config.technikerAdresse.trim())
   }
 
@@ -145,11 +144,7 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
   const zeitraum = formatDateRange(config.von, config.bis)
   const carrierPhrase = formatVersandCarrierPhrase()
 
-  if (
-    pos.includes(`(${modusLabel(config.modus)})`) ||
-    pos.includes(`(${config.modus})`) ||
-    pos.startsWith(produktBasis)
-  ) {
+  if (pos.startsWith(produktBasis)) {
     const details: string[] = [
       `Hochwertige LED-Armbänder für Events – synchron ansteuerbar, robust und für große Mengen ausgelegt.`,
       `${config.menge.toLocaleString("de-DE")} Stück`,
@@ -212,7 +207,9 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
   }
 
   if (pos.startsWith("Versand ")) {
-    return `Versand innerhalb Deutschlands per ${carrierPhrase}.`
+    return config.land === "DE"
+      ? `Versand innerhalb Deutschlands per ${carrierPhrase}.`
+      : "Versandkosten und Versandart werden separat abgestimmt."
   }
 
   if (pos === "Techniker – Reisepauschale") {
@@ -224,7 +221,7 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
   }
   if (pos === "Techniker – Fahrtkosten") {
     return config.technikerKm
-      ? `Fahrtkosten für ${config.technikerKm.toLocaleString("de-DE")} km (Hin- und Rückfahrt ab Wehrheim).`
+      ? `Fahrtkosten auf Basis der erfassten Entfernung von ${config.technikerKm.toLocaleString("de-DE")} km ab Wehrheim.`
       : "Fahrtkosten gemäß Kilometerangabe (ab Wehrheim)."
   }
 
@@ -234,7 +231,7 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
 function mapPricePositions(positionen: PreisPosition[], config: QuoteConfig): OrderPosPayload[] {
   const partId = getDefaultPartId()
   return positionen
-    .filter((p) => p.summe > 0)
+    .filter((p) => p.summe > 0 || p.pos.startsWith("Versand") || p.pos.startsWith("Lieferpaket"))
     .map((p, index) => {
       const quantity = p.menge > 0 ? p.menge : 1
       const unitPrice = p.menge > 0 ? p.einzel : p.summe
@@ -266,17 +263,9 @@ function buildHeadText(quote: QuoteRequest): string {
 
   const blocks: string[] = [
     htmlParagraph("Sehr geehrte Damen und Herren,"),
-    htmlParagraph(
-      isForwardedEmailReference(quote.external_ref)
-        ? "Vielen Dank für Ihre Anfrage. Gerne unterbreiten wir Ihnen folgendes Angebot."
-        : "vielen Dank für Ihre Anfrage über den WIRKUNG Wristlink Konfigurator. Gerne unterbreiten wir Ihnen folgendes Angebot.",
-    ),
+    htmlParagraph("vielen Dank für Ihre Anfrage. Gerne unterbreiten wir Ihnen folgendes Angebot."),
     htmlParagraph(`Anfrage-Nr.: #${quote.id}`),
   ]
-
-  if (quote.public_token && !isForwardedEmailReference(quote.external_ref)) {
-    blocks.push(htmlParagraph(`Referenz: ${quote.public_token}`))
-  }
 
   const kundenangaben: string[] = []
   if (config.kontaktName?.trim()) kundenangaben.push(`Ansprechpartner: ${config.kontaktName.trim()}`)

@@ -51,8 +51,8 @@ export default async function DashboardPage() {
     getCustomers(),
     getOpenRentals(),
     getInventoryLots(),
-    getQuoteRequestStats(),
-    listPriorityFulfillmentOrders(3),
+    userCanEdit ? getQuoteRequestStats() : Promise.resolve({}),
+    userCanEdit ? listPriorityFulfillmentOrders(3) : Promise.resolve([]),
   ])
 
   return (
@@ -67,7 +67,7 @@ export default async function DashboardPage() {
       <OperationsShell
         activeTab="overview"
         quoteStats={quoteStats}
-        userCanAdmin={userCanAdmin}
+        userCanManageOrders={userCanEdit}
         headerActions={
           <OperationsHeaderActions
             userCanEdit={userCanEdit}

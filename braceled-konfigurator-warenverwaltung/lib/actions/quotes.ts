@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache"
 import { getDb } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import { getVerifiedLead } from "@/lib/actions/leads"
-import { getLeadById, getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
+import { getLeadById } from "@/lib/actions/leads-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { renderEmailPreview } from "@/lib/konfigurator/email"
 import type { PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus, FulfillmentStatus } from "@/lib/konfigurator/types"
@@ -31,7 +31,6 @@ import {
   compareFulfillmentUrgency,
   isFulfillmentWorkOpen,
 } from "@/lib/konfigurator/fulfillment-timing"
-import { defaultGroesseProGruppe, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
 import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
 import { formatDate } from "@/lib/utils/date"
 
@@ -48,100 +47,6 @@ export type QuoteListOptions = {
   skipExpire?: boolean
   tableView?: boolean
   limit?: number
-}
-
-export type ManualQuoteInput = {
-  email: string
-  kontaktName?: string
-  kontaktFirma?: string
-  produkt: string
-  modus: "miete" | "kauf"
-  menge: number
-  von?: string
-  bis?: string
-  station?: string
-  gruppen?: number
-  druck?: boolean
-  szenario?: string
-  notes?: string
-}
-
-export async function createManualQuoteRequest(
-  input: ManualQuoteInput,
-): Promise<{ success: boolean; error?: string; quoteId?: number }> {
-  await requireRole(["ADMIN"])
-
-  const email = input.email.trim().toLowerCase()
-  if (!email || !email.includes("@")) {
-    return { success: false, error: "Gültige E-Mail-Adresse erforderlich" }
-  }
-
-  if (input.modus === "miete" && !input.von?.trim()) {
-    return { success: false, error: "Mietzeitraum (von) ist erforderlich" }
-  }
-
-  const station = input.station ?? "keine"
-  if (station === "pro" && input.modus === "kauf") {
-    return {
-      success: false,
-      error: "PRO-Basis-Station ist nur zur Miete verfügbar. Bitte Modus „Miete“ wählen oder eine andere Station.",
-    }
-  }
-
-  const gruppen =
-    station === "pro"
-      ? Math.min(
-          maxGruppenAnzahl(input.menge),
-          Math.max(1, Math.floor(input.gruppen ?? 1)),
-        )
-      : 0
-
-  const config: QuoteConfig = {
-    kontaktName: input.kontaktName?.trim() || undefined,
-    kontaktFirma: input.kontaktFirma?.trim() || undefined,
-    szenario: input.szenario?.trim() || undefined,
-    produkt: input.produkt,
-    modus: input.modus,
-    menge: input.menge,
-    von: input.von?.trim() || undefined,
-    bis: input.bis?.trim() || undefined,
-    druck: input.druck ?? false,
-    station,
-    stationModus: station === "pro" ? "miete" : input.modus,
-    gruppen,
-    baenderProGruppe: gruppen > 0 ? defaultGroesseProGruppe(input.menge, gruppen) : 0,
-    kanalanzahl: 1,
-    lieferpaket: "regulaer",
-    land: "DE",
-    lieferzeit: "standard",
-  }
-
-  const price = rechnePreis(config)
-  if (!price.gueltig) {
-    return { success: false, error: price.fehler.join("; ") }
-  }
-
-  const lead = await getOrCreateVerifiedLeadForEmail(email)
-
-  const result = await createQuoteWithHold({
-    leadId: lead.id,
-    config,
-    price,
-    source: "manual",
-    notes: input.notes?.trim() || undefined,
-    sendCustomerEmail: false,
-    skipNotifications: true,
-  })
-
-  if (result.success) {
-    revalidatePath("/warenverwaltung/auftraege")
-  }
-
-  return {
-    success: result.success,
-    error: result.error,
-    quoteId: result.quoteId,
-  }
 }
 
 const ACTIVE_QUOTE_STATUSES: QuoteStatus[] = ["submitted", "payment_pending", "approved"]
@@ -249,7 +154,7 @@ export async function listQuoteRequests(
   filters?: QuoteListFilters,
   options?: QuoteListOptions,
 ): Promise<QuoteRequest[]> {
-  await requireRole(["ADMIN"])
+  await requireRole(["ADMIN", "EDITOR"])
   if (!options?.skipExpire) {
     await expireStaleQuotes()
   }
@@ -285,6 +190,10 @@ export async function listQuoteRequests(
         ) AS price_snapshot_json,
         qr.status,
         qr.source,
+        qr.offer_payment_mode,
+        qr.manual_submission_id,
+        qr.offer_email_sent_at,
+        qr.sevdesk_sent_at,
         qr.booking_id,
         qr.rejection_reason,
         qr.external_ref,
@@ -332,7 +241,7 @@ export async function listQuoteRequests(
 }
 
 export async function listPriorityFulfillmentOrders(limit = 3): Promise<QuoteRequest[]> {
-  await requireRole(["ADMIN"])
+  await requireRole(["ADMIN", "EDITOR"])
 
   const sql = getDb()
   const rows = await sql`
@@ -355,7 +264,7 @@ export async function getQuoteRequestStats(options?: {
   skipExpire?: boolean
   archived?: boolean
 }): Promise<Record<string, number>> {
-  await requireRole(["ADMIN"])
+  await requireRole(["ADMIN", "EDITOR"])
   if (!options?.skipExpire) {
     await expireStaleQuotes()
   }
@@ -390,7 +299,7 @@ export async function getQuoteRequestStats(options?: {
 
 export async function adminApproveQuote(quoteId: number, options?: { skipStripe?: boolean }) {
   await requireRole(["ADMIN"])
-  return approveQuoteRequest(quoteId, options)
+  return approveQuoteRequest(quoteId, { skipStripe: options?.skipStripe })
 }
 
 export async function adminRejectQuote(quoteId: number, reasonId: RejectionReasonId) {

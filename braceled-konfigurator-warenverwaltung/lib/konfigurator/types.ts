@@ -152,6 +152,7 @@ export type QuoteRequest = {
   offer_pdf_filename: string | null
   sevdesk_order_id: string | null
   sevdesk_order_number: string | null
+  manual_offer_delivery?: "pending" | "email_sent"
   packing_docs_printed_at: string | null
   archived_at: string | null
   /** Interne Druck-Einkaufskosten (netto) für das KPI-Dashboard */

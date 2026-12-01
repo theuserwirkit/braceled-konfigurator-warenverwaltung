@@ -1,6 +1,6 @@
 import Link from "next/link"
 import { notFound, redirect } from "next/navigation"
-import { isAuthenticated, getUser, canAdmin } from "@/lib/auth"
+import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { getQuoteById, getQuoteRequestStats } from "@/lib/actions/quotes"
 import { listFulfillmentEvents } from "@/lib/actions/fulfillment"
 import {
@@ -29,6 +29,7 @@ import { loadPackingSheetForQuote } from "@/lib/konfigurator/packing-sheet-loade
 import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status"
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
+import { ManualOfferRetry } from "@/components/admin/manual-quote-form"
 
 export const dynamic = "force-dynamic"
 
@@ -37,9 +38,9 @@ export default async function AuftragDetailPage({
 }: {
   params: Promise<{ id: string }>
 }) {
-  if (!(await isAuthenticated())) redirect("/login")
-
   const user = await getUser()
+  if (!user) redirect("/login")
+  if (!(await canEdit(user))) redirect("/warenverwaltung")
   const userCanAdmin = await canAdmin(user)
 
   const { id } = await params
@@ -153,7 +154,7 @@ export default async function AuftragDetailPage({
   }
 
   return (
-    <OperationsShell activeTab="auftraege" quoteStats={quoteStats} userCanAdmin={userCanAdmin}>
+    <OperationsShell activeTab="auftraege" quoteStats={quoteStats} userCanManageOrders>
       <div className="w-full space-y-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-start gap-3">
@@ -169,7 +170,7 @@ export default async function AuftragDetailPage({
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">{SOURCE_LABELS[quote.source]}</Badge>
             <Badge variant={statusBadgeVariant(quote.status)}>
-              {STATUS_LABELS[quote.status] || quote.status}
+              {quote.manual_offer_delivery === "pending" ? "Angebotsversand ausstehend" : STATUS_LABELS[quote.status]}
             </Badge>
             {quote.fulfillment_status && (
               <Badge variant="secondary">
@@ -179,8 +180,12 @@ export default async function AuftragDetailPage({
           </div>
         </div>
 
+        {quote.manual_offer_delivery && (
+          <ManualOfferRetry quoteId={quote.id} emailSent={quote.manual_offer_delivery === "email_sent"} />
+        )}
         <AuftragDetailView
           quote={quoteForClient}
+          userCanAdmin={userCanAdmin}
           leadEmail={quote.lead_email || ""}
           events={events}
           stripeConfigured={isStripeConfigured()}

@@ -42,6 +42,7 @@ const TERMINAL_STATUSES: QuoteStatus[] = ["rejected", "expired", "cancelled", "d
 
 export function QuoteOrderWorkflow({
   quote,
+  userCanAdmin,
   leadEmail,
   events,
   stripeConfigured,
@@ -52,6 +53,7 @@ export function QuoteOrderWorkflow({
 }: {
   /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
   quote: Omit<QuoteRequest, "public_token">
+  userCanAdmin: boolean
   leadEmail: string
   events: QuoteFulfillmentEvent[]
   stripeConfigured: boolean
@@ -148,6 +150,7 @@ export function QuoteOrderWorkflow({
   const showFooter = !complete || viewIndex > 0
   const showPrimary =
     isViewingCurrent &&
+    (userCanAdmin || phase === "material_zuweisen" || phase === "unterlagen_drucken") &&
     (isWarehousePhase || (quote.status === "paid" && phase && phase !== "freigabe" && phase !== "geldeingang"))
 
   if (isTerminalStatus) {
@@ -172,6 +175,9 @@ export function QuoteOrderWorkflow({
 
   function renderStepContent() {
     if (!viewKey) return null
+    if ((!userCanAdmin || quote.manual_offer_delivery === "pending") && (viewKey === "freigabe" || viewKey === "geldeingang")) {
+      return null
+    }
 
     if (viewKey === "freigabe" && quote.status === "submitted") {
       return (
@@ -244,7 +250,7 @@ export function QuoteOrderWorkflow({
               Checkliste verfügbar, sobald die Material-Zuweisung vollständig ist.
             </p>
           )}
-          {isViewingCurrent && leadEmail && (
+          {userCanAdmin && isViewingCurrent && leadEmail && (
             <QuoteFulfillmentWorkflow
               quote={quote}
               leadEmail={leadEmail}
@@ -258,7 +264,7 @@ export function QuoteOrderWorkflow({
     }
 
     if (
-      quote.status === "paid" &&
+      userCanAdmin && quote.status === "paid" &&
       leadEmail &&
       typeof viewKey === "string" &&
       !["freigabe", "geldeingang", "material_zuweisen", "unterlagen_drucken"].includes(viewKey)

@@ -89,9 +89,25 @@ const reviewFilter = `review_closed_at IS NULL AND (
 )`
 const closedFilter = "review_closed_at IS NOT NULL OR status = 'ready'"
 
-export async function countOpenEmailOfferIntakes() {
-  const [row] = await getDb().query(`SELECT COUNT(*)::int AS count FROM email_offer_intakes WHERE ${reviewFilter}`)
-  return Number(row.count)
+export type OrderEmailIntake = Pick<EmailOfferIntake,
+  "subject" | "customer_email" | "external_ref" | "extracted_config" | "created_at" | "status" | "review_closed_at"
+> & { has_quote: boolean }
+
+export async function listOrderEmailIntakes() {
+  const sql = getDb()
+  return await sql`
+    SELECT intake.subject, intake.customer_email, intake.external_ref, intake.extracted_config,
+      intake.created_at, intake.review_closed_at,
+      CASE WHEN intake.status = 'preparing' AND intake.updated_at < NOW() - INTERVAL '3 minutes'
+        THEN 'error' ELSE intake.status END AS status,
+      EXISTS (
+        SELECT 1 FROM quote_requests AS quote
+        WHERE quote.external_ref = intake.external_ref AND quote.source IN ('manual', 'n8n_email')
+          AND quote.status <> 'draft'
+      ) AS has_quote
+    FROM email_offer_intakes AS intake
+    ORDER BY intake.created_at DESC, intake.external_ref
+  ` as OrderEmailIntake[]
 }
 
 export async function listEmailOfferIntakes(closed: boolean, offset: number, limit: number) {

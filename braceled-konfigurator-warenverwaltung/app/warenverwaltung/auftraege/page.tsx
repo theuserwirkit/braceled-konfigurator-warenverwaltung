@@ -3,12 +3,14 @@ import { Mail } from "lucide-react"
 import { redirect } from "next/navigation"
 import { canEdit, getUser, canAdmin } from "@/lib/auth"
 import { expireStaleQuotes } from "@/lib/quotes-internal"
-import { getQuoteRequestStats, listPriorityFulfillmentOrders, listQuoteRequests } from "@/lib/actions/quotes"
+import { getQuoteRequestStats, listQuoteRequests } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { QuotesListPanel } from "@/components/dashboard/quotes-list-panel"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { countOpenEmailOfferIntakes } from "@/lib/konfigurator/email-offer-intake"
+import { listOrderEmailIntakes } from "@/lib/konfigurator/email-offer-intake"
+import { getEmailIntakeAction, listOrderTodos } from "@/lib/konfigurator/order-todos"
+import { OrderTodos } from "@/components/admin/order-todos"
 import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
@@ -37,14 +39,26 @@ export default async function AuftraegePage({
   if (sourceFilter && sourceFilter !== "all") quoteFilters.source = sourceFilter
   if (statusFilter && statusFilter !== "all") quoteFilters.status = statusFilter
 
-  const [_, stats, quotes, priorityOrders, quoteStats, openEmails] = await Promise.all([
+  const emailIntakesPromise = userCanAdmin && !showArchived ? listOrderEmailIntakes() : Promise.resolve([])
+  const [_, stats, quotes, quoteStats, emailIntakes, todos] = await Promise.all([
     expireStaleQuotes(),
     getQuoteRequestStats({ skipExpire: true, archived: showArchived }),
     listQuoteRequests(quoteFilters, { skipExpire: true, tableView: true, limit: 100 }),
-    showArchived ? Promise.resolve([]) : listPriorityFulfillmentOrders(3),
     getQuoteRequestStats({ skipExpire: true }),
-    userCanAdmin ? countOpenEmailOfferIntakes() : Promise.resolve(0),
+    emailIntakesPromise,
+    showArchived ? Promise.resolve([]) : listOrderTodos(emailIntakesPromise, userCanAdmin),
   ])
+
+  const openEmails = emailIntakes.filter((intake) =>
+    !intake.review_closed_at && (intake.status === "needs_review" || intake.status === "error")
+  ).length
+  const emailRequests = emailIntakes.filter((intake) => !intake.has_quote)
+  const showEmailRows =
+    (!sourceFilter || sourceFilter === "all" || sourceFilter === "n8n_email") &&
+    (!statusFilter || ["all", "active", "submitted"].includes(statusFilter))
+  const emailRows = showEmailRows ? emailRequests.slice(0, 100).map((intake) => ({
+    ...intake, action: getEmailIntakeAction(intake),
+  })) : []
 
   return (
     <OperationsShell
@@ -62,11 +76,12 @@ export default async function AuftraegePage({
         </Button>
       )}
     >
+      {!showArchived && <div className="mb-6"><OrderTodos todos={todos} /></div>}
       {userCanAdmin && (
         <div className="mb-4 flex">
           <Button asChild variant="outline">
             <Link href={EMAIL_OFFER_INBOX}>
-              <Mail aria-hidden="true" /> E-Mail-Anfragen <Badge variant="secondary">{openEmails} offen</Badge>
+              <Mail aria-hidden="true" /> E-Mail-Anfragen {!showArchived && <Badge variant="secondary">{openEmails} offene Rückfragen</Badge>}
             </Link>
           </Button>
         </div>
@@ -74,7 +89,8 @@ export default async function AuftraegePage({
       <QuotesListPanel
         quotes={quotes}
         stats={stats}
-        priorityOrders={priorityOrders}
+        emailRows={emailRows}
+        emailRequestCount={emailRequests.length}
         statusFilter={statusFilter}
         sourceFilter={sourceFilter}
         showArchived={showArchived}

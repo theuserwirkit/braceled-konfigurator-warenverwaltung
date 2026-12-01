@@ -262,7 +262,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
     if (externalRef) {
       await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [externalRef])
       const [intake] = await sql`
-        SELECT review_closed_at, CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
+        SELECT CASE WHEN status = 'preparing' AND updated_at < NOW() - INTERVAL '3 minutes'
           THEN 'error' ELSE status END AS status
         FROM email_offer_intakes WHERE external_ref = ${externalRef}
       `
@@ -279,8 +279,8 @@ export async function createManualOfferDraft(input: unknown, logo: File | null):
           ? { success: true, quoteId: linkedOffer.id, orderNumber: linkedOffer.sevdesk_order_number ?? undefined }
           : { success: false, quoteId: linkedOffer.id, error: "Ein Angebotsentwurf ist bereits vorhanden. Bitte öffne ihn und prüfe den PDF-Status." }
       }
-      if (intake.review_closed_at || intake.status === "ready" || intake.status === "preparing") {
-        return { success: false, error: "Die E-Mail-Anfrage muss zur Bearbeitung offen sein. Bitte prüfe ihren Status im Posteingang." }
+      if (intake.status === "ready" || intake.status === "preparing") {
+        return { success: false, error: "Bitte prüfe den Import- oder Angebotsstatus der E-Mail-Anfrage." }
       }
     }
     const configurationError = getManualOfferConfigurationError()

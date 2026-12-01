@@ -30,6 +30,8 @@ import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
+import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { ManualOfferReview } from "@/components/admin/manual-quote-form"
 
 export const dynamic = "force-dynamic"
@@ -67,7 +69,7 @@ export default async function AuftragDetailPage({
     (config.modus === "miete" && Boolean(quote.booking_id)) ||
     needsReturnModal
 
-  const [events, warehouseData, bookingModalData, canPrintWarehouseLabels, warehouseContext, packingSheetData, versions] =
+  const [events, warehouseData, bookingModalData, canPrintWarehouseLabels, warehouseContext, packingSheetData, versions, emailIntake] =
     await Promise.all([
       ["paid", "approved", "payment_pending", "submitted"].includes(quote.status)
         ? listFulfillmentEvents(quoteId).catch(() => [])
@@ -98,6 +100,7 @@ export default async function AuftragDetailPage({
         ? loadPackingSheetForQuote(quoteId).catch(() => null)
         : Promise.resolve(null),
       listQuoteVersions(quote.id),
+      emailFingerprint ? getEmailOfferIntake(emailFingerprint) : Promise.resolve(null),
     ])
 
   const bookingModalProps = bookingModalData
@@ -202,6 +205,17 @@ export default async function AuftragDetailPage({
           warehouseContext={resolvedWarehouseContext}
           warehousePanelProps={warehousePanelProps}
           packingSheetData={packingSheetData}
+          emailStep={emailIntake && emailFingerprint ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="break-words font-medium">{emailIntake.subject || "E-Mail ohne Betreff"}</p>
+                <Button asChild variant="outline" size="sm">
+                  <Link href={`${EMAIL_OFFER_INBOX}/${emailFingerprint}`}>Erkannte Daten und Rückfragen</Link>
+                </Button>
+              </div>
+              <EmailOfferSource source={emailIntake.source_text} fields={emailIntake.extracted_config} email={emailIntake.customer_email} />
+            </div>
+          ) : undefined}
           infoTab={<AuftragInfoTab quote={quote} config={config} price={price} versions={versions} />}
         />
       </div>

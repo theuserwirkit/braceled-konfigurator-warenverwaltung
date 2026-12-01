@@ -45,10 +45,10 @@ export default async function EmailAnfragenPage({ searchParams }: {
           <h2 className="text-2xl font-bold">E-Mail-Anfragen</h2>
           <nav aria-label="Status der E-Mail-Anfragen" className="flex gap-2">
             <Button asChild size="sm" variant={closed ? "outline" : "default"}>
-              <Link href={EMAIL_OFFER_INBOX} aria-current={closed ? undefined : "page"}>Offen</Link>
+              <Link href={EMAIL_OFFER_INBOX} aria-current={closed ? undefined : "page"}>Rückfragen offen</Link>
             </Button>
             <Button asChild size="sm" variant={closed ? "default" : "outline"}>
-              <Link href={doneHref} aria-current={closed ? "page" : undefined}>Erledigt</Link>
+              <Link href={doneHref} aria-current={closed ? "page" : undefined}>Rückfragen erledigt</Link>
             </Button>
           </nav>
         </div>
@@ -87,7 +87,7 @@ export default async function EmailAnfragenPage({ searchParams }: {
             </ul>
           ) : (
             <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-              {page > 1 ? "Auf dieser Seite sind keine Anfragen." : closed ? "Keine erledigten E-Mail-Anfragen." : "Keine offenen E-Mail-Anfragen."}
+              {page > 1 ? "Auf dieser Seite sind keine Anfragen." : closed ? "Keine Anfragen mit erledigten Rückfragen." : "Keine offenen Rückfragen."}
             </p>
           )}
         </Card>

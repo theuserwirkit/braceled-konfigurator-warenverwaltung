@@ -10,6 +10,7 @@ import type { FulfillmentStatus, QuoteRequest, QuoteStatus } from "@/lib/konfigu
 export type WarehousePipelineStepKey = "material_zuweisen" | "unterlagen_drucken"
 
 export type OrderPipelineStepKey =
+  | "emailanfrage"
   | "freigabe"
   | "geldeingang"
   | FulfillmentStatus
@@ -25,13 +26,15 @@ export type WarehousePipelineContext = {
   packingDocsPrinted: boolean
 }
 
-export function getOrderPipelineSteps(hasDruck: boolean): OrderPipelineStep[] {
+export function getOrderPipelineSteps(hasDruck: boolean, hasEmailIntake = false): OrderPipelineStep[] {
   const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck)
   const verpacktIdx = fulfillmentSteps.indexOf("verpackt")
   const beforeVerpackt = fulfillmentSteps.slice(0, verpacktIdx)
   const fromVerpackt = fulfillmentSteps.slice(verpacktIdx)
 
+  const emailStep: OrderPipelineStep[] = hasEmailIntake ? [{ key: "emailanfrage", label: "E-Mailanfrage" }] : []
   return [
+    ...emailStep,
     { key: "freigabe", label: "Freigabe" },
     { key: "geldeingang", label: "Geldeingang" },
     ...beforeVerpackt.map((key) => ({

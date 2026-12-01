@@ -215,7 +215,10 @@ export async function listQuoteRequests(
       WHERE qr.status != 'draft'
         AND (${statusFilter}::text[] IS NULL OR qr.status = ANY(${statusFilter}::text[]))
         AND (${!fulfillmentOpenOnly}::boolean OR qr.fulfillment_status IS NULL OR qr.fulfillment_status != 'zurueckgepackt')
-        AND (${filters?.source ?? null}::text IS NULL OR qr.source = ${filters?.source ?? null})
+        AND (${filters?.source ?? null}::text IS NULL OR
+          (CASE WHEN qr.source = 'manual' AND qr.external_ref LIKE 'forwarded-email:%'
+            THEN 'n8n_email' ELSE qr.source END) = ${filters?.source ?? null}
+        )
         AND (
           (${archivedOnly}::boolean AND qr.archived_at IS NOT NULL)
           OR (NOT ${archivedOnly}::boolean AND qr.archived_at IS NULL)

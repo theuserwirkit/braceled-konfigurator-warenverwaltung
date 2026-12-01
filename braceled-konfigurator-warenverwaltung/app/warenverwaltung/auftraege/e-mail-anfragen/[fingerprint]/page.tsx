@@ -8,6 +8,7 @@ import { getEmailOfferIntake, retryEmailOfferIntake, setEmailOfferReviewClosed }
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { PRODUCT_OPTIONS, STATION_OPTIONS } from "@/lib/konfigurator/product-info"
 import { formatDate } from "@/lib/utils/date"
+import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Button } from "@/components/ui/button"
@@ -34,6 +35,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
 
   const config = intake.extracted_config
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
+  const canPrepare = intake.status === "needs_review" || intake.status === "error"
   const modes = config.modus ? [config.modus] : (["kauf", "miete"] as const)
   const missingModes = modes.filter((mode) => !intake.offers.some((offer) => offer.modus === mode))
   const subject = intake.subject || "E-Mail ohne Betreff"
@@ -61,7 +63,6 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
     "use server"
     await requireRole(["ADMIN"])
     await setEmailOfferReviewClosed(fingerprint, !closed)
-    if (!closed) redirect(EMAIL_OFFER_INBOX)
   }
 
   async function retry() {
@@ -83,9 +84,13 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
             <p className="text-sm text-muted-foreground">Eingegangen am {formatDate(intake.created_at)}</p>
           </div>
           <Badge variant={closed ? "secondary" : "outline"}>
-            {closed ? "Erledigt" : intake.status === "preparing" ? "Im Import" : "Offen"}
+            {closed ? "Rückfragen erledigt" : intake.status === "preparing" ? "Im Import" : "Rückfragen offen"}
           </Badge>
         </div>
+        <Card className="gap-3 py-4">
+          <CardHeader><CardTitle>Auftragsabwicklung</CardTitle></CardHeader>
+          <CardContent><OrderPipelineStepper steps={[{ key: "emailanfrage", label: "E-Mailanfrage" }]} currentIndex={0} firstStepNumber={0} /></CardContent>
+        </Card>
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]">
           <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />
           <div className="grid gap-5">
@@ -100,7 +105,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
                     </Link>
                   </Button>
                 ))}
-                {!closed && intake.status !== "preparing" && missingModes.length > 0 && (
+                {canPrepare && missingModes.length > 0 && (
                   <>
                     <p className="text-sm text-muted-foreground">Öffnet „Neuer Auftrag“ mit den erkannten Daten. Versand nach Freigabe.</p>
                     {missingModes.map((mode) => (
@@ -112,7 +117,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
                     ))}
                   </>
                 )}
-                {(closed || intake.status === "preparing") && !intake.offers.length && (
+                {!canPrepare && !intake.offers.length && (
                   <p className="text-sm text-muted-foreground">Kein verknüpfter Angebotsentwurf.</p>
                 )}
               </CardContent>
@@ -131,7 +136,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
               </CardContent>
             </Card>
             <Card>
-              <CardHeader><CardTitle>Klärung</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Rückfragen</CardTitle></CardHeader>
               <CardContent className="grid gap-3">
                 {intake.reasons.length > 0 && (
                   <ul className="list-disc space-y-1 pl-4 text-sm">
@@ -144,7 +149,7 @@ export default async function EmailAnfragePage({ params }: { params: Promise<{ f
                 )}
                 {intake.status !== "ready" && intake.status !== "preparing" && (
                   <form action={changeReviewStatus}>
-                    <Button size="sm" variant="outline" className="w-full">{closed ? "Wieder öffnen" : "Als erledigt markieren"}</Button>
+                    <Button size="sm" variant="outline" className="w-full">{closed ? "Rückfragen wieder öffnen" : "Rückfragen erledigt markieren"}</Button>
                   </form>
                 )}
               </CardContent>

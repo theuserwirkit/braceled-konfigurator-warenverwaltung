@@ -16,7 +16,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Archive, ArchiveRestore, MoreHorizontal, Plus, Search } from "lucide-react"
-import { UpcomingFulfillmentOrders } from "@/components/admin/upcoming-fulfillment-orders"
 import { archiveQuote, unarchiveQuote } from "@/lib/actions/quotes"
 import { toast } from "@/hooks/use-toast"
 import {
@@ -30,6 +29,10 @@ import {
   FULFILLMENT_STATUS_LABELS,
   getNextFulfillmentStep,
 } from "@/lib/konfigurator/fulfillment-status"
+import { formatDate } from "@/lib/utils/date"
+import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { PRODUCT_OPTIONS } from "@/lib/konfigurator/product-info"
+import type { OrderEmailIntake } from "@/lib/konfigurator/email-offer-intake"
 import type { QuoteRequest, QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
 const FILTER_STATUSES: (QuoteStatus | "all" | "active" | "fulfillment_open")[] = [
@@ -45,10 +48,14 @@ const FILTER_STATUSES: (QuoteStatus | "all" | "active" | "fulfillment_open")[] =
   "expired",
 ]
 
+type EmailRow = OrderEmailIntake & { action: string | null }
+type OrderRow = { kind: "quote"; quote: QuoteRequest; date: string } | { kind: "email"; intake: EmailRow; date: string }
+
 interface QuotesListPanelProps {
   quotes: QuoteRequest[]
   stats: Record<string, number>
-  priorityOrders: QuoteRequest[]
+  emailRows: EmailRow[]
+  emailRequestCount: number
   statusFilter?: QuoteStatus | "all" | "active" | "fulfillment_open"
   sourceFilter?: QuoteSource | "all"
   showArchived?: boolean
@@ -58,7 +65,8 @@ interface QuotesListPanelProps {
 export function QuotesListPanel({
   quotes,
   stats,
-  priorityOrders,
+  emailRows,
+  emailRequestCount,
   statusFilter,
   sourceFilter,
   showArchived = false,
@@ -114,34 +122,30 @@ export function QuotesListPanel({
     })
   }
 
-  const filteredQuotes = useMemo(() => {
-    if (!searchTerm.trim()) return quotes
-    const term = searchTerm.toLowerCase()
-    return quotes.filter((q) => {
+  const filteredRows = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase()
+    const rows: OrderRow[] = [
+      ...quotes.map((quote): OrderRow => ({ kind: "quote", quote, date: quote.submitted_at ?? quote.created_at })),
+      ...emailRows.map((intake): OrderRow => ({ kind: "email", intake, date: intake.created_at })),
+    ]
+    return rows.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).filter((row) => {
+      if (!term) return true
+      if (row.kind === "email") {
+        const { kontaktFirma, kontaktName, produkt, modus, menge } = row.intake.extracted_config
+        return [row.intake.subject, row.intake.customer_email, kontaktFirma, kontaktName, produkt, modus, menge]
+          .join(" ").toLowerCase().includes(term)
+      }
+      const q = row.quote
       const price = q.price_snapshot_json as { gesamt_netto?: number }
-      const haystack = [
-        String(q.id),
-        q.lead_email,
-        q.config_json.produkt,
-        q.config_json.modus,
-        q.config_json.kontaktFirma,
-        q.config_json.kontaktName,
-        q.booking_id ? String(q.booking_id) : "",
-        formatEur(price.gesamt_netto || 0),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-      return haystack.includes(term)
+      return [
+        q.id, q.lead_email, q.config_json.produkt, q.config_json.modus, q.config_json.kontaktFirma,
+        q.config_json.kontaktName, q.booking_id, formatEur(price.gesamt_netto || 0),
+      ].join(" ").toLowerCase().includes(term)
     })
-  }, [quotes, searchTerm])
+  }, [quotes, emailRows, searchTerm])
 
   return (
     <div className="flex flex-col gap-6">
-      {!showArchived && (
-        <UpcomingFulfillmentOrders orders={priorityOrders} detailBasePath={basePath} />
-      )}
-
       <Card>
         <CardHeader>
           <div className="flex flex-col gap-3">
@@ -191,7 +195,7 @@ export function QuotesListPanel({
                 <div className="relative flex-1 sm:w-72">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Suche nach Kunde, ID, Produkt..."
+                    placeholder="Suche nach Kunde, Betreff, ID, Produkt..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     className="pl-9 border-2 hover:border-wristlink-cyan/50 transition-colors"
@@ -206,12 +210,12 @@ export function QuotesListPanel({
                   s === "all"
                     ? Object.entries(stats)
                         .filter(([key]) => key !== "fulfillment_open")
-                        .reduce((sum, [, value]) => sum + value, 0)
+                        .reduce((sum, [, value]) => sum + value, emailRequestCount)
                     : s === "active"
-                      ? ACTIVE_STATUSES.reduce((sum, st) => sum + (stats[st] || 0), 0)
+                      ? ACTIVE_STATUSES.reduce((sum, st) => sum + (stats[st] || 0), emailRequestCount)
                       : s === "fulfillment_open"
                         ? stats.fulfillment_open || 0
-                        : stats[s] || 0
+                        : (stats[s] || 0) + (s === "submitted" ? emailRequestCount : 0)
                 const label =
                   s === "all"
                     ? "Alle"
@@ -279,7 +283,7 @@ export function QuotesListPanel({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredQuotes.length === 0 ? (
+                {filteredRows.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={11} className="text-center py-8 text-muted-foreground">
                       {showArchived
@@ -288,7 +292,36 @@ export function QuotesListPanel({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filteredQuotes.map((q) => {
+                  filteredRows.map((row) => {
+                    if (row.kind === "email") {
+                      const intake = row.intake
+                      const config = intake.extracted_config
+                      const href = `${EMAIL_OFFER_INBOX}/${getEmailFingerprint(intake.external_ref)}`
+                      const product = PRODUCT_OPTIONS.find((option) => option.value === config.produkt)?.label
+                      return (
+                        <TableRow key={intake.external_ref} className="cursor-pointer hover:bg-muted/50" onClick={() => router.push(href)}>
+                          <TableCell><Badge variant="outline">Anfrage</Badge></TableCell>
+                          <TableCell><Badge variant="outline">E-Mail</Badge></TableCell>
+                          <TableCell className="max-w-[22rem]">
+                            <Link href={href} className="block truncate font-medium hover:underline" title={intake.subject} onClick={(event) => event.stopPropagation()}>
+                              {intake.subject || "E-Mail ohne Betreff"}
+                            </Link>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {config.kontaktFirma || config.kontaktName || intake.customer_email || "Kontakt offen"}
+                            </span>
+                          </TableCell>
+                          <TableCell>{product || "Produkt offen"}{config.menge && ` · ${config.menge.toLocaleString("de-DE")} Stück`}</TableCell>
+                          <TableCell><Badge variant="secondary">E-Mailanfrage</Badge></TableCell>
+                          <TableCell>–</TableCell>
+                          <TableCell className="text-sm">{intake.action || (intake.status === "preparing" ? "Import läuft" : "–")}</TableCell>
+                          <TableCell>–</TableCell>
+                          <TableCell className="text-right text-muted-foreground">–</TableCell>
+                          <TableCell className="text-sm text-muted-foreground">{formatDate(intake.created_at)}</TableCell>
+                          <TableCell />
+                        </TableRow>
+                      )
+                    }
+                    const q = row.quote
                     const price = q.price_snapshot_json as { gesamt_netto?: number }
                     const hasDruck = Boolean(q.config_json.druck)
                     const nextStep =
@@ -304,7 +337,7 @@ export function QuotesListPanel({
                       >
                         <TableCell className="font-mono">#{q.id}</TableCell>
                         <TableCell>
-                          <Badge variant="outline">{SOURCE_LABELS[q.source]}</Badge>
+                          <Badge variant="outline">{isForwardedEmailReference(q.external_ref) ? "E-Mail" : SOURCE_LABELS[q.source]}</Badge>
                         </TableCell>
                         <TableCell>{q.lead_email}</TableCell>
                         <TableCell>

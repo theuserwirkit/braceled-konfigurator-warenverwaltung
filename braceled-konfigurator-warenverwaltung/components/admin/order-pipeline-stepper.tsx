@@ -8,24 +8,27 @@ export function OrderPipelineStepper({
   steps,
   currentIndex,
   viewIndex,
+  firstStepNumber = 1,
+  onStepSelect,
 }: {
   steps: OrderPipelineStep[]
   currentIndex: number
   viewIndex?: number
+  firstStepNumber?: number
+  onStepSelect?: (index: number) => void
 }) {
   const highlightedIndex = viewIndex ?? currentIndex
 
   return (
     <div className="overflow-x-auto pb-2">
-      <div className="flex min-w-max items-start gap-0 px-1">
+      <ol aria-label="Schritte der Auftragsabwicklung" className="flex min-w-max items-start gap-0 px-1">
         {steps.map((step, idx) => {
           const done = currentIndex > idx
           const active = highlightedIndex === idx
           const current = currentIndex === idx
 
-          return (
-            <div key={step.key} className="flex items-center last:flex-none">
-              <div className="flex w-[4.25rem] flex-col items-center gap-1.5 sm:w-[5rem]">
+          const content = (
+            <>
                 <div
                   className={cn(
                     "flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 text-xs font-medium transition-colors",
@@ -35,12 +38,12 @@ export function OrderPipelineStepper({
                     !done && !active && "border-muted-foreground/30 text-muted-foreground",
                   )}
                 >
-                  {done ? (
+                  {step.key === "emailanfrage" ? 0 : done ? (
                     <Check className="h-4 w-4" />
                   ) : current ? (
                     <Circle className="h-3 w-3 fill-current" />
                   ) : (
-                    idx + 1
+                    idx + firstStepNumber
                   )}
                 </div>
                 <span
@@ -52,7 +55,18 @@ export function OrderPipelineStepper({
                 >
                   {step.label}
                 </span>
-              </div>
+            </>
+          )
+          const stepClass = "flex w-[4.25rem] flex-col items-center gap-1.5 rounded sm:w-[5rem]"
+          return (
+            <li key={step.key} className="flex items-center last:flex-none" aria-current={current ? "step" : undefined}>
+              {onStepSelect && idx <= currentIndex ? (
+                <button type="button" className={cn(stepClass, "focus-visible:outline-ring")} onClick={() => onStepSelect(idx)}>
+                  {content}
+                </button>
+              ) : (
+                <div className={stepClass}>{content}</div>
+              )}
               {idx < steps.length - 1 && (
                 <div
                   className={cn(
@@ -61,10 +75,10 @@ export function OrderPipelineStepper({
                   )}
                 />
               )}
-            </div>
+            </li>
           )
         })}
-      </div>
+      </ol>
     </div>
   )
 }

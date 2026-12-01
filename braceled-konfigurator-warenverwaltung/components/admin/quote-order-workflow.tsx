@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import { ArrowLeft, ArrowRight, Check, Loader2, Package, Printer } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -50,6 +50,7 @@ export function QuoteOrderWorkflow({
   warehouseContext,
   warehousePanelProps,
   packingSheetData,
+  emailStep,
 }: {
   /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
   quote: Omit<QuoteRequest, "public_token">
@@ -61,6 +62,7 @@ export function QuoteOrderWorkflow({
   warehouseContext: WarehousePipelineContext
   warehousePanelProps: QuoteWarehousePanelProps
   packingSheetData: PackingSheetData | null
+  emailStep?: ReactNode
 }) {
   const router = useRouter()
   const [viewIndex, setViewIndex] = useState(0)
@@ -70,8 +72,9 @@ export function QuoteOrderWorkflow({
 
   const isTerminalStatus = TERMINAL_STATUSES.includes(quote.status)
   const hasDruck = Boolean(quote.config_json?.druck)
-  const steps = getOrderPipelineSteps(hasDruck)
-  const currentIndex = getOrderPipelineProgressIndex(quote, hasDruck, warehouseContext)
+  const hasEmailStep = Boolean(emailStep)
+  const steps = getOrderPipelineSteps(hasDruck, hasEmailStep)
+  const currentIndex = getOrderPipelineProgressIndex(quote, hasDruck, warehouseContext) + Number(hasEmailStep)
   const phase = getOrderPipelinePhase(quote, hasDruck, warehouseContext)
   const complete = isOrderPipelineComplete(quote, hasDruck)
   const orderContext = buildOrderContext(quote)
@@ -168,6 +171,12 @@ export function QuoteOrderWorkflow({
             Keine weitere Abwicklung – Status:{" "}
             {STATUS_LABELS[quote.status] || quote.status}.
           </p>
+          {emailStep && (
+            <details className="mt-4">
+              <summary className="cursor-pointer font-medium">0 · E-Mailanfrage</summary>
+              <div className="mt-4">{emailStep}</div>
+            </details>
+          )}
         </CardContent>
       </Card>
     )
@@ -175,6 +184,7 @@ export function QuoteOrderWorkflow({
 
   function renderStepContent() {
     if (!viewKey) return null
+    if (viewKey === "emailanfrage") return emailStep
     if ((!userCanAdmin || (quote.manual_offer_delivery && quote.manual_offer_delivery !== "email_sent")) &&
         (viewKey === "freigabe" || viewKey === "geldeingang")) {
       return null
@@ -331,6 +341,8 @@ export function QuoteOrderWorkflow({
             steps={steps}
             currentIndex={currentIndex}
             viewIndex={viewIndex}
+            firstStepNumber={hasEmailStep ? 0 : 1}
+            onStepSelect={setViewIndex}
           />
 
           {showFooter && (

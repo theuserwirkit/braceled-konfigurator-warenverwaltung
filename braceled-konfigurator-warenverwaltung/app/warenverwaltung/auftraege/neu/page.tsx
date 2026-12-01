@@ -34,7 +34,7 @@ export default async function NeuerAuftragPage({ searchParams }: {
   if (intake && emailHref) {
     const offer = intake.offers.find((entry) => entry.modus === draftMode)
     if (offer) redirect(`/warenverwaltung/auftraege/${offer.id}`)
-    if (!draftMode || intake.review_closed_at || intake.status === "ready" || intake.status === "preparing") {
+    if (!draftMode || intake.status === "ready" || intake.status === "preparing") {
       redirect(emailHref)
     }
   }
@@ -45,7 +45,7 @@ export default async function NeuerAuftragPage({ searchParams }: {
     email: intake.customer_email,
     modus: draftMode,
     subject: intake.subject,
-    reasons: intake.reasons,
+    reasons: intake.review_closed_at ? [] : intake.reasons,
   } : undefined
 
   return (

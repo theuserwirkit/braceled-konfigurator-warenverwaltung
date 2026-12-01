@@ -155,7 +155,9 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const [station, setStation] = useState<string>(extracted?.station ?? "keine")
   const [ecoModus, setEcoModus] = useState<string>(extracted?.stationModus ?? emailReview?.extracted.modus ?? "miete")
   const [gruppen, setGruppen] = useState(extracted?.gruppen ?? 1)
-  const [druck, setDruck] = useState<"none" | DruckArt>(extracted?.druck ? extracted.druckArt ?? "none" : "none")
+  const [druck, setDruck] = useState<"none" | "optional" | DruckArt>(
+    saved?.config.druckOptional ? "optional" : extracted?.druck ? extracted.druckArt ?? "logo" : "none",
+  )
   const [probedruckOption, setProbedruck] = useState<ProbedruckOption>(extracted?.probedruckOption ?? "none")
   const [druckTextilband, setDruckTextilband] = useState(extracted?.druckTextilband ?? false)
   const [paket, setPaket] = useState<Lieferpaket>(extracted?.lieferpaket ?? "regulaer")
@@ -184,7 +186,9 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const config: QuoteConfig = {
     produkt, modus, variante: textil ? "standard" : variante, menge: amount, von,
     station, stationModus: pro ? "miete" : ecoModus, gruppen: groupCount,
-    druck: print !== "none", druckArt: print === "none" ? undefined : print,
+    druck: print === "logo" || print === "vollflaechig",
+    druckOptional: print === "optional",
+    druckArt: print === "logo" || print === "vollflaechig" ? print : undefined,
     druckTextilband: textil && druckTextilband, probedruckOption: print === "logo" ? probedruckOption : "none",
     land, ...applyLieferpaket(deliveryPackage, flexAvailable && flex),
     techniker: pro && techniker,
@@ -316,7 +320,9 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {!textil && <Field label="Variante"><select className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
             {(emailReview || modus === "kauf") && <Field label={emailReview ? "Druck (Kaufangebot)" : "Druck"}>
               <select className={selectClass} value={druck} onChange={(event) => setDruck(event.target.value as typeof druck)}>
-                <option value="none">Kein Druck</option><Options options={getDruckArtOptions(produkt)} />
+                <option value="none">Kein Druck</option>
+                {emailReview && <option value="optional">Logo-Druck optional anbieten (3 × 2 cm)</option>}
+                <Options options={getDruckArtOptions(produkt)} />
               </select>
             </Field>}
             {textil && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={druckTextilband} onChange={(event) => setDruckTextilband(event.target.checked)} /> Textilband bedrucken</label>}

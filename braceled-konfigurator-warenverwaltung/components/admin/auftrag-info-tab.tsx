@@ -214,7 +214,7 @@ export function AuftragInfoTab({ quote, config, price, versions = [] }: AuftragI
             )}
             <div className="flex justify-between">
               <dt>Druck</dt>
-              <dd>{config.druck ? "ja" : "nein"}</dd>
+              <dd>{config.druckOptional ? "Logo-Druck optional" : config.druck ? "ja" : "nein"}</dd>
             </div>
             {config.logoId && (
               <div className="flex justify-between items-start gap-4">

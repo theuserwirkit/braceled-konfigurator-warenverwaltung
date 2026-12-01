@@ -53,6 +53,7 @@ const manualSubmissionSchema = z.object({
     modus: z.enum(["miete", "kauf"]),
     variante: z.enum(["standard", "premium"]).optional(),
     druckArt: z.enum(["logo", "vollflaechig"]).optional(),
+    druckOptional: z.boolean().optional(),
     gruppen: z.number().int().min(0).max(20),
     gruppenGroessen: z.array(z.number().int()).max(20).optional(),
     technikerTage: z.number().int().positive().optional(),
@@ -307,7 +308,11 @@ export async function createManualOfferDraft(input: unknown, logo: File | null, 
     }
     const configError = getConfigurationError(raw, Boolean(logo || savedLogoId))
     if (configError) return { success: false, error: configError }
-    const config: QuoteConfig = { ...raw, logoId: savedLogoId, ...applyLieferpaket(raw.lieferpaket, raw.flexRueckgabe ?? false) }
+    const config: QuoteConfig = {
+      ...raw, logoId: savedLogoId,
+      druckOptional: Boolean(externalRef && raw.modus === "kauf" && !raw.druck && raw.druckOptional),
+      ...applyLieferpaket(raw.lieferpaket, raw.flexRueckgabe ?? false),
+    }
     const price = rechnePreis(config)
     if (!price.gueltig) return { success: false, error: price.fehler.join(" · ") }
     config.kanalanzahl = await resolveKanalanzahlForConfig(config)

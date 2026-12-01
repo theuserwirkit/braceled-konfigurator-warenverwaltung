@@ -23,7 +23,7 @@ export type AcceptedEmailOfferData = EmailOfferData & {
 
 export function configForEmailOfferMode(config: QuoteConfig, mode: EmailOfferMode): QuoteConfig {
   if (mode === "miete") {
-    return { ...config, modus: mode, druck: false, druckArt: undefined, probedruckOption: "none", logoId: undefined }
+    return { ...config, modus: mode, druck: false, druckOptional: false, druckArt: undefined, probedruckOption: "none", logoId: undefined }
   }
   return { ...config, modus: mode, flexRueckgabe: false }
 }

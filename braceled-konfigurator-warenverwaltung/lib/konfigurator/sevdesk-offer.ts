@@ -1,5 +1,6 @@
 import "server-only"
 
+import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
 import type { PreisPosition } from "@/lib/pricing/types"
 import { normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
@@ -35,6 +36,7 @@ type OrderPosPayload = {
   taxRate: number
   unity: SevdeskRef
   positionNumber: number
+  optional?: boolean
   part?: SevdeskRef
   text?: string
 }
@@ -243,7 +245,8 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
 
 function mapPricePositions(positionen: PreisPosition[], config: QuoteConfig): OrderPosPayload[] {
   const partId = getDefaultPartId()
-  const ordered = positionen.filter((p) => p.summe > 0 || p.pos.startsWith("Versand") || p.pos.startsWith("Lieferpaket"))
+  const ordered = positionen.filter((p) =>
+    p.summe > 0 || p.pos.startsWith("Versand") || p.pos.startsWith("Lieferpaket") || p.pos === getProbedruckLabel("kostenfrei"))
   const packageIndex = ordered.findIndex((p) => p.pos.startsWith("Lieferpaket "))
   if (packageIndex >= 0 && ordered.some((p) => p.pos.startsWith("Versand "))) {
     const [deliveryPackage] = ordered.splice(packageIndex, 1)
@@ -272,7 +275,7 @@ function mapPricePositions(positionen: PreisPosition[], config: QuoteConfig): Or
   })
 }
 
-function buildHeadText(quote: QuoteRequest): string {
+function buildHeadText(quote: QuoteRequest, optionalPrintPrice?: number): string {
   const config = quote.config_json
   const email = quote.lead_email?.trim() || ""
   const zeitraum = formatDateRange(config.von, config.bis)
@@ -326,6 +329,9 @@ function buildHeadText(quote: QuoteRequest): string {
     konfiguration.push(
       druckArt === "vollflaechig" ? "Bedruckung: Vollflächig" : "Bedruckung: Logo-Druck (3 × 2 cm)",
     )
+  }
+  if (optionalPrintPrice != null) {
+    konfiguration.push(`Optionaler Logo-Druck (3 × 2 cm): Aufpreis ${formatEur(optionalPrintPrice)} netto. Motiv und Freigabe nach Absprache.`)
   }
   const probedruckLabel = getProbedruckLabel(normalizeProbedruckOption(config))
   if (probedruckLabel) konfiguration.push(`Probedruck: ${probedruckLabel}`)
@@ -507,6 +513,22 @@ export async function createSevdeskOrderForQuote(
   if (!positionen.length) {
     throw new Error("Keine Preispositionen für das Angebot vorhanden")
   }
+  const config = quote.config_json
+  let optionalPrintPrice: number | undefined
+  if (config.druckOptional && config.modus === "kauf" && !config.druck) {
+    const printConfig: QuoteConfig = { ...config, druck: true, druckArt: "logo", probedruckOption: "none" }
+    const printPrice = rechnePreis(printConfig)
+    if (!printPrice.gueltig) throw new Error("Optionaler Logo-Druck konnte nicht kalkuliert werden")
+    const printPositions = printPrice.positionen.filter((position) => position.pos.startsWith("Druck –"))
+    optionalPrintPrice = printPositions.reduce((sum, position) => sum + position.summe, 0)
+    const offset = positionen.length
+    positionen.push(...mapPricePositions(printPositions, printConfig).map((position, index) => ({
+      ...position,
+      name: `Optional: ${position.name}`,
+      optional: true,
+      positionNumber: offset + index,
+    })))
+  }
 
   const [contactId, contactPersonId, orderNumber] = await Promise.all([
     resolveContactId(quote),
@@ -531,7 +553,7 @@ export async function createSevdeskOrderForQuote(
         orderDate,
         status: 100,
         header,
-        headText: buildHeadText(quote),
+        headText: buildHeadText(quote, optionalPrintPrice),
         footText,
         address,
         addressCountry: { id: 1, objectName: "StaticCountry" },

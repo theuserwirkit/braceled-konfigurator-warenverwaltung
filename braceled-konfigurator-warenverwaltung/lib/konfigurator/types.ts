@@ -69,6 +69,7 @@ export type QuoteConfig = {
   von?: string
   bis?: string
   druck: boolean
+  druckOptional?: boolean
   /** Bedruckung des Textilbands (Einlassband) – Kauf und Miete, nur textilband */
   druckTextilband?: boolean
   /** logo = 3×2 cm mit Upload; vollflaechig = Upsell ohne Konfigurator */

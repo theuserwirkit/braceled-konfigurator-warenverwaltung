@@ -312,7 +312,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const [technikerKm, setTechnikerKm] = useState(String(saved?.config.technikerKm ?? ""))
   const [technikerSteuerpult, setTechnikerSteuerpult] = useState<"mitbuchen" | "vorhanden">(saved?.config.technikerSteuerpult ?? "vorhanden")
   const [vorprogrammiertZusenden, setVorprogrammiert] = useState(saved?.config.vorprogrammiertZusenden ?? false)
-  const [paymentMode, setPaymentMode] = useState<OfferPaymentMode>(saved?.paymentMode ?? (stripeConfigured ? "stripe" : "manual"))
+  const [paymentMode, setPaymentMode] = useState<OfferPaymentMode>(saved?.paymentMode ?? "manual")
   const amount = Number(menge)
   const pro = station === "pro"
   const textil = produkt === "textilband"
@@ -344,6 +344,8 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   }
   const price = rechnePreis(config)
   const sendReady = !configurationError && Boolean(land) && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
+
+  const [prepareBothModes, setPrepareBothModes] = useState(false)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -386,7 +388,19 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
       if (emailReview && result.revision) {
         setRevision(result.revision)
         setDirty(false)
-        toast({ title: "Daten akzeptiert" })
+        const modes = emailReview.availableModes.filter((mode) => prepareBothModes || mode === data.config.modus)
+        if (!emailReview.saved && modes.length && !configurationError) {
+          const drafts = await submitOffer({
+            action: "prepare_email_offers", emailFingerprint: emailReview.fingerprint, revision: result.revision, modes,
+          }, undefined, () => setQueued(true))
+          if (!drafts.success) setFailure(drafts)
+          const first = drafts.results?.find((draft) => draft.success && draft.quoteId)
+          if (drafts.success && first?.quoteId) {
+            router.push(`/warenverwaltung/auftraege/${first.quoteId}?schritt=angebot`)
+            return
+          }
+        }
+        toast({ title: "Anfragedaten bestätigt" })
         router.refresh()
       } else if (result.quoteId) {
         toast({ title: "Angebotsentwurf erstellt", description: result.orderNumber })
@@ -591,8 +605,13 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             <Button type="submit" form={formId} variant={revision && !dirty ? "outline" : "default"}
               disabled={submitting || creating || Boolean(revision && !dirty)}>
               {submitting && <Loader2 className="size-4 animate-spin" />}
-              Daten akzeptieren
+              {emailReview.saved ? "Anfragedaten bestätigen" : "Daten bestätigen und Angebot vorbereiten"}
             </Button>
+            {!emailReview.saved && emailReview.availableModes.length === 2 && <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={prepareBothModes} disabled={submitting || creating}
+                onChange={(event) => setPrepareBothModes(event.target.checked)} />
+              Kauf- und Mietangebot vorbereiten
+            </label>}
             <EmailOfferDraftDialog disabled={!revision || dirty || submitting || creating || Boolean(configurationError)}
               options={options} reviseModes={emailReview.reviseModes}
               suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />

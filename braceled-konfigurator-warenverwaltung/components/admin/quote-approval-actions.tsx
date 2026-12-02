@@ -44,9 +44,7 @@ export function QuoteApprovalActions({
   const router = useRouter()
   const [loading, setLoading] = useState<"approve" | "reject" | "cancel" | null>(null)
   const [reasonId, setReasonId] = useState<RejectionReasonId>("nicht_lieferbar")
-  const [paymentMode, setPaymentMode] = useState<"stripe" | "manual">(
-    stripeConfigured ? "stripe" : "manual",
-  )
+  const [paymentMode, setPaymentMode] = useState<"stripe" | "manual">("manual")
   const [error, setError] = useState<string | null>(null)
   const [approvePreview, setApprovePreview] = useState<{ subject: string; body: string } | null>(null)
   const [approvalDraft, setApprovalDraft] = useState<OrderEmailMessage | null>(null)
@@ -54,7 +52,7 @@ export function QuoteApprovalActions({
 
   const skipStripe = paymentMode === "manual"
   const isLegacyEmail = source === "n8n_email" && !forwardedEmail
-  const needsImportPdf = forwardedEmail && (!offerPdfFilename || !sevdeskOrderNumber)
+  const needsImportPdf = !isLegacyEmail && (!offerPdfFilename || !sevdeskOrderNumber)
   const approvalMessage = approvalDraft ?? approvePreview
 
   const loadPreviews = useCallback(async () => {

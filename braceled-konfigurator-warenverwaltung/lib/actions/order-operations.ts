@@ -1,0 +1,154 @@
+"use server"
+
+import { revalidatePath } from "next/cache"
+import { requireRole } from "@/lib/auth"
+import { withInteractiveTransaction } from "@/lib/db"
+import { getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { getOrderOperations } from "@/lib/konfigurator/order-operations"
+import { sendTemplatedEmail } from "@/lib/konfigurator/email"
+import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
+import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
+import { orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister"
+import type { QuoteRequest } from "@/lib/konfigurator/types"
+
+type OperationMail = "proof_mail" | "print_mail" | "shipping_mail" | "payment_mail"
+type OperationAction =
+  | { kind: "shipping"; carrier: string; tracking: string; pickupDate: string }
+  | { kind: "handover" }
+  | { kind: OperationMail; message: OrderEmailMessage; proofId?: string }
+
+const MAIL_COLUMNS = {
+  print_mail: "print_mail_sent_at",
+  shipping_mail: "shipping_mail_sent_at",
+  payment_mail: "payment_mail_sent_at",
+} as const
+
+function proofLink(quote: QuoteRequest) {
+  return `${getAppBaseUrl()}/angebot/${quote.public_token}#probedruck`
+}
+
+export async function previewOrderProofMail(quoteId: number) {
+  await requireRole(["ADMIN"])
+  const quote = await getQuoteByIdInternal(quoteId)
+  if (!quote || quote.status !== "paid" || quote.archived_at || !quote.config_json.druck) return null
+  return {
+    subject: "Dein Probedruck zur Freigabe · BraceLED",
+    body: `Hallo,\n\nim Anhang findest du das Foto deines Probedrucks. Bitte gib es in deinem Kundenbereich frei oder hinterlasse dort einen Kommentar.\n\n${proofLink(quote)}\n\nViele Grüße\nDein BraceLED-Team`,
+  }
+}
+
+export async function updateOrderOperations(quoteId: number, action: OperationAction): Promise<{ success: boolean; error?: string }> {
+  try {
+    await requireRole(["ADMIN"])
+    const result = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.status !== "paid" || quote.archived_at) {
+        return { success: false, error: "Der Auftrag muss bezahlt und aktiv sein." }
+      }
+      const packed = reachedStatus(quote.fulfillment_status, "verpackt")
+      const printed = reachedStatus(quote.fulfillment_status, "bedruckt")
+      const handedOver = reachedStatus(quote.fulfillment_status, "versandt")
+      const operations = await getOrderOperations(quote.id, query)
+
+      if (action.kind === "shipping") {
+        if (!packed || handedOver || operations?.shippingMailSentAt) {
+          return { success: false, error: "Versanddaten können nach dem Packen und vor der Kundenmail bearbeitet werden." }
+        }
+        const tracking = typeof action.tracking === "string" ? action.tracking.trim() : ""
+        const pickup = typeof action.pickupDate === "string" ? action.pickupDate : ""
+        const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(pickup) ? new Date(pickup) : null
+        if (!isVersandDienstleister(action.carrier) || tracking.length > 200 ||
+            (pickup && (!parsedDate || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== pickup))) {
+          return { success: false, error: "Bitte Dienstleister, Trackingnummer und Abholdatum prüfen." }
+        }
+        await query(`
+          INSERT INTO quote_order_operations (quote_id, shipping_carrier, shipping_tracking, pickup_date, shipping_ordered_at)
+          VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, '')::date, NOW())
+          ON CONFLICT (quote_id) DO UPDATE SET shipping_carrier = EXCLUDED.shipping_carrier,
+            shipping_tracking = EXCLUDED.shipping_tracking, pickup_date = EXCLUDED.pickup_date,
+            shipping_ordered_at = COALESCE(quote_order_operations.shipping_ordered_at, NOW())
+        `, [quoteId, action.carrier, tracking, pickup])
+        return { success: true }
+      }
+
+      if (action.kind === "handover") {
+        if (handedOver) return { success: true }
+        const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
+        const tracking = operations?.shippingTracking ?? quote.tracking_number
+        if (!packed || (quote.config_json.druck && !printed) || !carrier || !tracking ||
+            (!operations?.shippingOrderedAt && quote.fulfillment_status !== "versand_beauftragt")) {
+          return { success: false, error: "Für die Übergabe müssen Packen, erforderlicher Druck und Versandbeauftragung abgeschlossen sein." }
+        }
+        const closed = !orderHasReturn(quote.config_json) && Boolean(operations?.shippingMailSentAt)
+        await query(`
+          UPDATE quote_requests SET fulfillment_status = $4, tracking_number = $2,
+            versand_dienstleister = $3, updated_at = NOW() WHERE id = $1
+        `, [quoteId, tracking, carrier, closed ? "zurueckgepackt" : "versandt"])
+        await query(`
+          INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, tracking_number, versand_dienstleister, created_by)
+          VALUES ($1, $2, 'versandt', $3, $4, 'admin')
+        `, [quoteId, quote.fulfillment_status, tracking, carrier])
+        return { success: true }
+      }
+
+      const message = orderEmailMessageSchema.safeParse(action.message)
+      if (!message.success || !quote.lead_email) return { success: false, error: "Bitte Empfänger, Betreff und Mailtext prüfen." }
+
+      if (action.kind === "proof_mail") {
+        if (!packed || printed || !quote.config_json.druck || !message.data.body.includes(proofLink(quote)) ||
+            typeof action.proofId !== "string") {
+          return { success: false, error: "Bitte Probedruck und Link zur Freigabe prüfen." }
+        }
+        const [proof] = await query(`
+          SELECT id, image_data, sent_at FROM quote_print_proofs
+          WHERE quote_id = $1 AND is_current AND id::text = $2
+        `, [quoteId, action.proofId])
+        if (!proof) return { success: false, error: "Das aktuelle Probedruckfoto fehlt." }
+        if (proof.sent_at) return { success: true }
+        const sent = await sendTemplatedEmail({
+          email: quote.lead_email,
+          subject: message.data.subject,
+          text: message.data.body,
+          attachments: [{ filename: "BraceLED-Probedruck.jpg", content: Buffer.from(proof.image_data) }],
+          idempotencyKey: `braceled-proof/${proof.id}`,
+        })
+        if (!sent.success) return { success: false, error: "Die Probedruck-Mail konnte nicht gesendet werden." }
+        await query("UPDATE quote_print_proofs SET sent_at = NOW() WHERE id = $1", [proof.id])
+        return { success: true }
+      }
+
+      const column = MAIL_COLUMNS[action.kind]
+      if (!column ||
+          (action.kind === "print_mail" && (!quote.config_json.druck || !printed)) ||
+          (action.kind === "shipping_mail" && ((!operations?.shippingOrderedAt && !reachedStatus(quote.fulfillment_status, "versand_beauftragt")) ||
+            !(operations?.shippingTracking ?? quote.tracking_number) ||
+            !message.data.body.includes((operations?.shippingTracking ?? quote.tracking_number)!)))) {
+        return { success: false, error: "Die Voraussetzungen für diese Kundenmail fehlen." }
+      }
+      await query("INSERT INTO quote_order_operations (quote_id) VALUES ($1) ON CONFLICT DO NOTHING", [quoteId])
+      const [delivery] = await query(`SELECT ${column} AS sent_at FROM quote_order_operations WHERE quote_id = $1`, [quoteId])
+      if (delivery?.sent_at) return { success: true }
+      const result = await sendTemplatedEmail({
+        email: quote.lead_email,
+        subject: message.data.subject,
+        text: message.data.body,
+        idempotencyKey: `braceled-order/${quoteId}/${action.kind}`,
+      })
+      if (!result.success) return { success: false, error: "Die Kundenmail konnte nicht gesendet werden. Bitte erneut versuchen." }
+      await query(`UPDATE quote_order_operations SET ${column} = NOW() WHERE quote_id = $1`, [quoteId])
+      if (action.kind === "shipping_mail" && handedOver && !orderHasReturn(quote.config_json)) {
+        await query("UPDATE quote_requests SET fulfillment_status = 'zurueckgepackt', updated_at = NOW() WHERE id = $1", [quoteId])
+      }
+      return { success: true }
+    })
+    if (result.success) {
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath("/warenverwaltung/auftraege")
+    }
+    return result
+  } catch (error) {
+    console.error("Auftragsaktion fehlgeschlagen", quoteId, action?.kind, error instanceof Error ? error.name : "unknown")
+    return { success: false, error: "Die Auftragsaktion ist fehlgeschlagen. Bitte erneut versuchen." }
+  }
+}

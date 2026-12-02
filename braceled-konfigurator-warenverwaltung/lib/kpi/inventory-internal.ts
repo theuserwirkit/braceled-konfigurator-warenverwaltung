@@ -42,6 +42,7 @@ export async function getBatchUnitCosts(): Promise<
           AND bi.group_id IS NOT NULL
           AND b.booking_type = 'ZUGANG'
           AND b.status IS DISTINCT FROM 'STORNIERT'
+        AND NOT (b.booking_type = 'VERKAUF' AND b.status IS NOT DISTINCT FROM 'ANFRAGE')
       ), 0)::int AS zugang_menge
     FROM batches ba
   `
@@ -128,7 +129,7 @@ export async function computeInventoryAt(stichtag: string): Promise<InventoryIte
           WHERE bi.base_id = bs.id
             AND b.status IS DISTINCT FROM 'STORNIERT'
             AND (
-              (b.booking_type = 'VERKAUF'
+              (b.booking_type = 'VERKAUF' AND b.status IS DISTINCT FROM 'ANFRAGE'
                 AND COALESCE(b.datum_ausgabe, b.created_at) < (${stichtag}::date::timestamp AT TIME ZONE 'Europe/Berlin'))
               OR (b.booking_type = 'MIETE_RUECKGABE' AND COALESCE(bi.anzahl_fehlt, 0) > 0
                 AND COALESCE(b.datum_rueckgabe_ist, b.created_at) < (${stichtag}::date::timestamp AT TIME ZONE 'Europe/Berlin'))

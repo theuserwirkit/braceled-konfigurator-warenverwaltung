@@ -182,6 +182,7 @@ export async function createBookingInternal(
           skuId,
           batchIdToUse,
           bookingType: input.bookingType,
+          status: input.status,
           anzahl: item.anzahl,
         })
 
@@ -234,10 +235,11 @@ async function resolveInventoryLotForBookingItem(
     skuId: number
     batchIdToUse: number | undefined
     bookingType: CreateBookingInput["bookingType"]
+    status?: CreateBookingInput["status"]
     anzahl: number
   },
 ): Promise<number | null> {
-  const { skuId, batchIdToUse, bookingType, anzahl } = params
+  const { skuId, batchIdToUse, bookingType, status, anzahl } = params
   if (!batchIdToUse) return null
 
   if (bookingType === "ZUGANG") {
@@ -250,7 +252,7 @@ async function resolveInventoryLotForBookingItem(
     return Number(upserted[0].id)
   }
 
-  if (bookingType === "VERKAUF") {
+  if (bookingType === "VERKAUF" && status !== "ANFRAGE") {
     const updated = await query(
       `UPDATE inventory_lots SET menge = menge - $1 WHERE sku_id = $2 AND batch_id = $3 RETURNING id`,
       [anzahl, skuId, batchIdToUse],

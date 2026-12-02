@@ -8,12 +8,14 @@ import type { InvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { formatDateTime } from "@/lib/utils/date"
 import { Button } from "@/components/ui/button"
+import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { Input } from "@/components/ui/input"
 
-export function QuoteInvoiceReview({ quoteId, invoice, editable }: {
+export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient }: {
   quoteId: number
   invoice: InvoiceReview | null
   editable: boolean
+  recipient: string
 }) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
@@ -53,14 +55,14 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable }: {
   return (
     <div className="space-y-4 rounded-lg border bg-muted/25 p-4">
       {invoice?.number && <p className="text-sm font-medium">sevdesk-Rechnung {invoice.number}</p>}
-      {editable && (
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={pending || invoice?.created} onClick={() => void submit({ kind: "create" })}>
-            Rechnung in sevdesk erstellen
-          </Button>
-          <Button type="button" variant="outline" disabled={pending} onClick={() => void submit({ kind: "fetch", invoiceNumber: chooseInvoice ? invoiceNumber : undefined })}>
-            Rechnung aus sevdesk abrufen
-          </Button>
+      {editable && !hasPdf && !invoice?.sentAt && (
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">Lege die Rechnung in sevdesk aus dem angenommenen Angebot an. Rufe sie anschließend hier ab.</p>
+          <div className="flex justify-end">
+            <Button type="button" disabled={pending} onClick={() => void submit({ kind: "fetch", invoiceNumber: chooseInvoice ? invoiceNumber : undefined })}>
+              Rechnung aus Sevdesk abrufen
+            </Button>
+          </div>
         </div>
       )}
       {chooseInvoice && <label className="grid max-w-xs gap-1 text-sm font-medium">
@@ -98,6 +100,26 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable }: {
           )}
         </>
       )}
+      {editable && hasPdf && !invoice?.sentAt && (
+        <details className="text-sm">
+          <summary className="cursor-pointer">Rechnung in sevdesk geändert?</summary>
+          <Button type="button" variant="outline" className="mt-2" disabled={pending}
+            onClick={() => void submit({ kind: "fetch", invoiceNumber: chooseInvoice ? invoiceNumber : undefined })}>
+            Rechnung erneut abrufen
+          </Button>
+        </details>
+      )}
+      {invoice?.sentAt && <p className="text-sm">Rechnung versendet am {formatDateTime(invoice.sentAt)}.</p>}
+      {editable && revision && invoice?.reviewedAt && !invoice.sentAt && <OrderMailForm
+        key={revision}
+        recipient={recipient}
+        attachment={invoice.filename}
+        draft={{
+          subject: `Deine Rechnung ${invoice.number ?? ""} · BraceLED`,
+          body: "Hallo,\n\nim Anhang findest du die Rechnung zu deiner Bestellung bei BraceLED.\n\nViele Grüße\nDein BraceLED-Team",
+        }}
+        send={(message) => updateOrderInvoice(quoteId, { kind: "send", revision, message })}
+      />}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
     </div>
   )

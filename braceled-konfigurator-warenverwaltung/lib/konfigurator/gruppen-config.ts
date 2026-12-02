@@ -91,7 +91,7 @@ export function normalizeGruppenGroessen(config: QuoteConfig): number[] {
   const count = config.gruppen
   if (count <= 0) return []
 
-  if (config.gruppenGroessen?.length === count) {
+  if (config.gruppenGroessen && config.gruppenGroessen.length === count) {
     const current = [...config.gruppenGroessen]
     if (gruppenVerteilungGueltig(current, config.menge)) return current
   }

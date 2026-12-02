@@ -1,7 +1,10 @@
 import "server-only"
 
-import { getDb, type TxQuery } from "@/lib/db"
+import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
 import { createSevdeskOrderForQuote, downloadSevdeskOfferPdf, findSevdeskOffer } from "./sevdesk-offer"
+import { getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { getNextVersionNumber } from "./quote-versions"
+import { isSevdeskConfigured } from "./sevdesk"
 import type { QuoteRequest } from "./types"
 
 export class SevdeskCreationPending extends Error {
@@ -54,4 +57,19 @@ export async function prepareSevdeskDraft(quote: QuoteRequest, query: TxQuery) {
     `
   }
   return { orderId, orderNumber }
+}
+
+
+export async function prepareConfiguratorQuoteDraft(quoteId: number, version?: number) {
+  if (!isSevdeskConfigured()) return { success: false, error: "Die sevdesk-Anbindung fehlt." } as const
+  return withInteractiveTransaction(async (query) => {
+    await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`configurator-offer:${quoteId}`])
+    const quote = await getQuoteByIdInternal(quoteId)
+    if (!quote || quote.archived_at || quote.source !== "konfigurator" || quote.status !== "submitted" ||
+        (version !== undefined && await getNextVersionNumber(quoteId) !== version + 1)) {
+      return { success: false, error: "Die Anfrage hat sich geändert." } as const
+    }
+    const result = await prepareSevdeskDraft(quote, query)
+    return { success: true, quoteId, orderNumber: result.orderNumber ?? undefined } as const
+  })
 }

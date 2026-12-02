@@ -11,15 +11,17 @@ import { buildOfferHeader, readSevdeskOfferHeader } from "@/lib/konfigurator/sev
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft, Mail } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import { AuftragDetailView } from "@/components/admin/auftrag-detail-view"
 import { AuftragInfoTab } from "@/components/admin/auftrag-info-tab"
 import { getQuoteStatusLabel, SOURCE_LABELS, statusBadgeVariant } from "@/lib/konfigurator/quote-status"
-import { FULFILLMENT_STATUS_LABELS, getNextFulfillmentStep } from "@/lib/konfigurator/fulfillment-status"
-import { getWarehouseStepBlockMessage } from "@/lib/konfigurator/warehouse-fulfillment"
+import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
+import { ORDER_STEPS } from "@/lib/konfigurator/order-workflow"
+import { OrderEmailInquiryForm } from "@/components/admin/order-email-inquiry-form"
+import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { formatAuftragHeading } from "@/lib/konfigurator/auftrag-heading"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
-import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
 import { ManualOfferReview } from "@/components/admin/manual-quote-form"
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
@@ -44,16 +46,17 @@ function offerTitle(orderId: string | null | undefined, fallback: string) {
 }
 
 export default async function AuftragDetailPage({
-  params,
+  params, searchParams,
 }: {
   params: Promise<{ id: string }>
+  searchParams: Promise<{ schritt?: string }>
 }) {
   const user = await getUser()
   if (!user) redirect("/login")
   if (!(await canEdit(user))) redirect("/warenverwaltung")
   const userCanAdmin = await canAdmin(user)
 
-  const { id } = await params
+  const [{ id }, { schritt }] = await Promise.all([params, searchParams])
   const quoteId = Number(id)
   if (!Number.isFinite(quoteId)) notFound()
 
@@ -65,7 +68,7 @@ export default async function AuftragDetailPage({
 
   const config = quote.config_json ?? ({} as NonNullable<typeof quote.config_json>)
 
-  const [events, warehouseData, versions, emailIntake, invoiceReview, approvalMail] = await Promise.all([
+  const [events, warehouseData, versions, emailIntake, invoiceReview, approvalMail, operations, proof] = await Promise.all([
     userCanAdmin && ["paid", "approved", "payment_pending", "submitted"].includes(quote.status)
       ? listFulfillmentEvents(quoteId).catch(() => [])
       : [],
@@ -73,15 +76,12 @@ export default async function AuftragDetailPage({
     listQuoteVersions(quote.id),
     emailFingerprint ? getEmailOfferIntake(emailFingerprint) : null,
     requiresInvoiceReview(quote) ? getOrderInvoiceReview(quote) : null,
-    userCanAdmin && quote.approved_at ? getDb()`SELECT offer_email_sent_at, email_dispatch_message FROM quote_requests WHERE id = ${quote.id}`.then(([row]) => row) : null,
+    quote.approved_at ? getDb()`SELECT offer_email_sent_at, email_dispatch_message FROM quote_requests WHERE id = ${quote.id}`.then(([row]) => row) : null,
+    quote.status === "paid" ? getOrderOperations(quoteId) : null,
+    quote.status === "paid" && config.druck ? getPrintProof(quoteId) : null,
   ])
   const { baseComplete, bandComplete } = getQuoteAllocationReadiness(quote, warehouseData.primaryBooking)
   const allocationComplete = quote.status === "paid" && baseComplete && bandComplete
-  const warehouseBlockMessage = getWarehouseStepBlockMessage(
-    getNextFulfillmentStep(quote.fulfillment_status, Boolean(config.druck)),
-    { hasBooking: Boolean(quote.booking_id), baseComplete, bandComplete },
-  )
-
   const price = quote.price_snapshot_json as {
     positionen?: { pos: string; summe: number }[]
     gesamt_netto?: number
@@ -91,9 +91,6 @@ export default async function AuftragDetailPage({
   // Client-Workflow-Komponenten benötigen `public_token` nicht – nur der
   // serverseitig gerenderte Info-Tab (unten) erhält den vollen `quote`.
   const { public_token: _publicToken, ...quoteForClient } = quote
-  const emailStepHref = emailIntake && emailFingerprint
-    ? `${EMAIL_OFFER_INBOX}/${emailFingerprint}?auftrag=${quote.id}`
-    : undefined
   const linkedOffer = emailIntake?.offers.find((offer) => offer.id === quote.id)
   const additionalOffer = linkedOffer && !linkedOffer.email_dispatch_key ? emailIntake?.offers.find((candidate) =>
     candidate.modus !== linkedOffer.modus && candidate.can_manage_pdf && !candidate.revise_pending &&
@@ -123,9 +120,7 @@ export default async function AuftragDetailPage({
       emailDispatch={emailDispatch}
     />
   ) : undefined
-  const showSyncAboveWorkflow = quote.manual_offer_delivery === "email_sent" &&
-    quote.status !== "approved" && quote.status !== "payment_pending"
-  const sentMessage = approvalMail?.offer_email_sent_at ? approvalMail.email_dispatch_message : null
+  const sentMessage = userCanAdmin && approvalMail?.offer_email_sent_at ? approvalMail.email_dispatch_message : null
   const approvalHistory = quote.approved_at ? (
     <div className="space-y-3 rounded-lg border bg-muted/25 p-4 text-sm">
       <p className="font-medium">Angebot freigegeben am {formatDateTime(quote.approved_at)}</p>
@@ -137,11 +132,6 @@ export default async function AuftragDetailPage({
       {sentMessage && <QuoteEmailPreview subject={sentMessage.subject} body={sentMessage.body} />}
     </div>
   ) : undefined
-
-  const warehouseContext = {
-    allocationComplete,
-    packingDocsPrinted: Boolean(quote.packing_docs_printed_at),
-  }
 
   const warehousePanelProps = {
     quoteId: quote.id,
@@ -170,24 +160,13 @@ export default async function AuftragDetailPage({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {emailStepHref && (
-              <Button asChild size="sm" variant="outline">
-                <Link href={emailStepHref}><Mail /> Zur E-Mail-Anfrage</Link>
-              </Button>
-            )}
             <Badge variant="outline">{SOURCE_LABELS[quote.source]}</Badge>
             <Badge variant={statusBadgeVariant(quote.status)}>
               {getQuoteStatusLabel(quote)}
             </Badge>
-            {quote.fulfillment_status && (
-              <Badge variant="secondary">
-                {FULFILLMENT_STATUS_LABELS[quote.fulfillment_status]}
-              </Badge>
-            )}
           </div>
         </div>
 
-        {showSyncAboveWorkflow && offerReview}
         <AuftragDetailView
           quote={quoteForClient}
           userCanAdmin={userCanAdmin}
@@ -195,13 +174,18 @@ export default async function AuftragDetailPage({
           events={events}
           stripeConfigured={isStripeConfigured()}
           sevdeskConfigured={isSevdeskConfigured()}
-          warehouseContext={warehouseContext}
-          warehouseBlockMessage={warehouseBlockMessage}
+          allocationComplete={allocationComplete}
           warehousePanelProps={warehousePanelProps}
-          emailStepHref={emailStepHref}
-          offerReview={showSyncAboveWorkflow ? undefined : offerReview}
+          inquiry={emailIntake && emailFingerprint && (quote.status === "submitted" && !quote.archived_at
+            ? <OrderEmailInquiryForm intake={emailIntake} fingerprint={emailFingerprint} />
+            : <EmailOfferSource source={emailIntake.source_text} fields={emailIntake.extracted_config} email={emailIntake.customer_email} />)}
+          offerReview={offerReview}
           approvalHistory={approvalHistory}
           invoiceReview={invoiceReview}
+          offerSent={Boolean(approvalMail?.offer_email_sent_at)}
+          operations={operations}
+          proof={proof}
+          initialStep={ORDER_STEPS.find(([key]) => key === schritt)?.[0]}
           infoTab={<AuftragInfoTab quote={quote} config={config} price={price} versions={versions} />}
         />
       </div>

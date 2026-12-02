@@ -25,11 +25,13 @@ export function QuotePaymentActions({
   status,
   stripePaymentLinkUrl,
   embedded = false,
+  recordOnly = false,
 }: {
   quoteId: number
   status: QuoteStatus
   stripePaymentLinkUrl?: string | null
   embedded?: boolean
+  recordOnly?: boolean
 }) {
   const router = useRouter()
   const [loading, setLoading] = useState(false)
@@ -37,7 +39,7 @@ export function QuotePaymentActions({
   const [stockUnavailable, setStockUnavailable] = useState(false)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("bank_transfer")
   const [paymentNote, setPaymentNote] = useState("")
-  const [sendMail, setSendMail] = useState(true)
+  const [sendMail, setSendMail] = useState(!recordOnly)
   const [preview, setPreview] = useState<{ subject: string; body: string } | null>(null)
   const [edit, setEdit] = useState<OrderEmailMessage | null>(null)
   const message = edit ?? (stockUnavailable ? pendingStockPaymentMessage(paymentNote) : preview)
@@ -49,8 +51,8 @@ export function QuotePaymentActions({
   }, [quoteId, paymentNote])
 
   useEffect(() => {
-    void loadPreview()
-  }, [loadPreview])
+    if (!recordOnly) void loadPreview()
+  }, [loadPreview, recordOnly])
 
   if (!["payment_pending", "approved"].includes(status)) return null
 
@@ -129,7 +131,7 @@ export function QuotePaymentActions({
         </Select>
       </div>
       <div className="space-y-2">
-        <Label htmlFor="payment-note">Notiz (optional, wird in die Mailvorlage übernommen)</Label>
+        <Label htmlFor="payment-note">{recordOnly ? "Interne Notiz (optional)" : "Notiz (optional, wird in die Mailvorlage übernommen)"}</Label>
         <Textarea
           id="payment-note"
           value={paymentNote}
@@ -138,7 +140,7 @@ export function QuotePaymentActions({
           rows={2}
         />
       </div>
-      <div className="flex items-center gap-2">
+      {!recordOnly && <div className="flex items-center gap-2">
         <Checkbox
           id="payment-send-mail"
           checked={sendMail}
@@ -147,21 +149,21 @@ export function QuotePaymentActions({
         <Label htmlFor="payment-send-mail" className="cursor-pointer font-normal">
           Kunden-Mail bei Geldeingang senden
         </Label>
-      </div>
+      </div>}
       {sendMail && message && (
         <div className="space-y-2">
           <Label>Vorschau Kunden-Mail</Label>
           <QuoteEmailEditor value={message} onChange={setEdit} disabled={loading} />
         </div>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         <Button onClick={() => void handleMarkPaid()} disabled={loading || !canSend}>
           {loading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : sendMail ? (
             "Geldeingang bestätigen & Mail senden"
           ) : (
-            "Geldeingang bestätigen (ohne Mail)"
+            recordOnly ? "Geldeingang erfassen" : "Geldeingang bestätigen (ohne Mail)"
           )}
         </Button>
         {stockUnavailable && <Button variant="outline" disabled={loading || !canSend} onClick={() => void handleMarkPaid(true)}>

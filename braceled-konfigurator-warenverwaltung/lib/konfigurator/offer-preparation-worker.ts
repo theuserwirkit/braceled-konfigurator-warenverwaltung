@@ -7,12 +7,15 @@ import { getDb } from "@/lib/db"
 import { importForwardedEmail } from "./email-offer-intake"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
 import { createAcceptedEmailOfferDrafts, createManualOfferDraft, processEmailOfferPdf, processManualOffer } from "./manual-offer"
+import { prepareConfiguratorQuoteDraft } from "./sevdesk-draft"
 import type { OfferPreparation } from "./offer-preparation-jobs"
 
 const maxAttempts = 3
 
 async function execute(job: OfferPreparation) {
   switch (job.kind) {
+    case "configurator":
+      return prepareConfiguratorQuoteDraft(job.quoteId, job.version)
     case "manual":
       return createManualOfferDraft(job.input, job.logo
         ? new File([Buffer.from(job.logo.png, "base64")], job.logo.name, { type: "image/png" })
@@ -103,6 +106,7 @@ export async function runOfferPreparation(id?: string) {
     WHERE external_ref = ${externalRef} AND status = 'preparing' AND ${intakeStatus}::text IS NOT NULL
       AND EXISTS (SELECT 1 FROM settled)
   `
+  if (job.kind === "configurator") revalidatePath(`/warenverwaltung/auftraege/${job.quoteId}`)
   if (intakeStatus && job.kind === "email_import") {
     revalidatePath("/warenverwaltung/auftraege")
     revalidatePath(EMAIL_OFFER_INBOX)

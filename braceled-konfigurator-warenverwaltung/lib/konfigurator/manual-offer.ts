@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
-import { createQuoteHoldBooking, linkQuoteToBooking } from "@/lib/actions/quote-booking-internal"
+import { reserveQuoteStock } from "@/lib/actions/quote-booking-internal"
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
 import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
@@ -213,23 +213,12 @@ async function renderManualOfferMail(quote: QuoteRequest, recipient: string, job
 }
 
 export async function ensureManualOfferHold(quote: QuoteRequest) {
-  const sql = getDb()
   await ensureInitialQuoteVersion({
     quoteRequestId: quote.id, config: quote.config_json, price: quote.price_snapshot_json, changedBy: "admin",
   })
-  if (quote.status !== "submitted" || quote.config_json.modus !== "miete" || quote.booking_id) return null
-
-  const [existing] = await sql`
-    SELECT id FROM bookings WHERE bemerkung = ${`n8n: Auftrag #${quote.id}`}
-      AND status = 'ANFRAGE' AND booking_type = 'MIETE_AUSGABE'
-    LIMIT 1
-  `
-  const hold = existing
-    ? { success: true, bookingId: Number(existing.id) }
-    : await createQuoteHoldBooking(quote.id, quote.config_json, quote.lead_email)
-  if (!hold.success || !hold.bookingId) return hold.error || "Die Warenreservierung konnte nicht abgeschlossen werden."
-  await linkQuoteToBooking(quote.id, hold.bookingId)
-  return null
+  if (quote.status !== "submitted" && quote.status !== "approved") return null
+  const hold = await reserveQuoteStock(quote.id)
+  return hold.success && hold.bookingId ? null : hold.error || "Die Warenreservierung konnte nicht abgeschlossen werden."
 }
 
 async function continueManualOffer(
@@ -303,7 +292,7 @@ async function continueManualOffer(
       const holdError = await ensureManualOfferHold(quote)
       // An internal intake draft can be reviewed while staff clarifies stock.
       // Both individual and combined dispatch still require a valid rental hold.
-      if (holdError && !(action === "prepare" && isForwardedEmailReference(quote.external_ref))) {
+      if (holdError && action !== "prepare") {
         return { success: false, quoteId, error: holdError }
       }
 
@@ -397,13 +386,15 @@ async function reviseEmailOfferDraft(
   ])
   if (!lock?.acquired) return { success: false, quoteId, error: "Der Entwurf wird bereits bearbeitet.", retryable: true }
   const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote || quote.status !== "submitted" || quote.archived_at || quote.booking_id || quote.lead_email?.toLowerCase() !== email) {
-    return { success: false, quoteId, error: "Dieser Entwurf kann nur mit gleichem Empfänger und ohne aktive Reservierung aktualisiert werden." }
+  if (!quote || quote.status !== "submitted" || quote.archived_at || quote.lead_email?.toLowerCase() !== email) {
+    return { success: false, quoteId, error: "Dieser Entwurf kann nur mit gleichem Empfänger aktualisiert werden." }
   }
   if (!quote.sevdesk_order_id || !quote.sevdesk_order_number) {
     return { success: false, quoteId, error: "Der bestehende sevDesk-Entwurf muss zuerst fertiggestellt werden." }
   }
 
+  const stockFields = ["modus", "produkt", "menge", "kanalanzahl", "von", "bis"] as const
+  const release = stockFields.some((field) => quote.config_json[field] !== config[field])
   const sql = getDb()
   try {
     await snapshotOfferPdfOntoLatestVersion(quoteId)
@@ -414,10 +405,15 @@ async function reviseEmailOfferDraft(
         UPDATE quote_requests
         SET config_json = ${JSON.stringify(config)}, price_snapshot_json = ${JSON.stringify(price)}, notes = ${notes},
           offer_payment_mode = ${paymentMode}, manual_submission_id = ${requestId}, offer_pdf_filename = ${pdf.filename},
-          offer_pdf_data = ${pdf.pdfBuffer}, offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
-        WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL AND booking_id IS NULL
+          offer_pdf_data = ${pdf.pdfBuffer}, offer_pdf_mime_type = 'application/pdf',
+          booking_id = CASE WHEN ${release} THEN NULL ELSE booking_id END,
+          expires_at = CASE WHEN ${release} THEN NULL ELSE expires_at END, updated_at = NOW()
+        WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL AND booking_id IS NOT DISTINCT FROM ${quote.booking_id}::integer
           AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND manual_submission_id = ${previousRequestId}
         RETURNING id, config_json, price_snapshot_json, offer_pdf_filename, offer_pdf_data, offer_pdf_mime_type
+      ), released AS (
+        UPDATE bookings SET status = 'STORNIERT'
+        WHERE ${release} AND id = ${quote.booking_id} AND status = 'ANFRAGE' AND EXISTS (SELECT 1 FROM revised)
       )
       INSERT INTO quote_request_versions (
         quote_request_id, version_number, config_json, price_snapshot_json, availability_level, changed_by,
@@ -429,6 +425,7 @@ async function reviseEmailOfferDraft(
       FROM revised RETURNING id
     `
     if (!updated.length) return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
+    if (release || !quote.booking_id) await reserveQuoteStock(quoteId)
     return { success: true, quoteId, orderNumber: quote.sevdesk_order_number }
   } catch (error) {
     console.error("Email draft update failed:", quoteId, error)
@@ -467,7 +464,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null, 
       }
       const [linkedOffer] = await sql`
         SELECT id, sevdesk_order_number, offer_pdf_filename, manual_submission_id,
-          (source = 'manual' AND status = 'submitted' AND booking_id IS NULL AND
+          (source = 'manual' AND status = 'submitted' AND
             offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND manual_submission_id IS NOT NULL) AS revisable
         FROM quote_requests
         WHERE external_ref = ${externalRef} AND source IN ('manual', 'n8n_email')

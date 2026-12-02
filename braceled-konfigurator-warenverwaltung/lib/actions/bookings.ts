@@ -43,7 +43,14 @@ export async function updateBookingStatus(bookingId: number, status: BookingStat
   if (!(await canEdit(user))) return { success: false, error: "Keine Berechtigung" }
 
   const sql = getDb()
-    await sql`UPDATE bookings SET status = ${status} WHERE id = ${bookingId}`
+    const updated = await sql`
+      UPDATE bookings SET status = ${status}
+      WHERE id = ${bookingId}
+        AND NOT (booking_type = 'VERKAUF' AND status = 'ANFRAGE'
+          AND EXISTS (SELECT 1 FROM quote_requests WHERE booking_id = ${bookingId}))
+      RETURNING id
+    `
+    if (!updated.length) return { success: false, error: "Diese Kaufreservierung wird im zugehörigen Auftrag bearbeitet." }
     revalidatePath("/")
     revalidatePath("/admin")
     return { success: true }
@@ -192,7 +199,7 @@ export async function getStats(filters?: { groupId?: number }) {
   let items
   if (filters?.groupId) {
     items = await sql`
-      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type
+      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type, b.status
       FROM booking_items bi
       JOIN bookings b ON b.id = bi.booking_id
       WHERE bi.group_id = ${filters.groupId}
@@ -200,7 +207,7 @@ export async function getStats(filters?: { groupId?: number }) {
     `
   } else {
     items = await sql`
-      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type
+      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type, b.status
       FROM booking_items bi
       JOIN bookings b ON b.id = bi.booking_id
       WHERE b.status IS DISTINCT FROM 'STORNIERT'
@@ -217,13 +224,16 @@ export async function getStats(filters?: { groupId?: number }) {
 
   return groups.map((group: any) => {
     const groupItems = itemsByGroup.get(group.id) || []
-    let totalStock = 0, totalSold = 0, totalRented = 0, totalReturned = 0, totalDefekt = 0
+    let totalStock = 0, totalSold = 0, saleHolds = 0, totalRented = 0, totalReturned = 0, totalDefekt = 0
 
     for (const item of groupItems) {
       const anzahl = item.anzahl || 0
       switch (item.booking_type) {
         case "ZUGANG": totalStock += anzahl; break
-        case "VERKAUF": totalSold += anzahl; break
+        case "VERKAUF":
+          if (item.status === "ANFRAGE") saleHolds += anzahl
+          else totalSold += anzahl
+          break
         case "MIETE_AUSGABE": totalRented += anzahl; break
         case "MIETE_RUECKGABE":
           totalReturned += anzahl
@@ -234,7 +244,7 @@ export async function getStats(filters?: { groupId?: number }) {
 
     const inVermietung = totalRented - (totalReturned + totalDefekt)
     const gesamtsumme = totalStock - totalSold - totalDefekt
-    const verfuegbar = gesamtsumme - inVermietung
+    const verfuegbar = gesamtsumme - inVermietung - saleHolds
 
     return {
       groupId: group.id, groupName: group.name,

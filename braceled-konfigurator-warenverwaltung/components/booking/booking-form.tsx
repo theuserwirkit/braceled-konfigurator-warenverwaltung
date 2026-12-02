@@ -110,7 +110,8 @@ export function BookingForm({
   }, [prefilledBookingType])
 
   useEffect(() => {
-    if (prefilledBooking && prefilledBooking.booking_type === "MIETE_AUSGABE") {
+    if (prefilledBooking && ["MIETE_AUSGABE", "VERKAUF"].includes(prefilledBooking.booking_type)) {
+      const returnBands = prefilledBooking.booking_type === "MIETE_AUSGABE"
       setBookingType("MIETE_RUECKGABE")
       setIsPrefilledReturn(true)
       setReferenceRentalId(prefilledBooking.id)
@@ -129,7 +130,7 @@ export function BookingForm({
       if (prefilledBooking.items && prefilledBooking.items.length > 0) {
         getRemainingRentalAmounts(prefilledBooking.id).then((remainingAmounts) => {
           const prefilledItems = prefilledBooking.items
-            .filter((item): item is typeof item & { group_id: number } => Boolean(item.group_id))
+            .filter((item): item is typeof item & { group_id: number } => returnBands && Boolean(item.group_id))
             .map((item) => {
               const remaining = remainingAmounts.get(item.group_id) || item.anzahl
               return {

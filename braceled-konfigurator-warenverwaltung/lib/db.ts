@@ -4,6 +4,19 @@ import { neon, neonConfig, Pool, type PoolClient } from "@neondatabase/serverles
 // the preview sandbox environment can trigger Neon's browser detection)
 neonConfig.disableWarningInBrowsers = true
 
+// A local Neon-compatible transport can be used with an isolated development database.
+const localTransport = process.env.NODE_ENV === "development" ? process.env.BRACELED_LOCAL_DB_TRANSPORT : undefined
+if (localTransport) {
+  const endpoint = new URL(localTransport)
+  if (endpoint.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(endpoint.hostname)) {
+    throw new Error("BRACELED_LOCAL_DB_TRANSPORT muss auf eine lokale HTTP-Adresse zeigen")
+  }
+  neonConfig.fetchEndpoint = new URL("/sql", endpoint).href
+  neonConfig.wsProxy = `${endpoint.host}/v2`
+  neonConfig.useSecureWebSocket = false
+  neonConfig.pipelineConnect = false
+}
+
 export type SqlRow = Record<string, any>
 
 export type TxIsolationLevel = "ReadCommitted" | "RepeatableRead" | "Serializable"

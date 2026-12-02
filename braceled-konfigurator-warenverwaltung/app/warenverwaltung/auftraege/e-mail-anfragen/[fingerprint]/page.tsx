@@ -1,22 +1,19 @@
 import Link from "next/link"
 import { notFound, redirect } from "next/navigation"
 import { revalidatePath } from "next/cache"
-import { ArrowLeft, ArrowRight, Mail } from "lucide-react"
+import { ArrowLeft, ArrowRight } from "lucide-react"
 import { canAdmin, getUser, requireRole } from "@/lib/auth"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
-import { getEmailOfferIntake, getRetryEmailOfferInput, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
+import { getEmailOfferIntake, getRetryEmailOfferInput } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { enqueueEmailImport } from "@/lib/konfigurator/offer-preparation-jobs"
 import { startOfferPreparation } from "@/lib/konfigurator/offer-preparation-worker"
 import { PendingEmailImport } from "@/components/admin/pending-email-import"
-import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
-import { EmailOfferDrafts } from "@/components/admin/email-offer-drafts"
-import { EMAIL_OFFER_MODES, EMAIL_OFFER_MODE_LABELS } from "@/lib/konfigurator/email-offer-draft"
-import { getManualOfferConfigurationError } from "@/lib/konfigurator/manual-offer"
-import { isStripeConfigured } from "@/lib/konfigurator/stripe"
+import { EMAIL_OFFER_MODE_LABELS } from "@/lib/konfigurator/email-offer-draft"
 import { formatDate } from "@/lib/utils/date"
 import { getOrderPipelineSteps } from "@/lib/konfigurator/order-pipeline"
 import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
+import { OrderEmailInquiryForm } from "@/components/admin/order-email-inquiry-form"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Button } from "@/components/ui/button"
@@ -47,25 +44,7 @@ export default async function EmailAnfragePage({ params, searchParams }: {
     ?? intake.offers.findLast((offer) => offer.status === "submitted")
   const pipelineSteps = getOrderPipelineSteps(activeOffer?.has_print ?? Boolean(config.druck), true)
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
-  const reviseModes = EMAIL_OFFER_MODES.filter((mode) =>
-    intake.offers.some((offer) => offer.modus === mode && offer.revisable && offer.revise_pending))
-  const availableModes = intake.status === "preparing" ? [] : EMAIL_OFFER_MODES.filter((mode) =>
-    reviseModes.includes(mode) || !intake.offers.some((offer) => offer.modus === mode && offer.status !== "cancelled" && offer.status !== "expired"))
-  const accepted = intake.accepted_data
-  const saved = accepted ? {
-    revision: accepted.revision, acceptedAt: accepted.acceptedAt,
-    email: accepted.email, notes: accepted.notes, paymentMode: accepted.paymentMode, config: accepted.config,
-  } : null
   const subject = intake.subject || "E-Mail ohne Betreff"
-  const replyTo = intake.customer_email
-    ? `mailto:${encodeURIComponent(intake.customer_email).replace(/%40/g, "@")}?subject=${encodeURIComponent(/^(re|aw):/i.test(subject) ? subject : `Re: ${subject}`)}`
-    : undefined
-  async function changeReviewStatus() {
-    "use server"
-    await requireRole(["ADMIN"])
-    await setEmailOfferReviewClosed(fingerprint, !closed)
-  }
-
   async function retry() {
     "use server"
     await requireRole(["ADMIN"])
@@ -75,28 +54,6 @@ export default async function EmailAnfragePage({ params, searchParams }: {
     if (result.status === "preparing" && result.jobId) startOfferPreparation(result.jobId)
     revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
   }
-
-  const questions = (
-    <Card>
-      <CardHeader><CardTitle>Rückfragen</CardTitle></CardHeader>
-      <CardContent className="grid gap-3">
-        {intake.reasons.length > 0 && (
-          <ul className="list-disc space-y-1 pl-4 text-sm">
-            {intake.reasons.map((reason, index) => <li key={index}>{reason}</li>)}
-          </ul>
-        )}
-        {replyTo && <Button asChild size="sm" variant="outline"><a href={replyTo}><Mail /> Rückfrage im Mailprogramm öffnen</a></Button>}
-        {!closed && intake.status === "error" && (
-          <form action={retry}><Button size="sm" variant="outline" className="w-full">Import wiederholen</Button></form>
-        )}
-        {intake.status !== "ready" && intake.status !== "preparing" && (
-          <form action={changeReviewStatus}>
-            <Button size="sm" variant="outline" className="w-full">{closed ? "Rückfragen wieder öffnen" : "Rückfragen erledigt markieren"}</Button>
-          </form>
-        )}
-      </CardContent>
-    </Card>
-  )
 
   return (
     <OperationsShell activeTab="auftraege" quoteStats={quoteStats} userCanManageOrders>
@@ -114,6 +71,9 @@ export default async function EmailAnfragePage({ params, searchParams }: {
           </Badge>
         </div>
         {importJobId && <PendingEmailImport id={importJobId} />}
+        {!closed && intake.status === "error" && (
+          <form action={retry}><Button size="sm" variant="outline">Import wiederholen</Button></form>
+        )}
         <Card className="gap-3 py-4">
           <CardHeader><CardTitle>Auftragsabwicklung</CardTitle></CardHeader>
           <CardContent className="grid gap-3">
@@ -128,16 +88,7 @@ export default async function EmailAnfragePage({ params, searchParams }: {
             )}
           </CardContent>
         </Card>
-        {importJobId ? source : <ManualQuoteForm key={saved?.revision ?? fingerprint}
-          stripeConfigured={isStripeConfigured()}
-          configurationError={getManualOfferConfigurationError()}
-          emailReview={{
-            fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes,
-            offers: <EmailOfferDrafts offers={intake.offers} />,
-            source,
-            questions,
-          }}
-        />}
+        {importJobId ? source : <OrderEmailInquiryForm intake={intake} fingerprint={fingerprint} />}
       </div>
     </OperationsShell>
   )

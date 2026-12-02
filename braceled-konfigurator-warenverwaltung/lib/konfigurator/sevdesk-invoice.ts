@@ -20,16 +20,6 @@ export async function findSevdeskInvoices(orderId: string): Promise<Invoice[]> {
     invoice.invoiceType === "RE" && Number(invoice.status) !== 50)
 }
 
-export async function createSevdeskInvoiceFromOrder(orderId: string): Promise<string> {
-  const { objects } = await sevdeskJson<{ objects: { invoice?: Invoice } | Invoice | Invoice[] }>("Invoice/Factory/createInvoiceFromOrder", {
-    method: "POST",
-    body: JSON.stringify({ order: { id: orderId, objectName: "Order" }, type: "percentage", amount: 100, partialType: "RE" }),
-  })
-  const invoice = Array.isArray(objects) ? objects[0] : objects && "invoice" in objects ? objects.invoice : objects as Invoice
-  if (!invoice?.id) throw new Error("sevdesk hat keine Rechnungs-ID zurückgegeben.")
-  return String(invoice.id)
-}
-
 export async function readSevdeskInvoice(invoiceId: string, orderId: string): Promise<Invoice> {
   const { objects } = await sevdeskJson<{ objects: Invoice | Invoice[] }>(`Invoice/${encodeURIComponent(invoiceId)}`, { cache: "no-store" })
   const invoice = Array.isArray(objects) ? objects[0] : objects

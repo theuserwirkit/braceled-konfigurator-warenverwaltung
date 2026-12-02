@@ -1,8 +1,10 @@
 import type { DispatchPreview } from "./email-offer-dispatch"
+import type { EmailOfferMode } from "./email-offer-draft"
 import type { ManualOfferResult } from "./manual-offer"
 
 type OfferResult = ManualOfferResult & {
   revision?: string
+  results?: (ManualOfferResult & { mode: EmailOfferMode })[]
   syncPending?: boolean
   dispatchPreview?: DispatchPreview
   previewChanged?: boolean

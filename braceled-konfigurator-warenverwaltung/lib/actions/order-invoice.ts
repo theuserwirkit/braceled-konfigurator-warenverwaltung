@@ -7,32 +7,63 @@ import { withInteractiveTransaction } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { grossCents, requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
-import { createSevdeskInvoiceFromOrder, downloadSevdeskInvoicePdf, findSevdeskInvoices, readSevdeskInvoice } from "@/lib/konfigurator/sevdesk-invoice"
+import { downloadSevdeskInvoicePdf, findSevdeskInvoices, readSevdeskInvoice } from "@/lib/konfigurator/sevdesk-invoice"
 import { readSevdeskOfferTotals } from "@/lib/konfigurator/sevdesk-offer"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
+import { sendTemplatedEmail } from "@/lib/konfigurator/email"
+import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 
-type InvoiceAction = { kind: "create" } | { kind: "fetch"; invoiceNumber?: string } |
+type InvoiceAction = { kind: "fetch"; invoiceNumber?: string } | { kind: "send"; revision: string; message: OrderEmailMessage } |
   { kind: "review"; revision: string; reviewed: boolean; acknowledgeDifference: boolean; offerGrossCents: number; invoiceGrossCents: number }
 
 export async function updateOrderInvoice(quoteId: number, action: InvoiceAction): Promise<{ success: boolean; error?: string; chooseInvoice?: boolean }> {
   const user = await getUser()
   if (!user || !(await canAdmin(user))) return { success: false, error: "Keine Berechtigung." }
-  if (!Number.isSafeInteger(quoteId) || quoteId <= 0 || !["create", "fetch", "review"].includes(action?.kind)) {
+  if (!Number.isSafeInteger(quoteId) || quoteId <= 0 || !["fetch", "review", "send"].includes(action?.kind)) {
     return { success: false, error: "Ungültige Rechnungsaktion." }
   }
-  if (action.kind !== "review" && !isSevdeskConfigured()) return { success: false, error: "Die sevdesk-Anbindung fehlt." }
+  if (action.kind === "fetch" && !isSevdeskConfigured()) return { success: false, error: "Die sevdesk-Anbindung fehlt." }
 
   try {
     const result = await withInteractiveTransaction(async (query) => {
       const quote = await getQuoteByIdInternal(quoteId, query)
       const orderId = quote?.sevdesk_order_id
-      if (!quote || !orderId || !requiresInvoiceReview(quote) || quote.archived_at || quote.manual_offer_delivery ||
-          !["approved", "payment_pending"].includes(quote.status)) {
-        return { success: false, error: "Die Rechnung kann nach Versand des Angebots und vor der Zahlungsbestätigung geprüft werden." }
+      if (!quote || !orderId || !requiresInvoiceReview(quote) || quote.archived_at ||
+          !["payment_pending", "paid"].includes(quote.status) || (!quote.accepted_at && quote.status !== "paid")) {
+        return { success: false, error: "Der Kunde muss das zugehörige Angebot zuerst annehmen." }
+      }
+
+      const current = await getOrderInvoiceReview(quote, query)
+      if (current?.sentAt) {
+        return action.kind === "send" && current.revision === action.revision
+          ? { success: true }
+          : { success: false, error: "Die Rechnung wurde bereits versendet." }
+      }
+
+      if (action.kind === "send") {
+        const message = orderEmailMessageSchema.safeParse(action.message)
+        if (!message.success || !current?.reviewedAt || current.revision !== action.revision || !quote.lead_email) {
+          return { success: false, error: "Bitte die aktuelle Rechnung und Mail prüfen." }
+        }
+        const [attachment] = await query(
+          "SELECT pdf_filename, pdf_data FROM quote_sevdesk_invoices WHERE quote_id = $1 AND revision = $2",
+          [quoteId, action.revision],
+        )
+        if (!attachment?.pdf_data) return { success: false, error: "Rechnungs-PDF fehlt." }
+        const result = await sendTemplatedEmail({
+          email: quote.lead_email,
+          subject: message.data.subject,
+          text: message.data.body,
+          attachments: [{ filename: attachment.pdf_filename, content: Buffer.from(attachment.pdf_data) }],
+          idempotencyKey: `braceled-invoice/${quoteId}/${action.revision}`,
+        })
+        if (!result.success) return { success: false, error: "Die Rechnung konnte nicht versendet werden. Bitte erneut versuchen." }
+        await query("UPDATE quote_sevdesk_invoices SET sent_at = NOW() WHERE quote_id = $1", [quoteId])
+        return { success: true }
       }
 
       if (action.kind === "review") {
-        const invoice = await getOrderInvoiceReview(quote, query)
+        const invoice = current
         if (action.reviewed !== true || !invoice?.revision || invoice.revision !== action.revision ||
             invoice.invoiceGrossCents === null || invoice.offerGrossCents === null) {
           return { success: false, error: "Bitte rufe die Rechnung ab und bestätige die PDF-Prüfung." }
@@ -53,7 +84,7 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
       }
 
       const [saved] = await query(`
-        SELECT sevdesk_invoice_id, creation_started_at FROM quote_sevdesk_invoices WHERE quote_id = $1 AND sevdesk_order_id = $2
+        SELECT sevdesk_invoice_id FROM quote_sevdesk_invoices WHERE quote_id = $1 AND sevdesk_order_id = $2
       `, [quoteId, orderId])
       const invoices = await findSevdeskInvoices(orderId)
       const requestedNumber = action.kind === "fetch" && typeof action.invoiceNumber === "string" ? action.invoiceNumber.trim() : ""
@@ -62,32 +93,7 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
       if ((requestedNumber && !match) || (!match && invoices.length > 1)) {
         return { success: false, chooseInvoice: true, error: "Gib die Nummer der Rechnung an, die zu diesem Angebot gehört." }
       }
-      let invoiceId = match ? String(match.id) : saved?.sevdesk_invoice_id as string | undefined
-      if (action.kind === "create") {
-        if (invoiceId && invoiceId === saved?.sevdesk_invoice_id) return { success: true }
-        if (!invoiceId && saved?.creation_started_at) {
-          return { success: false, error: "Die Erstellung wartet auf Bestätigung. Prüfe das Angebot in sevdesk und rufe die Rechnung danach ab." }
-        }
-        await query(`
-          INSERT INTO quote_sevdesk_invoices (quote_id, sevdesk_order_id, creation_started_at)
-          VALUES ($1, $2, NOW())
-          ON CONFLICT (quote_id) DO UPDATE SET sevdesk_order_id = EXCLUDED.sevdesk_order_id,
-            creation_started_at = NOW(), sevdesk_invoice_id = NULL, invoice_number = NULL,
-            offer_gross_cents = NULL, invoice_gross_cents = NULL, pdf_filename = NULL, pdf_data = NULL,
-            revision = NULL, reviewed_at = NULL, reviewed_by = NULL, difference_acknowledged = FALSE
-        `, [quoteId, orderId])
-        if (!invoiceId) {
-          try {
-            invoiceId = await createSevdeskInvoiceFromOrder(orderId)
-          } catch (error) {
-            console.error("sevdesk invoice creation failed:", quoteId, error instanceof Error ? error.name : "unknown")
-            return { success: false, error: "Die Erstellung ist unbestätigt. Prüfe das Angebot in sevdesk und rufe die Rechnung anschließend ab." }
-          }
-        }
-        await query("UPDATE quote_sevdesk_invoices SET sevdesk_invoice_id = $2 WHERE quote_id = $1", [quoteId, invoiceId])
-        return { success: true }
-      }
-
+      const invoiceId = match ? String(match.id) : saved?.sevdesk_invoice_id as string | undefined
       if (!invoiceId) return { success: false, error: "In sevdesk ist noch keine zugehörige Rechnung vorhanden." }
       const [invoice, offer] = await Promise.all([
         readSevdeskInvoice(invoiceId, orderId),
@@ -113,7 +119,10 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
         pdf.filename || `${invoice.invoiceNumber}.pdf`, pdf.data, randomUUID()])
       return { success: true }
     })
-    if (result.success) revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+    if (result.success) {
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath("/warenverwaltung/auftraege")
+    }
     return result
   } catch (error) {
     console.error("Order invoice action failed:", quoteId, action.kind, error instanceof Error ? error.name : "unknown")

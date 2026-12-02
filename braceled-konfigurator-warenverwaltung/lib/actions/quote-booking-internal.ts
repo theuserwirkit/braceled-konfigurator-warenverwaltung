@@ -8,7 +8,7 @@ import "server-only"
 // Der einzige Client-erreichbare Einstiegspunkt ist ensureQuoteBooking in
 // lib/actions/quote-booking.ts (auth-geschützt).
 
-import { getDb, type TxQuery } from "@/lib/db"
+import { acquireResourceLocks, getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
 import { createN8nBooking } from "@/lib/actions/n8n-api"
 import { createBookingInternal } from "@/lib/actions/bookings-internal"
 import { getAvailabilityForGroupInternal } from "@/lib/actions/bookings"
@@ -19,6 +19,7 @@ import {
   resolveGroupsForProduct,
   type WristlinkProdukt,
 } from "@/lib/product-mapping"
+import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
 import { revalidatePath } from "next/cache"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 
@@ -91,7 +92,23 @@ export async function createQuoteHoldBooking(
   quoteId: number,
   config: QuoteConfig,
   email?: string,
+  query?: TxQuery,
 ): Promise<{ success: boolean; bookingId?: number; error?: string }> {
+  if (config.modus === "kauf") {
+    const product = String(config.produkt || "").toLowerCase()
+    if (!isWristlinkProdukt(product)) return { success: false, error: "Für dieses Produkt fehlt eine Lagerzuordnung." }
+    const allocation = await findBestSaleAllocation(product, config.menge, resolveLagerKanalanzahl(product, config.kanalanzahl))
+    if (!allocation) return { success: false, error: "Keine passende Charge mit ausreichendem Bestand gefunden." }
+    const result = await createBookingInternal({
+      bookingType: "VERKAUF", status: "ANFRAGE", customerName: config.kontaktFirma || config.kontaktName || email,
+      datumAusgabe: config.von ? new Date(config.von) : new Date(),
+      bemerkung: `Auftrag #${quoteId}`,
+      items: [{ groupId: allocation.groupId, batchId: allocation.batchId, anzahl: config.menge }],
+    }, query)
+    if (!result.success) return { success: false, error: result.error }
+    return result.data?.id ? { success: true, bookingId: Number(result.data.id) }
+      : { success: false, error: "Die Kaufreservierung konnte nicht angelegt werden." }
+  }
   if (config.modus !== "miete" || !config.von) {
     return { success: true }
   }
@@ -106,7 +123,7 @@ export async function createQuoteHoldBooking(
     kunde_email: email,
     event: `Auftrag #${quoteId}`,
     status: "ANFRAGE",
-  })
+  }, query)
 
   if (!result.success) {
     return { success: false, error: result.error }
@@ -117,8 +134,54 @@ export async function createQuoteHoldBooking(
     return { success: false, error: "Buchung konnte nicht angelegt werden" }
   }
 
-  revalidateBookingPaths()
+  if (!query) revalidateBookingPaths()
   return { success: true, bookingId }
+}
+
+export async function reserveQuoteStock(quoteId: number) {
+  const result = await withInteractiveTransaction(async (query) => {
+    const [quote] = await query(`
+      SELECT qr.status, qr.config_json, qr.booking_id, qr.archived_at, l.email
+      FROM quote_requests qr JOIN leads l ON l.id = qr.lead_id
+      WHERE qr.id = $1 FOR UPDATE OF qr
+    `, [quoteId])
+    if (!quote || quote.archived_at || !["submitted", "approved", "payment_pending"].includes(quote.status)) {
+      return { success: false, error: "Für diese Anfrage kann kein Bestand reserviert werden." }
+    }
+    if (quote.booking_id) {
+      const [booking] = await query("SELECT status FROM bookings WHERE id = $1", [quote.booking_id])
+      if (booking && booking.status !== "STORNIERT") return { success: true, bookingId: Number(quote.booking_id) }
+    }
+    const config: QuoteConfig = quote.config_json
+    const hold = await createQuoteHoldBooking(quoteId, config, quote.email, query)
+    if (!hold.success || !hold.bookingId) return hold
+    await linkQuoteToBooking(quoteId, hold.bookingId, query)
+    if (quote.status === "submitted") {
+      await query("UPDATE quote_requests SET expires_at = COALESCE(expires_at, $2) WHERE id = $1", [
+        quoteId, computeOfferExpiry().toISOString(),
+      ])
+    }
+    return hold
+  })
+  if (result.success) revalidateBookingPaths()
+  return result
+}
+
+async function confirmSaleReservation(bookingId: number, issueDate: Date | null, query: TxQuery) {
+  const [reservation] = await query("SELECT status FROM bookings WHERE id = $1 AND booking_type = 'VERKAUF' FOR UPDATE", [bookingId])
+  if (!reservation || reservation.status === "STORNIERT") return false
+  if (reservation.status === "BESTAETIGT") return true
+  const items = await query("SELECT group_id, batch_id, sku_id, anzahl FROM booking_items WHERE booking_id = $1", [bookingId])
+  await acquireResourceLocks(query, items.map((item) => `band:${item.group_id}:${item.batch_id}`))
+  for (const item of items) {
+    await query("UPDATE inventory_lots SET menge = menge - $1 WHERE sku_id = $2 AND batch_id = $3", [
+      item.anzahl, item.sku_id, item.batch_id,
+    ])
+  }
+  await query("UPDATE bookings SET status = 'BESTAETIGT', datum_ausgabe = COALESCE($2, datum_ausgabe) WHERE id = $1", [
+    bookingId, issueDate?.toISOString() ?? null,
+  ])
+  return true
 }
 
 export async function confirmQuoteBooking(bookingId: number, query?: TxQuery): Promise<void> {
@@ -178,6 +241,12 @@ export async function finalizeQuoteBookingOnPayment(
       await linkQuoteToBooking(quoteId, newBookingId, options?.query)
     }
   } else if (config.modus === "kauf") {
+    if (quote.booking_id) {
+      const confirm = (query: TxQuery) => confirmSaleReservation(quote.booking_id!, getFulfillmentDueDate(quote), query)
+      const confirmed = options?.query ? await confirm(options.query) : await withInteractiveTransaction(confirm)
+      return confirmed ? { success: true, bookingId: quote.booking_id }
+        : { success: false, stockUnavailable: true, error: "Die Verkaufsreservierung ist nicht mehr aktiv." }
+    }
     const produkt = String(config.produkt || "").toLowerCase()
     if (!isWristlinkProdukt(produkt)) {
       return { success: false, error: `Unbekanntes Produkt: ${config.produkt}` }

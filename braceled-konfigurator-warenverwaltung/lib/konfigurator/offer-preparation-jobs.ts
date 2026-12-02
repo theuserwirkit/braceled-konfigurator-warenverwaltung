@@ -10,6 +10,7 @@ import type { ManualOfferSubmission } from "./manual-offer"
 export type BackgroundOfferAction = "prepare" | "reimport" | "refresh_pdf"
 
 export type OfferPreparation =
+  | { kind: "configurator"; quoteId: number; version: number }
   | { kind: "manual"; input: ManualOfferSubmission; logo?: { name: string; png: string } }
   | { kind: "manual_action"; quoteId: number; action: BackgroundOfferAction }
   | { kind: "email_drafts"; fingerprint: string; revision: string; modes: EmailOfferMode[] }
@@ -19,9 +20,10 @@ export async function enqueueOfferPreparation(
   job: Exclude<OfferPreparation, { kind: "email_import" }>,
 ) {
   const dedupeKey = job.kind === "manual" ? `manual:${job.input.requestId}`
+    : job.kind === "configurator" ? `configurator:${job.quoteId}:${job.version}`
     : job.kind === "manual_action" ? `manual_action:${job.quoteId}:${job.action}`
     : `email_drafts:${job.fingerprint}:${job.revision}:${[...job.modes].sort().join(",")}`
-  const adminOnly = job.kind === "email_drafts" ||
+  const adminOnly = job.kind === "email_drafts" || job.kind === "configurator" ||
     (job.kind === "manual" && Boolean(job.input.emailFingerprint)) ||
     (job.kind === "manual_action" && job.action === "refresh_pdf")
   const [row] = await getDb()`

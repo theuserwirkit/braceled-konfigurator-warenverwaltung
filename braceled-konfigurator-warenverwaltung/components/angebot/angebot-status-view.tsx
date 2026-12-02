@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import Link from "next/link"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { formatPriceSummary } from "@/lib/pricing/display"
@@ -19,6 +20,8 @@ import { Badge } from "@/components/ui/badge"
 import { CheckCircle2, Circle, Clock, CreditCard, Package, Pencil, XCircle } from "lucide-react"
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
 import { canPayOnline, isOfferAwaitingAcceptance, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
+import { orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { getVersandDienstleisterLabel } from "@/lib/konfigurator/versand-dienstleister"
 import { formatDate } from "@/lib/utils/date"
 
 const STATUS_LABELS: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -53,6 +56,10 @@ export function AngebotStatusView({
   quote,
   fulfillmentEvents,
   versions,
+  proofCard,
+  shippingOrdered,
+  approvedTracking,
+  approvedCarrier,
   canEdit,
   hasOfferPdf,
   paid,
@@ -63,6 +70,10 @@ export function AngebotStatusView({
   quote: QuoteRequest
   fulfillmentEvents: FulfillmentEvent[]
   versions: QuoteVersionRow[]
+  proofCard?: ReactNode
+  shippingOrdered?: boolean
+  approvedTracking?: string | null
+  approvedCarrier?: string | null
   canEdit: boolean
   hasOfferPdf: boolean
   paid?: string
@@ -83,9 +94,9 @@ export function AngebotStatusView({
   const statusInfo = STATUS_LABELS[displayStatus] || { label: displayStatus, variant: "outline" as const }
   const config = quote.config_json as QuoteConfig
   const hasDruck = Boolean(config.druck)
-  const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck)
+  const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck).filter((step) =>
+    orderHasReturn(quote.config_json) || (step !== "ruecksendung_angekommen" && step !== "zurueckgepackt"))
   const currentFulfillment = quote.fulfillment_status
-  const currentIdx = currentFulfillment ? fulfillmentSteps.indexOf(currentFulfillment) : -1
   const showFulfillment = quote.status === "paid" && currentFulfillment
   const awaitingAcceptance = isOfferAwaitingAcceptance(quote)
   const payOnline = canPayOnline(quote)
@@ -265,6 +276,8 @@ export function AngebotStatusView({
           </CardContent>
         </Card>
 
+        {proofCard}
+
         {showFulfillment && (
           <Card>
             <CardHeader>
@@ -276,12 +289,12 @@ export function AngebotStatusView({
             </CardHeader>
             <CardContent>
               <ol className="space-y-4">
-                {fulfillmentSteps.map((step, idx) => {
-                  const done = currentIdx >= idx
+                {fulfillmentSteps.map((step) => {
+                  const done = reachedStatus(currentFulfillment, step) || (step === "versand_beauftragt" && shippingOrdered)
                   const isCurrent = currentFulfillment === step
                   const event = fulfillmentEvents.find((e) => e.to_status === step)
-                  const tracking = event?.tracking_number || quote.tracking_number
-                  const carrier = event?.versand_dienstleister || quote.versand_dienstleister
+                  const tracking = shippingOrdered ? approvedTracking : event?.tracking_number || quote.tracking_number
+                  const carrier = shippingOrdered ? approvedCarrier : event?.versand_dienstleister || quote.versand_dienstleister
 
                   return (
                     <li key={step} className="flex gap-3">
@@ -306,7 +319,7 @@ export function AngebotStatusView({
                         </p>
                         {done && tracking && (step === "versand_beauftragt" || step === "versandt") && (
                           <p className="text-sm mt-1">
-                            {carrier ? `${carrier}: ` : "Sendungsverfolgung: "}
+                            {carrier ? `${getVersandDienstleisterLabel(carrier)}: ` : "Sendungsverfolgung: "}
                             <span className="font-mono">{tracking}</span>
                           </p>
                         )}

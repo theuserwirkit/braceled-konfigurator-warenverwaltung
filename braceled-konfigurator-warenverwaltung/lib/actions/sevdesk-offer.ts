@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache"
 import { requireRole } from "@/lib/auth"
 import { getDb } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { prepareConfiguratorQuoteDraft } from "@/lib/konfigurator/sevdesk-draft"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { createSevdeskOfferForQuote } from "@/lib/konfigurator/sevdesk-offer"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
@@ -29,7 +30,7 @@ async function buildSevdeskOfferForQuoteId(
   quoteId: number,
   options?: { allowExisting?: boolean },
 ): Promise<
-  | { success: true; orderNumber: string }
+  | { success: true; orderNumber?: string }
   | { success: false; error: string }
 > {
   await requireRole(["ADMIN"])
@@ -42,6 +43,16 @@ async function buildSevdeskOfferForQuoteId(
   if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
   if (quote.status === "submitted" && isForwardedEmailReference(quote.external_ref)) {
     return { success: false, error: "Das sevDesk-PDF wird über den E-Mail-Import erstellt." }
+  }
+
+  if (quote.source === "konfigurator" && quote.status === "submitted" && (!options?.allowExisting || !quote.sevdesk_order_id)) {
+    try {
+      const result = await prepareConfiguratorQuoteDraft(quoteId)
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      return result
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : "sevDesk Fehler" }
+    }
   }
 
   if (quote.sevdesk_order_id && !options?.allowExisting) {

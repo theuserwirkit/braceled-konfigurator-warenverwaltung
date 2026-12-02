@@ -7,6 +7,8 @@ export type InvoiceReview = {
   invoiceGrossCents: number | null
   revision: string | null
   reviewedAt: string | null
+  sentAt: string | null
+  filename: string | null
   differenceAcknowledged: boolean
 }
 

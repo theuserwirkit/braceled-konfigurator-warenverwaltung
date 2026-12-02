@@ -75,6 +75,7 @@ export interface QuoteWarehousePanelProps {
   }
   variant?: "reference" | "workflow"
   embedded?: boolean
+  section?: "return"
 }
 
 function isActiveQuoteStatus(status: QuoteStatus): boolean {
@@ -106,7 +107,7 @@ function PrimaryBookingSection({
 }) {
   const [openPacking, setOpenPacking] = useState(false)
   const isEditable =
-    quoteStatus === "paid" || (quoteStatus === "approved" && booking != null)
+    ["submitted", "approved", "paid"].includes(quoteStatus)
   const bandItems = booking.items.filter((item) => item.group_id != null)
   const status = (booking.status as BookingStatus) || "BESTAETIGT"
 
@@ -410,13 +411,15 @@ function ReturnSection({
   const canCaptureReturn =
     !returnBooking &&
     primaryBooking &&
-    (fulfillmentStatus === "ruecksendung_angekommen" ||
-      fulfillmentStatus === "zurueckgepackt" ||
-      quoteStatus === "paid")
+    (fulfillmentStatus === "ruecksendung_angekommen" || fulfillmentStatus === "zurueckgepackt")
 
   async function handleBookingCreated(bookingId: number) {
-    await setReturnBookingId(quoteId, bookingId)
-    router.refresh()
+    try {
+      await setReturnBookingId(quoteId, bookingId)
+      router.refresh()
+    } catch {
+      toast({ title: "Rückgabe konnte nicht zum Auftrag verknüpft werden", variant: "destructive" })
+    }
   }
 
   return (
@@ -471,6 +474,11 @@ function ReturnSection({
               </TableBody>
             </Table>
           </div>
+          {returnBooking.items.filter((item) => item.base_id != null).map((item) => (
+            <p key={item.id} className="text-sm">Basisstation · {item.anzahl_basen ?? item.anzahl} zurück
+              {!!item.anzahl_fehlt && <> · {item.anzahl_fehlt} fehlt oder defekt</>}
+            </p>
+          ))}
         </div>
       ) : canCaptureReturn ? (
         <div className="space-y-2">
@@ -643,6 +651,11 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
   } = props
   const { primaryBooking, returnBooking, remainingByGroup, stationInfo } =
     warehouseData
+
+  if (props.section === "return") return <ReturnSection
+    quoteId={quoteId} quoteStatus={quoteStatus} fulfillmentStatus={fulfillmentStatus}
+    primaryBooking={primaryBooking} returnBooking={returnBooking} remainingByGroup={remainingByGroup}
+  />
 
   if (!shouldShowPanel(props)) {
     if (embedded) {

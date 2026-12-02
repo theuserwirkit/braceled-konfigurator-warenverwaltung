@@ -11,7 +11,7 @@ export async function getOrderInvoiceReview(
 ): Promise<InvoiceReview | null> {
   const [row] = await query(`
     SELECT sevdesk_invoice_id, invoice_number, invoice_gross_cents, offer_gross_cents, quote_snapshot_gross_cents,
-      CASE WHEN pdf_data IS NOT NULL THEN revision END AS revision, reviewed_at, difference_acknowledged
+      CASE WHEN pdf_data IS NOT NULL THEN revision END AS revision, reviewed_at, difference_acknowledged, sent_at, pdf_filename
     FROM quote_sevdesk_invoices WHERE quote_id = $1 AND sevdesk_order_id = $2
   `, [quote.id, quote.sevdesk_order_id])
   if (!row) return null
@@ -21,6 +21,7 @@ export async function getOrderInvoiceReview(
     created: Boolean(row.sevdesk_invoice_id), number: row.invoice_number,
     invoiceGrossCents: row.invoice_gross_cents, offerGrossCents: row.offer_gross_cents,
     revision, reviewedAt: validReview ? asIsoString(row.reviewed_at) : null,
+    sentAt: asIsoString(row.sent_at), filename: row.pdf_filename ?? null,
     differenceAcknowledged: Boolean(validReview && row.difference_acknowledged),
   }
 }

@@ -44,13 +44,11 @@ export async function listQuoteVersions(quoteRequestId: number): Promise<QuoteVe
   }))
 }
 
-export async function getNextVersionNumber(quoteRequestId: number): Promise<number> {
-  const sql = getDb()
-  const rows = await sql`
+export async function getNextVersionNumber(quoteRequestId: number, query: TxQuery = getDb().query): Promise<number> {
+  const rows = await query(`
     SELECT COALESCE(MAX(version_number), 0) AS max_v
-    FROM quote_request_versions
-    WHERE quote_request_id = ${quoteRequestId}
-  `
+    FROM quote_request_versions WHERE quote_request_id = $1
+  `, [quoteRequestId])
   return Number(rows[0]?.max_v ?? 0) + 1
 }
 
@@ -63,23 +61,16 @@ export async function insertQuoteVersion(input: {
   availabilityLabel?: string | null
   changedBy: "customer" | "admin" | "system"
   changeSummary: string
-}): Promise<void> {
-  const sql = getDb()
-  await sql`
+}, query: TxQuery = getDb().query): Promise<void> {
+  await query(`
     INSERT INTO quote_request_versions (
       quote_request_id, version_number, config_json, price_snapshot_json,
       availability_level, availability_label, changed_by, change_summary
-    ) VALUES (
-      ${input.quoteRequestId},
-      ${input.versionNumber},
-      ${JSON.stringify(input.config)},
-      ${JSON.stringify(input.price)},
-      ${input.availabilityLevel},
-      ${input.availabilityLabel ?? null},
-      ${input.changedBy},
-      ${input.changeSummary}
-    )
-  `
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  `, [
+    input.quoteRequestId, input.versionNumber, JSON.stringify(input.config), JSON.stringify(input.price),
+    input.availabilityLevel, input.availabilityLabel ?? null, input.changedBy, input.changeSummary,
+  ])
 }
 
 /** Legt Version 1 aus aktuellem Stand an, falls noch keine Version existiert. */
@@ -88,24 +79,13 @@ export async function ensureInitialQuoteVersion(input: {
   config: QuoteConfig
   price: Record<string, unknown>
   changedBy?: "customer" | "admin" | "system"
-}): Promise<void> {
-  const sql = getDb()
-  const existing = await sql`
-    SELECT id FROM quote_request_versions
-    WHERE quote_request_id = ${input.quoteRequestId}
-    LIMIT 1
-  `
-  if (existing.length > 0) return
-  await insertQuoteVersion({
-    quoteRequestId: input.quoteRequestId,
-    versionNumber: 1,
-    config: input.config,
-    price: input.price,
-    availabilityLevel: "green",
-    availabilityLabel: null,
-    changedBy: input.changedBy ?? "system",
-    changeSummary: "Erst-Anfrage",
-  })
+}, query: TxQuery = getDb().query): Promise<void> {
+  await query(`
+    INSERT INTO quote_request_versions (
+      quote_request_id, version_number, config_json, price_snapshot_json, availability_level, changed_by, change_summary
+    ) VALUES ($1, 1, $2, $3, 'green', $4, 'Erst-Anfrage')
+    ON CONFLICT (quote_request_id, version_number) DO NOTHING
+  `, [input.quoteRequestId, JSON.stringify(input.config), JSON.stringify(input.price), input.changedBy ?? "system"])
 }
 
 /** Kopiert aktuelles Anfrage-PDF auf die höchste existierende Version. No-op wenn kein PDF. */

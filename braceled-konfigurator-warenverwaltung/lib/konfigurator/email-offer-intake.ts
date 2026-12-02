@@ -168,7 +168,7 @@ export async function getEmailOfferIntake(fingerprint: string) {
             OR (qr.offer_pdf_filename IS NOT NULL AND qr.offer_pdf_data IS NOT NULL))) AS can_manage_pdf,
         qr.status, l.email AS recipient, qr.email_dispatch_key, qr.manual_submission_id AS manual_request_id,
         COALESCE(qr.config_json->>'druck' = 'true', false) AS has_print,
-        (qr.source = 'manual' AND qr.status = 'submitted' AND qr.booking_id IS NULL
+        (qr.source = 'manual' AND qr.status = 'submitted'
           AND qr.offer_email_sent_at IS NULL AND qr.email_dispatch_key IS NULL AND qr.manual_submission_id IS NOT NULL
           AND qr.sevdesk_order_id IS NOT NULL) AS revisable,
         (qr.config_json->>'modus' = 'miete' AND qr.status = 'submitted' AND qr.booking_id IS NULL) AS rental_hold_pending,

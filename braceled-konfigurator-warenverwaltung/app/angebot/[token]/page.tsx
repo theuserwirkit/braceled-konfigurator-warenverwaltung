@@ -1,3 +1,5 @@
+import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
+import { ProbedruckFreigabe } from "@/components/angebot/probedruck-freigabe"
 import { notFound } from "next/navigation"
 import { getQuoteByPublicToken, getPublicFulfillmentEvents } from "@/lib/actions/quotes"
 import {
@@ -33,8 +35,12 @@ export default async function AngebotPage({
     return <AngebotPlzGate token={token} quoteId={quote.id} />
   }
 
-  const fulfillmentEvents = await getPublicFulfillmentEvents(token)
-  const versions = await listQuoteVersions(quote.id)
+  const [fulfillmentEvents, versions, operations, proof] = await Promise.all([
+    getPublicFulfillmentEvents(token),
+    listQuoteVersions(quote.id),
+    quote.status === "paid" ? getOrderOperations(quote.id) : null,
+    quote.status === "paid" && quote.config_json.druck ? getPrintProof(quote.id) : null,
+  ])
   const canEdit = canCustomerEditQuoteStatus(quote.status)
   const hasOfferPdf = Boolean(quote.offer_pdf_filename)
 
@@ -43,6 +49,10 @@ export default async function AngebotPage({
       quote={quote}
       fulfillmentEvents={fulfillmentEvents}
       versions={versions}
+      proofCard={proof?.sentAt && <ProbedruckFreigabe key={proof.id} token={token} proof={proof} />}
+      shippingOrdered={Boolean(operations?.shippingOrderedAt)}
+      approvedTracking={operations?.shippingMailSentAt ? operations.shippingTracking : null}
+      approvedCarrier={operations?.shippingMailSentAt ? operations.shippingCarrier : null}
       canEdit={canEdit}
       hasOfferPdf={hasOfferPdf}
       paid={paid}

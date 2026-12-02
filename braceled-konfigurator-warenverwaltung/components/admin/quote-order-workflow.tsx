@@ -1,432 +1,262 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import dynamic from "next/dynamic"
-import { ArrowLeft, ArrowRight, Check, Loader2, Package, Printer } from "lucide-react"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Check, Circle, Clock, Minus, LockKeyhole } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
+import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { QuoteApprovalActions } from "@/components/admin/quote-approval-actions"
-import { QuotePaymentActions } from "@/components/admin/quote-payment-actions"
 import { QuoteInvoiceReview } from "@/components/admin/quote-invoice-review"
-import { QuoteStockBooking } from "@/components/admin/quote-stock-booking"
-import { requiresInvoiceReview, type InvoiceReview } from "@/lib/konfigurator/invoice-review"
-import { formatDateTime } from "@/lib/utils/date"
-import { QuoteFulfillmentWorkflow } from "@/components/admin/quote-fulfillment-workflow"
+import { QuotePaymentActions } from "@/components/admin/quote-payment-actions"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
+import { QuoteStockBooking } from "@/components/admin/quote-stock-booking"
+import { OrderMailForm } from "@/components/admin/order-mail-form"
+import { OrderProofStep, OrderShippingStep, OrderStepAction } from "@/components/admin/order-step-actions"
+import { advanceFulfillmentStep } from "@/lib/actions/fulfillment"
+import { updateOrderOperations } from "@/lib/actions/order-operations"
+import { ensureQuoteBooking } from "@/lib/actions/quote-booking"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
-import {
-  getOrderPipelinePhase,
-  getOrderPipelineSteps,
-  isOrderPipelineComplete,
-  type OrderPipelineStepKey,
-  type WarehousePipelineContext,
-} from "@/lib/konfigurator/order-pipeline"
+import { getOrderWorkflow, ORDER_STEPS, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
-import { STATUS_LABELS } from "@/lib/konfigurator/quote-status"
-import type { QuoteFulfillmentEvent, QuoteRequest, QuoteStatus } from "@/lib/konfigurator/types"
-import { toast } from "@/hooks/use-toast"
+import type { InvoiceReview } from "@/lib/konfigurator/invoice-review"
+import type { FulfillmentStatus, QuoteFulfillmentEvent, QuoteRequest } from "@/lib/konfigurator/types"
+import { formatDateTime } from "@/lib/utils/date"
+import { cn } from "@/lib/utils"
 
-const QuoteWarehouseModal = dynamic(() => import("@/components/admin/quote-warehouse-modal").then((module) => module.QuoteWarehouseModal))
 const QuotePackingPrintModal = dynamic(() => import("@/components/admin/quote-packing-print-modal").then((module) => module.QuotePackingPrintModal))
 const OrderPackingChecklistUi = dynamic(() => import("@/components/admin/order-packing-checklist-ui").then((module) => module.OrderPackingChecklistUi))
 
-const STEP_INTRO: Partial<Record<OrderPipelineStepKey, string>> = {
-  material_zuweisen:
-    "Leuchtgruppen, Chargen und ggf. Basis-Station zuordnen. Vollständige Zuweisung ist Voraussetzung für den Druck.",
-  unterlagen_drucken:
-    "Pack-Checkliste, Tüten-Labels und Übersicht im Popup öffnen, drucken und danach den Schritt abschließen.",
-  verpackt:
-    "Alles laut Checkliste in die Tüten packen, dann als gepackt markieren.",
+const STEP_STATUS = {
+  done: { label: "Erledigt", Icon: Check, color: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
+  ready: { label: "Zu bearbeiten", Icon: Circle, color: "bg-primary/10 text-primary" },
+  waiting: { label: "Wartet auf Kunden", Icon: Clock, color: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" },
+  blocked: { label: "Ausstehend", Icon: LockKeyhole, color: "bg-muted text-muted-foreground" },
+  skipped: { label: "Entfällt", Icon: Minus, color: "bg-muted text-muted-foreground" },
+} satisfies Record<OrderStepStatus, { label: string; Icon: typeof Check; color: string }>
+
+const PREREQUISITES: Record<OrderStep, string> = {
+  anfrage: "Die Angaben zur Anfrage müssen vorliegen.",
+  angebot: "Wartet auf vollständige Anfragedaten.",
+  annahme: "Wartet auf den Angebotsversand.",
+  rechnung: "Wartet auf die Annahme des Angebots.",
+  geldeingang: "Wartet auf die Angebotsannahme beziehungsweise den Rechnungsversand.",
+  vorbereitung: "Wartet auf den bestätigten Geldeingang.",
+  packen: "Wartet auf vollständige Materialzuordnung und Lagerunterlagen.",
+  probedruck: "Wartet auf das Packen.",
+  druck: "Wartet auf die Freigabe des aktuellen Probedrucks durch den Kunden.",
+  versand: "Kann nach dem Packen bearbeitet werden, auch während des Drucks.",
+  rueckgabe: "Wartet auf die Übergabe an den Versanddienstleister.",
 }
 
-const TERMINAL_STATUSES: QuoteStatus[] = ["rejected", "expired", "cancelled", "draft"]
-
-export function QuoteOrderWorkflow({
-  quote,
-  userCanAdmin,
-  leadEmail,
-  events,
-  stripeConfigured,
-  sevdeskConfigured,
-  warehouseContext,
-  warehouseBlockMessage,
-  warehousePanelProps,
-  emailStepHref,
-  offerReview,
-  approvalHistory,
-  invoiceReview,
-}: {
-  /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
+export type QuoteOrderWorkflowProps = {
   quote: Omit<QuoteRequest, "public_token">
   userCanAdmin: boolean
   leadEmail: string
   events: QuoteFulfillmentEvent[]
   stripeConfigured: boolean
   sevdeskConfigured: boolean
-  warehouseContext: WarehousePipelineContext
-  warehouseBlockMessage: string | null
+  allocationComplete: boolean
   warehousePanelProps: QuoteWarehousePanelProps
-  emailStepHref?: string
+  inquiry?: ReactNode
   offerReview?: ReactNode
   approvalHistory?: ReactNode
   invoiceReview: InvoiceReview | null
-}) {
+  offerSent: boolean
+  operations: OrderOperations | null
+  proof: PrintProof | null
+  initialStep?: OrderStep
+}
+
+export function QuoteOrderWorkflow({
+  quote, userCanAdmin, leadEmail, events, stripeConfigured, sevdeskConfigured, allocationComplete,
+  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, operations, proof, initialStep,
+}: QuoteOrderWorkflowProps) {
+  const legacyPaymentMail = events.some((event) => event.to_status === "angenommen" && event.mail_sent)
+  const legacyPrintMail = events.some((event) => event.to_status === "bedruckt" && event.mail_sent)
+  const legacyShippingMail = events.some((event) => ["versand_beauftragt", "versandt"].includes(event.to_status) && event.mail_sent)
+  const state = getOrderWorkflow(quote, {
+    allocationComplete, invoiceSent: Boolean(invoiceReview?.sentAt), proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail,
+  })
+  const defaultStep = ORDER_STEPS.find(([id]) => ["ready", "waiting"].includes(state[id]))?.[0] ?? "anfrage"
+  const [selected, setSelected] = useState<OrderStep | undefined>(initialStep)
   const router = useRouter()
-  const [openMaterial, setOpenMaterial] = useState(false)
-  const [openPrint, setOpenPrint] = useState(false)
-  const [actionPending, setActionPending] = useState(false)
-
-  const isTerminalStatus = TERMINAL_STATUSES.includes(quote.status)
-  const hasDruck = Boolean(quote.config_json?.druck)
-  const hasEmailStep = Boolean(emailStepHref)
-  const hasInvoiceStep = requiresInvoiceReview(quote) && (quote.status !== "paid" || Boolean(invoiceReview?.created))
-  const steps = getOrderPipelineSteps(hasDruck, hasEmailStep, hasInvoiceStep)
-  const awaitingOfferDispatch = Boolean(offerReview && quote.manual_offer_delivery !== "email_sent")
-  const awaitingPayment = quote.status === "approved" || quote.status === "payment_pending"
-  const stockPending = quote.status === "paid" && quote.config_json.modus === "kauf" && !quote.booking_id
-  const awaitingInvoice = hasInvoiceStep && awaitingPayment && !invoiceReview?.reviewedAt
-  const phase = awaitingOfferDispatch ? "freigabe"
-    : awaitingInvoice ? "rechnung" : getOrderPipelinePhase(quote, hasDruck, warehouseContext)
-  const currentIndex = phase ? Math.max(0, steps.findIndex((step) => step.key === phase)) : steps.length - 1
-  const [viewIndex, setViewIndex] = useState(currentIndex)
-  const complete = isOrderPipelineComplete(quote, hasDruck)
-  const orderContext = buildOrderContext(quote)
-  const isViewingCurrent = viewIndex === currentIndex
+  const [packingOpen, setPackingOpen] = useState(false)
+  const [printing, setPrinting] = useState(false)
+  const [packingError, setPackingError] = useState("")
+  const step = selected ?? defaultStep
+  const label = ORDER_STEPS.find(([id]) => id === step)?.[1]
+  const status = state[step]
+  const closed = Boolean(quote.archived_at) || ["expired", "rejected", "cancelled"].includes(quote.status)
+  const editable = userCanAdmin && !closed
+  const reached = (target: FulfillmentStatus) => reachedStatus(quote.fulfillment_status, target)
+  const advance = (expectedStep: FulfillmentStatus) => advanceFulfillmentStep(quote.id, { expectedStep, sendMail: false })
   const primaryBooking = warehousePanelProps.warehouseData.primaryBooking
+  const tracking = operations?.shippingTracking ?? quote.tracking_number
+  const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
 
-  useEffect(() => {
-    if (isTerminalStatus) return
-    setViewIndex(currentIndex)
-  }, [currentIndex, isTerminalStatus])
+  function renderStep() {
+    if (step === "anfrage") return <>
+      <p className="text-sm">{buildOrderContext(quote)}</p>
+      <dl className="grid gap-1 text-sm">
+        <div><dt className="inline font-medium">Kundenkontakt </dt><dd className="inline">{leadEmail || "Offen"}</dd></div>
+        {quote.submitted_at && <div><dt className="inline font-medium">Eingegangen </dt><dd className="inline">{formatDateTime(quote.submitted_at)}</dd></div>}
+      </dl>
+      {inquiry}
+    </>
+    if (status === "blocked") return <p className="text-sm text-muted-foreground">{closed ? "Der Auftrag ist geschlossen." : PREREQUISITES[step]}</p>
+    if (status === "skipped") return <p className="text-sm text-muted-foreground">
+      {step === "probedruck" && quote.config_json.druck ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
+    </p>
 
-  function selectStep(index: number) {
-    if (index === 0 && emailStepHref) {
-      router.push(emailStepHref)
-      return
+    switch (step) {
+      case "angebot":
+        return <>
+          {primaryBooking ? <>
+            <p className="text-sm">Lagerreservierung #{primaryBooking.id} · {quote.config_json.menge} Bänder
+              {quote.expires_at && <> · gültig bis {formatDateTime(quote.expires_at)}</>}
+            </p>
+            {editable && quote.status === "submitted" && <details className="rounded-md border p-3">
+              <summary className="cursor-pointer text-sm font-medium">Materialzuordnung prüfen oder ändern</summary>
+              <div className="mt-3"><QuoteWarehousePanel {...warehousePanelProps} embedded /></div>
+            </details>}
+          </> : status !== "done" && (
+            <>
+              <p className="text-sm text-muted-foreground">Für diesen Entwurf fehlt eine Lagerreservierung.</p>
+              {editable && <OrderStepAction action={() => ensureQuoteBooking(quote.id)}>Lagerbestand reservieren</OrderStepAction>}
+            </>
+          )}
+          {approvalHistory}
+          {editable && (offerReview || (quote.status === "submitted" && <QuoteApprovalActions quoteId={quote.id}
+            status={quote.status} source={quote.source} forwardedEmail={isForwardedEmailReference(quote.external_ref)}
+            stripeConfigured={stripeConfigured} offerPdfFilename={quote.offer_pdf_filename}
+            sevdeskConfigured={sevdeskConfigured} sevdeskOrderNumber={quote.sevdesk_order_number} embedded />))}
+          {editable && ["approved", "payment_pending"].includes(quote.status) && <details className="rounded-md border p-3">
+            <summary className="cursor-pointer text-sm font-medium">Auftrag stornieren</summary>
+            <div className="mt-3"><QuoteApprovalActions quoteId={quote.id} status={quote.status} source={quote.source}
+              stripeConfigured={stripeConfigured} embedded /></div>
+          </details>}
+        </>
+      case "annahme":
+        return <p className="text-sm">{quote.accepted_at
+          ? `${quote.config_json.modus === "kauf" ? "Kaufangebot" : "Mietangebot"}${quote.sevdesk_order_number ? ` ${quote.sevdesk_order_number}` : ""} angenommen am ${formatDateTime(quote.accepted_at)}.`
+          : "Der Kunde kann das Angebot auf seiner Angebotsseite annehmen."}</p>
+      case "rechnung":
+        return quote.sevdesk_order_id
+          ? <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id}
+              invoice={invoiceReview} editable={editable} recipient={leadEmail} />
+          : <p className="text-sm">Für den Abruf fehlt das verknüpfte sevdesk-Angebot.</p>
+      case "geldeingang":
+        if (quote.status !== "paid") return editable
+          ? <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={quote.stripe_payment_link_url} recordOnly embedded />
+          : <p className="text-sm">Wartet auf Bestätigung des Geldeingangs.</p>
+        return <>
+          <p className="text-sm">Geldeingang erfasst am {formatDateTime(quote.paid_at)}.</p>
+          {quote.payment_note && <p className="whitespace-pre-wrap text-sm">{quote.payment_note}</p>}
+          {status === "done" ? <p className="text-sm">Bestätigung an den Kunden gesendet.</p> : editable && <OrderMailForm
+            recipient={leadEmail}
+            draft={{ subject: "Zahlung eingegangen · BraceLED", body: "Hallo,\n\nwir haben deine Zahlung erhalten. Vielen Dank!\n\nViele Grüße\nDein BraceLED-Team" }}
+            send={(message) => updateOrderOperations(quote.id, { kind: "payment_mail", message })}
+          />}
+        </>
+      case "vorbereitung":
+        return <>
+          {!primaryBooking && quote.config_json.modus === "kauf"
+            ? <QuoteStockBooking quoteId={quote.id} canManage={editable} />
+            : <QuoteWarehousePanel {...warehousePanelProps} embedded />}
+          {editable && !reached("vorbereitet") && primaryBooking && <OrderStepAction action={() => advance(quote.fulfillment_status === null ? "angenommen" : "vorbereitet")}>Vorbereitung übernehmen</OrderStepAction>}
+          {!closed && reached("vorbereitet") && allocationComplete && !quote.packing_docs_printed_at && <div className="flex justify-end">
+            <Button type="button" onClick={() => { setPackingError(""); setPackingOpen(true) }}>Lagerunterlagen öffnen</Button>
+          </div>}
+          {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
+          {quote.packing_docs_printed_at && <p className="text-sm">Lagerunterlagen gedruckt am {formatDateTime(quote.packing_docs_printed_at)}.</p>}
+        </>
+      case "packen":
+        return <>
+          <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
+          {editable && status !== "done" && <OrderStepAction action={() => advance("verpackt")}>Als gepackt bestätigen</OrderStepAction>}
+        </>
+      case "probedruck":
+        return <OrderProofStep key={proof?.id ?? "new"} quoteId={quote.id} customer={leadEmail} proof={proof} editable={editable && !reached("bedruckt")} />
+      case "druck":
+        return reached("bedruckt") ? <>
+          <p className="text-sm">Seriendruck abgeschlossen.</p>
+          {status === "done" ? <p className="text-sm">Druckinfo an den Kunden gesendet.</p> : editable && <OrderMailForm
+            recipient={leadEmail} draft={{ subject: "Deine BraceLED-Bänder sind bedruckt", body: "Hallo,\n\ndeine Bänder sind fertig bedruckt.\n\nViele Grüße\nDein BraceLED-Team" }}
+            send={(message) => updateOrderOperations(quote.id, { kind: "print_mail", message })}
+          />}
+        </> : <>
+          <p className="text-sm">Der Kunde hat den Probedruck freigegeben. Führe den Seriendruck nach dieser Vorlage aus.</p>
+          <Link className="text-sm text-primary underline" href={`/api/admin/quotes/${quote.id}/proof`} target="_blank" rel="noopener">Freigegebenes Foto öffnen</Link>
+          {editable && <OrderStepAction action={() => advance("bedruckt")}>Seriendruck abschließen</OrderStepAction>}
+        </>
+      case "versand":
+        return <OrderShippingStep key={`${carrier}:${tracking}`} quoteId={quote.id} customer={leadEmail}
+          operations={operations} carrier={carrier} tracking={tracking}
+          ordered={Boolean(operations?.shippingOrderedAt) || reached("versand_beauftragt")}
+          handedOver={reached("versandt")} readyToHandOver={!quote.config_json.druck || reached("bedruckt")}
+          mailed={Boolean(operations?.shippingMailSentAt) || legacyShippingMail} editable={editable} />
+      case "rueckgabe":
+        return <>
+          {reached("ruecksendung_angekommen") ? <p className="text-sm">Rücksendung eingegangen. Prüfe Vollständigkeit und Zustand und buche das Material zurück.</p>
+            : <p className="text-sm">Bestätige die Rücksendung, sobald das Paket angekommen ist.</p>}
+          {reached("ruecksendung_angekommen") && <QuoteWarehousePanel {...warehousePanelProps} embedded section="return" />}
+          {editable && status !== "done" && (reached("ruecksendung_angekommen")
+            ? <OrderStepAction disabled={!quote.return_booking_id} action={() => advance("zurueckgepackt")}>Rückgabe abschließen</OrderStepAction>
+            : <OrderStepAction action={() => advance("ruecksendung_angekommen")}>Eingang bestätigen</OrderStepAction>)}
+        </>
     }
-    setViewIndex(index)
-    const section = document.getElementById(`auftrag-schritt-${steps[index]?.key}`)
-    section?.focus({ preventScroll: true })
-    section?.scrollIntoView({ block: "start" })
-  }
-
-  async function handleConfirmPrint() {
-    setActionPending(true)
-    try {
-      const result = await confirmPackingDocsPrinted(quote.id)
-      if (result.success) {
-        setOpenPrint(false)
-        toast({ title: "Druck bestätigt", description: "Weiter mit „Als gepackt markieren“." })
-        router.refresh()
-      } else {
-        toast({ title: "Nicht möglich", description: result.error, variant: "destructive" })
-      }
-    } catch (error) {
-      toast({
-        title: "Fehler",
-        description: error instanceof Error ? error.message : "Unbekannter Fehler",
-        variant: "destructive",
-      })
-    } finally {
-      setActionPending(false)
-    }
-  }
-
-  function handlePrimaryAction() {
-    if (!phase || stockPending) return
-
-    if (phase === "material_zuweisen") {
-      if (!warehouseContext.allocationComplete) {
-        setOpenMaterial(true)
-        return
-      }
-      router.refresh()
-      return
-    }
-
-    if (phase === "unterlagen_drucken") {
-      void handleConfirmPrint()
-      return
-    }
-
-    if (quote.status === "paid") {
-      document.getElementById("fulfillment-advance-btn")?.click()
-    }
-  }
-
-  function primaryLabel(): string {
-    if (!phase) return "Schritt abschließen"
-    if (phase === "material_zuweisen") {
-      return warehouseContext.allocationComplete
-        ? "Zuweisung abschließen"
-        : "Material zuweisen"
-    }
-    if (phase === "unterlagen_drucken") return "Druck erledigt – Schritt abschließen"
-    if (phase === "verpackt") return "Als gepackt markieren"
-    return `Schritt abschließen: ${steps[currentIndex]?.label ?? ""}`
-  }
-
-  const isWarehousePhase =
-    phase === "material_zuweisen" ||
-    phase === "unterlagen_drucken" ||
-    phase === "verpackt"
-
-  const showFooter = !complete || viewIndex > 0
-  const showPrimary =
-    !stockPending &&
-    (userCanAdmin || phase === "material_zuweisen" || phase === "unterlagen_drucken") &&
-    (isWarehousePhase || (quote.status === "paid" && phase && phase !== "freigabe" && phase !== "geldeingang"))
-
-  if (isTerminalStatus) {
-    return (
-      <Card id="auftrag-workflow-panel">
-        <CardHeader className="space-y-2">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <CardTitle>Auftragsabwicklung</CardTitle>
-            <span className="text-sm text-muted-foreground">{leadEmail}</span>
-          </div>
-          <p className="text-sm text-muted-foreground">{orderContext}</p>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground">
-            Status der Auftragsabwicklung {" "}
-            {STATUS_LABELS[quote.status] || quote.status}.
-          </p>
-          {approvalHistory && <div className="mt-4">{approvalHistory}</div>}
-          {invoiceReview?.created && <div className="mt-4"><QuoteInvoiceReview quoteId={quote.id} invoice={invoiceReview} editable={false} /></div>}
-        </CardContent>
-      </Card>
-    )
-  }
-
-  function renderStepContent(step: OrderPipelineStepKey, completed: boolean) {
-    if (step === "emailanfrage") return (
-      <Link href={emailStepHref!} className="text-sm text-primary underline">E-Mail-Anfrage öffnen</Link>
-    )
-
-    if (step === "freigabe") {
-      if (awaitingOfferDispatch) return offerReview
-      if (completed) return (
-        <div className="space-y-3">
-          {approvalHistory ?? <p className="text-sm text-muted-foreground">Angebot freigegeben.</p>}
-          {offerReview}
-        </div>
-      )
-      if (!userCanAdmin) return <p className="text-sm text-muted-foreground">Das Angebot wartet auf die Freigabe.</p>
-      return (
-        <QuoteApprovalActions
-          quoteId={quote.id}
-          status={quote.status}
-          source={quote.source}
-          forwardedEmail={isForwardedEmailReference(quote.external_ref)}
-          stripeConfigured={stripeConfigured}
-          offerPdfFilename={quote.offer_pdf_filename}
-          sevdeskConfigured={sevdeskConfigured}
-          sevdeskOrderNumber={quote.sevdesk_order_number}
-          embedded
-        />
-      )
-    }
-
-    if (step === "rechnung") {
-      return (
-        <div className="space-y-4">
-          <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id} invoice={invoiceReview}
-            editable={userCanAdmin && awaitingPayment && !quote.manual_offer_delivery} />
-          {awaitingInvoice && userCanAdmin && <QuoteApprovalActions quoteId={quote.id} status={quote.status}
-            source={quote.source} stripeConfigured={stripeConfigured} embedded />}
-        </div>
-      )
-    }
-
-    if (step === "geldeingang") {
-      if (completed) return (
-        <div className="space-y-2 text-sm">
-          <p>Geldeingang bestätigt am {formatDateTime(quote.paid_at)}.</p>
-          {quote.payment_note && <p className="whitespace-pre-wrap">{quote.payment_note}</p>}
-        </div>
-      )
-      if (!userCanAdmin) return <p className="text-sm text-muted-foreground">Der Geldeingang wartet auf Bestätigung.</p>
-      return (
-        <div className="space-y-4">
-          <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={quote.stripe_payment_link_url} embedded />
-          <QuoteApprovalActions quoteId={quote.id} status={quote.status} source={quote.source}
-            stripeConfigured={stripeConfigured} embedded />
-        </div>
-      )
-    }
-
-    if (stockPending && step === phase) {
-      return <QuoteStockBooking quoteId={quote.id} canManage={userCanAdmin} />
-    }
-
-    if (completed) {
-      if (step === "material_zuweisen") return <QuoteWarehousePanel {...warehousePanelProps} embedded variant="reference" />
-      const event = events.find((entry) => entry.to_status === step)
-      return (
-        <div className="space-y-2 text-sm text-muted-foreground">
-          <p>{event ? `Abgeschlossen am ${formatDateTime(event.created_at)}.` : "Schritt abgeschlossen."}</p>
-          {event?.comment && <p className="whitespace-pre-wrap">{event.comment}</p>}
-        </div>
-      )
-    }
-
-    if (step === "material_zuweisen") return <QuoteWarehousePanel {...warehousePanelProps} embedded variant="reference" />
-    if (step === "unterlagen_drucken") return <p className="text-sm text-muted-foreground">{STEP_INTRO.unterlagen_drucken}</p>
-    const fulfillment = userCanAdmin && quote.status === "paid" && leadEmail && !complete ? (
-      <QuoteFulfillmentWorkflow
-        quote={quote}
-        leadEmail={leadEmail}
-        events={events}
-        blockMessage={warehouseBlockMessage}
-        embedded
-        hideAdvanceButtons
-      />
-    ) : null
-
-    if (step === "verpackt") return (
-      <div className="space-y-4">
-        <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
-        {fulfillment}
-      </div>
-    )
-    return fulfillment ?? <p className="text-sm text-muted-foreground">{complete ? "Alle Schritte abgeschlossen." : "Schritt in Bearbeitung."}</p>
   }
 
   return (
-    <>
-      {openPrint && <QuotePackingPrintModal
-        quoteId={quote.id}
-        quoteStatus={quote.status}
-        canPrint={warehousePanelProps.canPrint ?? false}
-        allocationReady={warehousePanelProps.allocationReady ?? false}
-        quote={quote}
-        primaryBooking={primaryBooking}
-        events={events}
-        open={openPrint}
-        onOpenChange={setOpenPrint}
-        showTrigger={false}
-        onConfirmPrint={() => void handleConfirmPrint()}
-        confirmingPrint={actionPending}
-      />}
-
-      {primaryBooking && openMaterial && (
-        <QuoteWarehouseModal
-          open={openMaterial}
-          onOpenChange={setOpenMaterial}
-          quoteId={quote.id}
-        />
-      )}
-
-      <Card id="auftrag-workflow-panel">
-        <CardHeader className="space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <CardTitle>Auftragsabwicklung</CardTitle>
-            <span className="text-sm text-muted-foreground">{leadEmail}</span>
+    <Card>
+      <CardHeader>
+        <nav aria-label="Schritte der Auftragsabwicklung" className="overflow-x-auto pb-2">
+          <ol className="flex min-w-max gap-1">
+            {ORDER_STEPS.map(([id, title]) => {
+              const { Icon, color, label: statusLabel } = STEP_STATUS[state[id]]
+              return <li key={id}>
+                <button type="button" aria-current={step === id ? "step" : undefined}
+                  aria-label={`${title}, ${statusLabel}`} onClick={() => setSelected(id)}
+                  className={cn("flex w-20 flex-col items-center gap-2 rounded-md p-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-primary sm:w-24",
+                    step === id ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/50")}>
+                  <span className={cn("grid size-8 place-items-center rounded-full", color)}><Icon aria-hidden="true" size={16} /></span>
+                  {title}
+                </button>
+              </li>
+            })}
+          </ol>
+        </nav>
+      </CardHeader>
+      <CardContent>
+        <section className="space-y-4 border-t pt-5" aria-labelledby="selected-order-step">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="selected-order-step" className="text-xl font-semibold">{label}</h2>
+            <Badge variant="outline" className={STEP_STATUS[status].color}>{STEP_STATUS[status].label}</Badge>
           </div>
-          <p className="text-sm text-muted-foreground">{orderContext}</p>
-          <OrderPipelineStepper
-            steps={steps}
-            currentIndex={currentIndex}
-            viewIndex={viewIndex}
-            firstStepNumber={hasEmailStep ? 0 : 1}
-            onStepSelect={selectStep}
-          />
-
-          {showFooter && (
-            <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full sm:w-auto"
-                disabled={viewIndex <= 0}
-                onClick={() => selectStep(Math.max(0, viewIndex - 1))}
-              >
-                <ArrowLeft className="h-4 w-4" />
-                Zum letzten Schritt
-              </Button>
-
-              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-                {!isViewingCurrent && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="w-full sm:w-auto"
-                    onClick={() => selectStep(currentIndex)}
-                  >
-                    Zum aktuellen Schritt
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
-                )}
-
-              </div>
-            </div>
-          )}
-        </CardHeader>
-
-        <CardContent className="divide-y border-t">
-          {steps.map((step, index) => {
-            const active = index === currentIndex && !complete
-            const completed = index < currentIndex || complete
-            return (
-              <section key={step.key} id={`auftrag-schritt-${step.key}`} tabIndex={-1}
-                aria-labelledby={`auftrag-titel-${step.key}`} className="scroll-mt-4 space-y-3 py-5 outline-none">
-                <h3 id={`auftrag-titel-${step.key}`} className="text-lg font-semibold">{step.label}</h3>
-                {active && STEP_INTRO[step.key] && step.key !== "unterlagen_drucken" && (
-                  <p className="text-sm text-muted-foreground">{STEP_INTRO[step.key]}</p>
-                )}
-                {active || completed ? renderStepContent(step.key, completed) : (
-                  <p className="text-sm text-muted-foreground">
-                    {step.key === "geldeingang" && awaitingInvoice ? "Wartet auf die Rechnungsprüfung." : "Noch ausstehend."}
-                  </p>
-                )}
-                {active && (showPrimary || phase === "unterlagen_drucken") && (
-                  <div className="flex flex-wrap gap-2">
-                    {phase === "unterlagen_drucken" && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="w-full sm:w-auto"
-                        disabled={!warehousePanelProps.canPrint}
-                        onClick={() => setOpenPrint(true)}
-                      >
-                        <Printer className="h-4 w-4" />
-                        Lagerunterlagen öffnen
-                      </Button>
-                    )}
-
-                    {showPrimary && (
-                      <Button
-                        type="button"
-                        className="w-full gap-2 sm:w-auto"
-                        disabled={
-                          actionPending ||
-                          (phase === "material_zuweisen" && !primaryBooking) ||
-                          (phase === "unterlagen_drucken" && !warehousePanelProps.allocationReady)
-                        }
-                        onClick={handlePrimaryAction}
-                      >
-                        {actionPending ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : phase === "material_zuweisen" && !warehouseContext.allocationComplete ? (
-                          <Package className="h-4 w-4" />
-                        ) : (
-                          <Check className="h-4 w-4" />
-                        )}
-                        {primaryLabel()}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </section>
-            )
-          })}
-        </CardContent>
-      </Card>
-    </>
+          <div key={step} className="space-y-4">{renderStep()}</div>
+        </section>
+      </CardContent>
+      {packingOpen && <QuotePackingPrintModal quoteId={quote.id} quoteStatus={quote.status} canPrint
+        allocationReady={allocationComplete} quote={quote} primaryBooking={primaryBooking} events={events}
+        open={packingOpen} onOpenChange={setPackingOpen} showTrigger={false}
+        confirmingPrint={printing}
+        onConfirmPrint={async () => {
+          setPrinting(true)
+          try {
+            const result = await confirmPackingDocsPrinted(quote.id)
+            if (result.success) router.refresh()
+            else setPackingError(result.error)
+          } catch {
+            setPackingError("Lagerunterlagen konnten nicht bestätigt werden.")
+          } finally {
+            setPrinting(false)
+            setPackingOpen(false)
+          }
+        }} />}
+    </Card>
   )
 }

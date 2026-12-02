@@ -3,29 +3,74 @@
 import { randomUUID } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { canAdmin, getUser } from "@/lib/auth"
-import { withInteractiveTransaction } from "@/lib/db"
+import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
-import { grossCents, requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { canPrepareStripeInvoice, grossCents, requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
-import { downloadSevdeskInvoicePdf, findSevdeskInvoices, readSevdeskInvoice } from "@/lib/konfigurator/sevdesk-invoice"
+import { createSevdeskInvoiceFromOrder, downloadSevdeskInvoicePdf, findSevdeskInvoices, readSevdeskInvoice } from "@/lib/konfigurator/sevdesk-invoice"
 import { readSevdeskOfferTotals } from "@/lib/konfigurator/sevdesk-offer"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { sendTemplatedEmail } from "@/lib/konfigurator/email"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 
-type InvoiceAction = { kind: "fetch"; invoiceNumber?: string } | { kind: "send"; revision: string; message: OrderEmailMessage } |
+type InvoiceAction = { kind: "prepare" } | { kind: "fetch"; invoiceNumber?: string } | { kind: "send"; revision: string; message: OrderEmailMessage } |
   { kind: "review"; revision: string; reviewed: boolean; acknowledgeDifference: boolean; offerGrossCents: number; invoiceGrossCents: number }
+
+async function prepareStripeInvoice(quoteId: number) {
+  const quote = await getQuoteByIdInternal(quoteId)
+  const orderId = quote?.sevdesk_order_id
+  if (!quote || quote.archived_at || !canPrepareStripeInvoice(quote) || !orderId || !/^\d+$/.test(orderId) ||
+      !Number.isSafeInteger(Number(orderId))) {
+    return { success: false, error: "Für diesen Auftrag ist keine Stripe-Zahlung mit sevdesk-Angebot erfasst." }
+  }
+  if ((await findSevdeskInvoices(orderId)).length > 0) return { success: true }
+
+  const [[receipt], offer] = await Promise.all([
+    getDb().query("SELECT stripe_payment_amount_cents FROM quote_requests WHERE id = $1", [quoteId]),
+    readSevdeskOfferTotals(orderId),
+  ])
+  if (!receipt || offer.orderNumber !== quote.sevdesk_order_number ||
+      grossCents(offer.gesamt_brutto) !== receipt.stripe_payment_amount_cents) {
+    return { success: false, error: "Die sevdesk-Angebotssumme weicht von der Stripe-Zahlung ab. Bitte erstelle die korrekte Rechnung in sevdesk und rufe sie hier ab." }
+  }
+
+  const claimed = await withInteractiveTransaction(async (query) => {
+    const current = await getQuoteByIdInternal(quoteId, query)
+    if (!current || current.archived_at || current.sevdesk_order_id !== orderId || !canPrepareStripeInvoice(current)) return false
+    const [started] = await query(`
+      INSERT INTO quote_sevdesk_invoices (quote_id, sevdesk_order_id, creation_started_at)
+      VALUES ($1, $2, NOW())
+      ON CONFLICT (quote_id) DO UPDATE SET creation_started_at = NOW()
+      WHERE quote_sevdesk_invoices.sevdesk_order_id = $2
+        AND quote_sevdesk_invoices.creation_started_at IS NULL AND quote_sevdesk_invoices.sevdesk_invoice_id IS NULL
+      RETURNING quote_id
+    `, [quoteId, orderId])
+    return Boolean(started)
+  })
+  if (!claimed) return { success: false, error: "Für dieses Angebot wurde die Rechnungsanlage bereits angestoßen. Bitte rufe den Beleg aus sevdesk ab." }
+
+  // Ein Netzwerkfehler kann nach erfolgreicher Anlage auftreten. Der vorbereitende
+  // Eintrag bleibt erhalten und weitere Versuche lesen ausschließlich den Beleg.
+  await createSevdeskInvoiceFromOrder(orderId)
+  return { success: true }
+}
 
 export async function updateOrderInvoice(quoteId: number, action: InvoiceAction): Promise<{ success: boolean; error?: string; chooseInvoice?: boolean }> {
   const user = await getUser()
   if (!user || !(await canAdmin(user))) return { success: false, error: "Keine Berechtigung." }
-  if (!Number.isSafeInteger(quoteId) || quoteId <= 0 || !["fetch", "review", "send"].includes(action?.kind)) {
+  if (!Number.isSafeInteger(quoteId) || quoteId <= 0 || !["prepare", "fetch", "review", "send"].includes(action?.kind)) {
     return { success: false, error: "Ungültige Rechnungsaktion." }
   }
-  if (action.kind === "fetch" && !isSevdeskConfigured()) return { success: false, error: "Die sevdesk-Anbindung fehlt." }
+  const preparing = action.kind === "prepare"
+  if ((preparing || action.kind === "fetch") && !isSevdeskConfigured()) return { success: false, error: "Die sevdesk-Anbindung fehlt." }
 
   try {
+    if (action.kind === "prepare") {
+      const prepared = await prepareStripeInvoice(quoteId)
+      if (!prepared.success) return prepared
+      action = { kind: "fetch" }
+    }
     const result = await withInteractiveTransaction(async (query) => {
       const quote = await getQuoteByIdInternal(quoteId, query)
       const orderId = quote?.sevdesk_order_id
@@ -105,6 +150,12 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
       if (!invoice.invoiceNumber || invoice.currency !== "EUR" || invoiceCents === null || offerCents === null) {
         return { success: false, error: "Rechnungsnummer oder Gesamtsumme in EUR fehlen. Bitte prüfe die Rechnung in sevdesk." }
       }
+      if (canPrepareStripeInvoice(quote)) {
+        const [receipt] = await query("SELECT stripe_payment_amount_cents FROM quote_requests WHERE id = $1", [quoteId])
+        if (receipt?.stripe_payment_amount_cents !== invoiceCents) {
+          return { success: false, error: "Die Rechnungssumme weicht von der erfassten Stripe-Zahlung ab." }
+        }
+      }
       const pdf = await downloadSevdeskInvoicePdf(invoiceId)
       await query(`
         INSERT INTO quote_sevdesk_invoices (quote_id, sevdesk_order_id, sevdesk_invoice_id, invoice_number,
@@ -128,5 +179,7 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
   } catch (error) {
     console.error("Order invoice action failed:", quoteId, action.kind, error instanceof Error ? error.name : "unknown")
     return { success: false, error: "Die Rechnung konnte nicht verarbeitet werden. Prüfe das verknüpfte Angebot in sevdesk." }
+  } finally {
+    if (preparing) revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
   }
 }

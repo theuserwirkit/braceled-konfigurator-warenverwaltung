@@ -1,6 +1,5 @@
 import type { QuoteWarehouseData } from "@/lib/actions/quote-warehouse"
-import { allocateGroupProgramming } from "@/lib/konfigurator/group-allocation"
-import type { InventoryGroupPool } from "@/lib/konfigurator/group-allocation"
+import { allocateGroupProgramming, type InventoryGroupPool } from "@/lib/konfigurator/group-programming"
 import { FULFILLMENT_STATUS_LABELS } from "@/lib/konfigurator/fulfillment-status"
 import {
   formatPackingDeadline,

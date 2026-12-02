@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react"
 import Link from "next/link"
+import Form from "next/form"
 import { useRouter } from "next/navigation"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -60,6 +61,9 @@ interface QuotesListPanelProps {
   sourceFilter?: QuoteSource | "all"
   showArchived?: boolean
   basePath?: string
+  search: string
+  page: number
+  hasNextPage: boolean
 }
 
 export function QuotesListPanel({
@@ -71,9 +75,9 @@ export function QuotesListPanel({
   sourceFilter,
   showArchived = false,
   basePath = "/warenverwaltung/auftraege",
+  search, page, hasNextPage,
 }: QuotesListPanelProps) {
   const router = useRouter()
-  const [searchTerm, setSearchTerm] = useState("")
   const [pendingId, setPendingId] = useState<number | null>(null)
   const [isPending, startTransition] = useTransition()
 
@@ -81,7 +85,7 @@ export function QuotesListPanel({
   const paymentPendingCount = (stats.payment_pending || 0) + (stats.approved || 0)
   const fulfillmentOpenCount = stats.fulfillment_open || 0
 
-  function filterUrl(overrides: { status?: string; source?: string; archiv?: boolean }) {
+  function filterUrl(overrides: { status?: string; source?: string; archiv?: boolean; page?: number; search?: string }) {
     const status = overrides.status ?? statusFilter ?? "all"
     const source = overrides.source ?? sourceFilter ?? "all"
     const archiv = overrides.archiv ?? showArchived
@@ -89,6 +93,9 @@ export function QuotesListPanel({
     if (status !== "all") qs.set("status", status)
     if (source !== "all") qs.set("source", source)
     if (archiv) qs.set("archiv", "1")
+    const term = overrides.search ?? search
+    if (term) qs.set("q", term)
+    if ((overrides.page ?? 1) > 1) qs.set("seite", String(overrides.page))
     const query = qs.toString()
     return query ? `${basePath}?${query}` : basePath
   }
@@ -123,7 +130,7 @@ export function QuotesListPanel({
   }
 
   const filteredRows = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+    const term = search.toLowerCase()
     const rows: OrderRow[] = [
       ...quotes.map((quote): OrderRow => ({ kind: "quote", quote, date: quote.submitted_at ?? quote.created_at })),
       ...emailRows.map((intake): OrderRow => ({ kind: "email", intake, date: intake.created_at })),
@@ -135,14 +142,9 @@ export function QuotesListPanel({
         return [row.intake.subject, row.intake.customer_email, kontaktFirma, kontaktName, produkt, modus, menge]
           .join(" ").toLowerCase().includes(term)
       }
-      const q = row.quote
-      const price = q.price_snapshot_json as { gesamt_netto?: number }
-      return [
-        q.id, q.lead_email, q.config_json.produkt, q.config_json.modus, q.config_json.kontaktFirma,
-        q.config_json.kontaktName, q.booking_id, formatEur(price.gesamt_netto || 0),
-      ].join(" ").toLowerCase().includes(term)
+      return true
     })
-  }, [quotes, emailRows, searchTerm])
+  }, [quotes, emailRows, search])
 
   return (
     <div className="flex flex-col gap-6">
@@ -192,15 +194,14 @@ export function QuotesListPanel({
                     </Link>
                   </Button>
                 )}
-                <div className="relative flex-1 sm:w-72">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Suche nach Kunde, Betreff, ID, Produkt..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-9 border-2 hover:border-wristlink-cyan/50 transition-colors"
-                  />
-                </div>
+                <Form action={basePath} role="search" key={search} className="flex flex-1 items-center gap-2">
+                  {statusFilter && statusFilter !== "all" && <input type="hidden" name="status" value={statusFilter} />}
+                  {sourceFilter && sourceFilter !== "all" && <input type="hidden" name="source" value={sourceFilter} />}
+                  {showArchived && <input type="hidden" name="archiv" value="1" />}
+                  <Input name="q" type="search" aria-label="Aufträge durchsuchen" placeholder="Kunde, Betreff, Auftrag, Angebot" defaultValue={search} maxLength={120} />
+                  <Button type="submit" size="sm" variant="outline"><Search aria-hidden="true" /> Suchen</Button>
+                  {search && <Button asChild size="sm" variant="ghost"><Link href={filterUrl({ search: "" })}>Zurücksetzen</Link></Button>}
+                </Form>
               </div>
             </div>
 
@@ -345,7 +346,7 @@ export function QuotesListPanel({
                         </TableCell>
                         <TableCell>
                           <Badge variant={statusBadgeVariant(q.status)}>
-                            {getQuoteStatusLabel(q)}
+                            {q.payment_received_at && q.status !== "paid" ? "Bezahlt · Lager klären" : getQuoteStatusLabel(q)}
                           </Badge>
                         </TableCell>
                         <TableCell>
@@ -433,6 +434,13 @@ export function QuotesListPanel({
               </TableBody>
             </Table>
           </div>
+          {(page > 1 || hasNextPage) && (
+            <nav aria-label="Auftragsseiten" className="mt-4 flex justify-end items-center gap-3">
+              <span className="text-sm text-muted-foreground">Seite {page}</span>
+              {page > 1 && <Button size="sm" variant="outline" asChild><Link href={filterUrl({ page: page - 1 })}>Zurück</Link></Button>}
+              {hasNextPage && <Button size="sm" variant="outline" asChild><Link href={filterUrl({ page: page + 1 })}>Weiter</Link></Button>}
+            </nav>
+          )}
         </CardContent>
       </Card>
     </div>

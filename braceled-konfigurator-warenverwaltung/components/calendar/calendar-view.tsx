@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge"
 import { ChevronLeft, ChevronRight, Package, Radio } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { formatGroupDisplayLabel } from "@/lib/konfigurator/leuchtgruppen"
-import { addWorkdays, addDays } from "@/lib/utils/date"
+import { addDays } from "@/lib/utils/date"
+import { bufferedRentalPeriod } from "@/lib/rental-stock"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -21,8 +22,8 @@ interface RentalEvent {
   datumRueckgabePlan: string | null
   datumRueckgabeIst: string | Date | null
   isReturned: boolean
-  bands: Array<{ groupId: number; groupName: string; anzahl: number }>
-  bases: Array<{ baseId: number; baseBezeichnung: string; anzahl: number }>
+  bands: Array<{ groupId: number; groupName: string; anzahl: number; offen?: number }>
+  bases: Array<{ baseId: number; baseBezeichnung: string; anzahl: number; offen?: number }>
   quoteId?: number
   isQuoteOnly?: boolean
 }
@@ -60,8 +61,6 @@ interface CalendarViewProps {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const DEFECT_RATE = 0.10 // 10% forecast defect on return
-
 function isSameDay(a: Date, b: Date) {
   return a.getFullYear() === b.getFullYear() &&
     a.getMonth() === b.getMonth() &&
@@ -91,21 +90,16 @@ function computeDailyLoad(
   const tentativeBases = new Map<number, number>()
 
   for (const ev of events) {
-    if (!ev.datumAusgabe) continue
+    if (!ev.datumAusgabe || ev.isReturned || ev.isQuoteOnly) continue
 
     const isTentative = ev.status === "ANFRAGE"
-    const eventStart = new Date(ev.datumAusgabe)
-    const eventEnd = ev.isReturned && ev.datumRueckgabeIst
-      ? new Date(ev.datumRueckgabeIst)
-      : ev.datumRueckgabePlan
-        ? new Date(ev.datumRueckgabePlan)
-        : addDays(eventStart, 3) // fallback: assume 3-day event
-
-    // Committed window: departs X working days before, available again Y days after
-    const committedFrom = ev.isReturned ? eventStart : addWorkdays(eventStart, -departureBufferDays)
-    const committedTo = ev.isReturned ? addDays(eventEnd, 0) : addDays(eventEnd, returnBufferDays)
-
-    if (!isInRange(new Date(day), new Date(committedFrom), new Date(committedTo))) continue
+    const period = bufferedRentalPeriod(
+      new Date(ev.datumAusgabe),
+      ev.datumRueckgabePlan ? new Date(ev.datumRueckgabePlan) : null,
+      { departureBufferDays, returnBufferDays },
+      ev.status === "BESTAETIGT",
+    )
+    if (!period || !isInRange(day, new Date(period.from), new Date(period.to))) continue
 
     const bandMap = isTentative ? tentativeBands : bands
     const baseMap = isTentative ? tentativeBases : bases
@@ -113,15 +107,13 @@ function computeDailyLoad(
     // Count bands committed on this day
     for (const b of ev.bands) {
       const prev = bandMap.get(b.groupId) || 0
-      // If returned: actual amount; if not returned: apply 10% forecast defect
-      const effective = ev.isReturned ? b.anzahl : Math.ceil(b.anzahl * (1 + DEFECT_RATE))
-      bandMap.set(b.groupId, prev + effective)
+      bandMap.set(b.groupId, prev + (b.offen ?? b.anzahl))
     }
 
     // Count bases committed
     for (const b of ev.bases) {
       const prev = baseMap.get(b.baseId) || 0
-      baseMap.set(b.baseId, prev + b.anzahl)
+      baseMap.set(b.baseId, prev + (b.offen ?? b.anzahl))
     }
   }
 
@@ -197,8 +189,11 @@ function DayCell({
     const eventEnd = ev.isReturned && ev.datumRueckgabeIst
       ? new Date(ev.datumRueckgabeIst)
       : ev.datumRueckgabePlan ? new Date(ev.datumRueckgabePlan) : addDays(eventStart, 3)
-    const from = ev.isReturned ? eventStart : addWorkdays(eventStart, -departureBufferDays)
-    const to = ev.isReturned ? eventEnd : addDays(eventEnd, returnBufferDays)
+    const period = ev.isReturned ? { from: eventStart, to: eventEnd } : bufferedRentalPeriod(
+      eventStart, eventEnd, { departureBufferDays, returnBufferDays }, !ev.isQuoteOnly && ev.status === "BESTAETIGT",
+    )
+    if (!period) return false
+    const { from, to } = period
     return isInRange(new Date(date), new Date(from), new Date(to))
   })
 
@@ -392,7 +387,7 @@ export function CalendarView({
         <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-wristlink-cyan inline-block" /> Aktive Vermietung</div>
         <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-wristlink-purple inline-block" /> Verkauf / Lieferung</div>
         <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-slate-400 inline-block" /> Abgeschlossen</div>
-        <div className="ml-auto text-[11px]">inkl. {departureBufferDays} WT Vorlauf · {returnBufferDays} Tage Nachlauf · 10% Schwund-Forecast</div>
+        <div className="ml-auto text-[11px]">inkl. {departureBufferDays} WT Vorlauf · {returnBufferDays} Tage Nachlauf</div>
       </div>
 
       {viewMode === "kalender" ? (

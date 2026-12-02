@@ -1,5 +1,6 @@
 import "server-only"
 
+import { createHash } from "node:crypto"
 import Stripe from "stripe"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
@@ -8,8 +9,7 @@ import {
   PRODUKT_ANZEIGE,
   STATION_OPTIONS,
 } from "@/lib/konfigurator/product-info"
-import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
-import { getStripeChargeAmount } from "@/lib/pricing/display"
+import { getQuotePaymentAmountCents, QUOTE_PAYMENT_CURRENCY } from "@/lib/konfigurator/quote-payment"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 
 const STRIPE_NAME_MAX = 250
@@ -80,7 +80,7 @@ function formatInklLeistungen(config: QuoteConfig): string {
   return `inkl. ${parts.join(" · ")}`
 }
 
-/** Lesbare Produktzeilen für Stripe Checkout und Rechnung */
+/** Lesbare Produktzeilen für Stripe Checkout. */
 export function buildStripeCheckoutLabels(
   quote: QuoteRequest,
   customer?: StripeCheckoutCustomer,
@@ -126,8 +126,7 @@ export async function createCheckoutSessionForQuote(
   customer?: StripeCheckoutCustomer,
 ): Promise<{ sessionId: string; url: string }> {
   const stripe = getStripe()
-  const price = quote.price_snapshot_json as { gesamt_netto?: number; gesamt_brutto?: number }
-  const amountCents = getAcceptedGrossCents(quote.price_snapshot_json) ?? Math.round(getStripeChargeAmount({ gesamt_brutto: price.gesamt_brutto || 0 }) * 100)
+  const amountCents = getQuotePaymentAmountCents(quote)
 
   if (amountCents <= 0) {
     throw new Error("Ungültiger Betrag für Stripe")
@@ -135,15 +134,18 @@ export async function createCheckoutSessionForQuote(
 
   const { name, description } = buildStripeCheckoutLabels(quote, customer)
   const baseUrl = getAppBaseUrl()
+  const checkoutVersion = createHash("sha256").update(JSON.stringify([
+    quote.id, quote.accepted_at, quote.stripe_checkout_session_id, amountCents, name, description, customerEmail, baseUrl,
+  ])).digest("hex")
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
     customer_email: customerEmail,
-    tax_id_collection: { enabled: true },
-    invoice_creation: { enabled: true },
+    invoice_creation: { enabled: false },
+    adaptive_pricing: { enabled: false },
     line_items: [
       {
         price_data: {
-          currency: "eur",
+          currency: QUOTE_PAYMENT_CURRENCY,
           unit_amount: amountCents,
           product_data: {
             name,
@@ -155,11 +157,11 @@ export async function createCheckoutSessionForQuote(
     ],
     metadata: {
       quote_request_id: String(quote.id),
-      public_token: quote.public_token,
+      invoice_owner: "sevdesk",
     },
     success_url: `${baseUrl}/angebot/${quote.public_token}?paid=1`,
     cancel_url: `${baseUrl}/angebot/${quote.public_token}?cancelled=1`,
-  })
+  }, { idempotencyKey: `braceled-checkout/${checkoutVersion}` })
 
   if (!session.url) {
     throw new Error("Stripe Checkout URL fehlt")
@@ -169,21 +171,28 @@ export async function createCheckoutSessionForQuote(
 }
 
 export async function getStripeCheckoutSession(sessionId: string) {
-  return getStripe().checkout.sessions.retrieve(sessionId)
+  return getStripe().checkout.sessions.retrieve(sessionId, { expand: ["payment_intent"] })
+}
+
+export function stripeCheckoutPaymentFailed(session: Stripe.Checkout.Session): boolean {
+  const intent = session.payment_intent
+  return session.status === "complete" && session.payment_status === "unpaid" && !!intent &&
+    typeof intent !== "string" && (intent.status === "canceled" ||
+      (intent.status === "requires_payment_method" && Boolean(intent.last_payment_error)))
 }
 
 /** Geschlossene Checkouts lassen sich ablösen. Bei abgeschlossener Zahlung bleibt der Auftrag bestehen. */
 export async function closeStripeCheckoutSession(sessionId: string): Promise<boolean> {
   const sessions = getStripe().checkout.sessions
-  const session = await sessions.retrieve(sessionId)
-  if (session.status !== "open") return session.status === "expired"
+  const session = await getStripeCheckoutSession(sessionId)
+  if (session.status !== "open") return session.status === "expired" || stripeCheckoutPaymentFailed(session)
   try {
     const expired = await sessions.expire(sessionId)
     return expired.status === "expired"
   } catch {
-    const current = await sessions.retrieve(sessionId)
+    const current = await getStripeCheckoutSession(sessionId)
     if (current.status === "open") throw new Error("Stripe Checkout konnte nicht geschlossen werden")
-    return current.status === "expired"
+    return current.status === "expired" || stripeCheckoutPaymentFailed(current)
   }
 }
 

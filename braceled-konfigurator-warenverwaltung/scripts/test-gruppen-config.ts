@@ -60,6 +60,7 @@ const base: QuoteConfig = {
 const normalized = normalizeGruppenGroessen(base)
 assert(normalized.reduce((a, b) => a + b, 0) === 1000, "normalize under-alloc → full")
 assert(normalized.length === 2, "normalize length")
+assert(normalizeGruppenGroessen({ menge: 150 } as QuoteConfig).length === 0, "legacy quote without group configuration")
 
 const synced = syncGruppenGroessen({ ...base, gruppenGroessen: [500, 500] }, { gruppen: 4 })
 assert(synced !== undefined && synced.length === 4, "sync count change length")

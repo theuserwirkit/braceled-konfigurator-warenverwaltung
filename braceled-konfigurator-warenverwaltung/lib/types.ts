@@ -60,6 +60,7 @@ export interface BookingWithRelations {
   } | null
   referenceRental?: { id: number } | null
   quote_modus?: string | null
+  rental_return_open?: boolean
 }
 
 export interface CreateBookingInput {
@@ -82,6 +83,7 @@ export interface CreateBookingInput {
   datumRueckgabeGeplant?: Date
   datumRueckgabeIst?: Date
   referenceRentalId?: number
+  expectedReturnBookingIds?: number[]
   bemerkung?: string
 }
 

@@ -12,26 +12,27 @@ export function isOfferExpired(quote: Pick<QuoteRequest, "expires_at">): boolean
 }
 
 export function isOfferAwaitingAcceptance(
-  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at">>,
+  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at" | "payment_received_at">>,
 ): boolean {
-  return quote.status === "approved" && quote.offer_payment_mode != null && !quote.accepted_at &&
+  return quote.status === "approved" && quote.offer_payment_mode != null && !quote.accepted_at && !quote.payment_received_at &&
     !isOfferExpired({ expires_at: quote.expires_at ?? null })
 }
 
 export function canRecordStaffOfferDecision(
-  quote: Pick<QuoteRequest, "status" | "accepted_at" | "manual_offer_delivery">,
+  quote: Pick<QuoteRequest, "status" | "accepted_at" | "manual_offer_delivery" | "payment_received_at">,
 ): boolean {
-  return quote.status === "approved" && !quote.accepted_at &&
+  return quote.status === "approved" && !quote.accepted_at && !quote.payment_received_at &&
     (!quote.manual_offer_delivery || quote.manual_offer_delivery === "email_sent")
 }
 
 export function canPayOnline(
-  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at">>,
+  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at" | "payment_received_at" | "archived_at">>,
 ): boolean {
   return (
     quote.status === "payment_pending" &&
     quote.offer_payment_mode === "stripe" &&
     quote.accepted_at != null &&
+    !quote.payment_received_at && !quote.archived_at &&
     !isOfferExpired({ expires_at: quote.expires_at ?? null })
   )
 }

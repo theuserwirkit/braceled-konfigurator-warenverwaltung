@@ -10,10 +10,19 @@ export type InvoiceReview = {
   sentAt: string | null
   filename: string | null
   differenceAcknowledged: boolean
+  creationStartedAt?: string | null
 }
 
-export function requiresInvoiceReview(quote: Pick<QuoteRequest, "offer_payment_mode" | "sevdesk_order_id">) {
-  return quote.offer_payment_mode === "manual" && Boolean(quote.sevdesk_order_id)
+export function canPrepareStripeInvoice(
+  quote: Pick<QuoteRequest, "offer_payment_mode" | "payment_received_at" | "stripe_uses_sevdesk_invoice">,
+) {
+  return quote.offer_payment_mode === "stripe" && Boolean(quote.payment_received_at) && quote.stripe_uses_sevdesk_invoice === true
+}
+
+export function requiresInvoiceReview(
+  quote: Pick<QuoteRequest, "offer_payment_mode" | "sevdesk_order_id" | "payment_received_at" | "stripe_uses_sevdesk_invoice">,
+) {
+  return Boolean(quote.sevdesk_order_id) && (quote.offer_payment_mode === "manual" || canPrepareStripeInvoice(quote))
 }
 
 export function grossCents(value: unknown): number | null {

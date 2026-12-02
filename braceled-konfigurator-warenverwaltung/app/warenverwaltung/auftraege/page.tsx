@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic"
 export default async function AuftraegePage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string; source?: string; archiv?: string }>
+  searchParams: Promise<{ status?: string; source?: string; archiv?: string; q?: string | string[]; seite?: string }>
 }) {
   const user = await getUser()
   if (!user) redirect("/login")
@@ -30,12 +30,18 @@ export default async function AuftraegePage({
   const statusFilter = params.status as QuoteStatus | "all" | "active" | "fulfillment_open" | undefined
   const sourceFilter = params.source as QuoteSource | "all" | undefined
   const showArchived = params.archiv === "1"
+  const search = (typeof params.q === "string" ? params.q : "").trim().slice(0, 120)
+  const pageSize = 50
+  const requestedPage = Number(params.seite)
+  const page = Number.isSafeInteger(requestedPage) && Number.isSafeInteger(requestedPage * pageSize) && requestedPage > 0
+    ? requestedPage : 1
 
   const quoteFilters: {
     status?: QuoteStatus | "active" | "fulfillment_open"
     source?: QuoteSource
     archived?: boolean
-  } = { archived: showArchived }
+    search?: string
+  } = { archived: showArchived, search }
   if (sourceFilter && sourceFilter !== "all") quoteFilters.source = sourceFilter
   if (statusFilter && statusFilter !== "all") quoteFilters.status = statusFilter
 
@@ -43,7 +49,7 @@ export default async function AuftraegePage({
   const [quoteStats, archivedStats, quotes, emailIntakes, todos] = await Promise.all([
     getQuoteRequestStats(),
     showArchived ? getQuoteRequestStats({ archived: true }) : null,
-    listQuoteRequests(quoteFilters, { tableView: true, limit: 100 }),
+    listQuoteRequests(quoteFilters, { tableView: true, limit: pageSize + 1, offset: (page - 1) * pageSize }),
     emailIntakesPromise,
     showArchived ? Promise.resolve([]) : listOrderTodos(emailIntakesPromise, userCanAdmin),
   ])
@@ -53,7 +59,7 @@ export default async function AuftraegePage({
     !intake.review_closed_at && (intake.status === "needs_review" || intake.status === "error")
   ).length
   const emailRequests = emailIntakes.filter((intake) => !intake.has_quote)
-  const showEmailRows =
+  const showEmailRows = page === 1 &&
     (!sourceFilter || sourceFilter === "all" || sourceFilter === "n8n_email") &&
     (!statusFilter || ["all", "active", "submitted"].includes(statusFilter))
   const emailRows = showEmailRows ? emailRequests.slice(0, 100).map((intake) => ({
@@ -88,7 +94,10 @@ export default async function AuftraegePage({
         </div>
       )}
       <QuotesListPanel
-        quotes={quotes}
+        quotes={quotes.slice(0, pageSize)}
+        page={page}
+        search={search}
+        hasNextPage={quotes.length > pageSize}
         stats={stats}
         emailRows={emailRows}
         emailRequestCount={emailRequests.length}

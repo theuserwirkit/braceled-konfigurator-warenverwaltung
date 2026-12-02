@@ -333,6 +333,7 @@ async function continueManualOffer(
         return { success: false, quoteId, error: stage }
       }
       await sql`UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = ${JSON.stringify(sentMessage)} WHERE id = ${quoteId}`
+      if (isForwardedEmailReference(quote.external_ref)) revalidatePath(EMAIL_OFFER_INBOX)
     }
 
     stage = "Die Kundenmail wurde versendet. Der Versandstatus in sevdesk konnte noch nicht aktualisiert werden."

@@ -1,6 +1,8 @@
 import { readFileSync } from "fs"
 import { join, dirname } from "path"
 import { fileURLToPath } from "url"
+import { getQuotePaymentAmountCents, matchesStripeCheckoutPayment, readStripeCheckoutPayment } from "../lib/konfigurator/quote-payment"
+import { requiresInvoiceReview } from "../lib/konfigurator/invoice-review"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 function src(rel: string) {
@@ -21,18 +23,20 @@ const processPaid = processPaidMatch![0]
 
 // Idempotenz-Check vor Finalize
 assert(
-  /SELECT[\s\S]*stripe_webhook_events[\s\S]*finalizeQuoteAsPaid/.test(processPaid),
-  "processPaidQuote muss event_id in stripe_webhook_events prüfen, bevor finalizeQuoteAsPaid läuft",
+  /SELECT[\s\S]*stripe_webhook_events[\s\S]*retryStripeWarehouse/.test(processPaid),
+  "processPaidQuote muss event_id prüfen, bevor die Lagerbuchung läuft",
 )
 
 // INSERT erst nach Finalize-Erfolgspfad
-const finalizeIdx = processPaid.search(/finalizeQuoteAsPaid\s*\(/)
+const finalizeIdx = processPaid.search(/retryStripeWarehouse\s*\(/)
 const insertIdx = processPaid.search(/INSERT\s+INTO\s+stripe_webhook_events/)
-assert(finalizeIdx >= 0, "processPaidQuote muss finalizeQuoteAsPaid aufrufen")
+const receivedIdx = processPaid.search(/SET\s+payment_received_at\s*=/)
+assert(finalizeIdx >= 0, "processPaidQuote muss retryStripeWarehouse aufrufen")
+assert(receivedIdx >= 0 && receivedIdx < finalizeIdx, "Der Zahlungsbeleg wird vor der Lagerbuchung gespeichert")
 assert(insertIdx >= 0, "processPaidQuote muss INSERT INTO stripe_webhook_events enthalten")
 assert(
   insertIdx > finalizeIdx,
-  "INSERT stripe_webhook_events muss nach finalizeQuoteAsPaid im Erfolgspfad stehen (event_id nicht vorzeitig konsumieren)",
+  "INSERT stripe_webhook_events muss nach erfolgreicher Lagerbuchung stehen",
 )
 
 assert(
@@ -58,5 +62,38 @@ assert(
   /alreadyProcessed/.test(webhook) && /received:\s*true/.test(webhook),
   "Webhook-Route muss alreadyProcessed / Erfolg weiterhin mit 200 beantworten",
 )
+
+const session = {
+  id: "cs_test_checkout",
+  mode: "payment",
+  payment_status: "paid",
+  payment_intent: "pi_test_payment",
+  invoice: null,
+  invoice_creation: null,
+  amount_total: 13999,
+  currency: "eur",
+  metadata: { invoice_owner: "sevdesk" },
+} as const
+const eventCreated = 1760000000
+const payment = readStripeCheckoutPayment(session, eventCreated)
+const quote = {
+  stripe_checkout_session_id: session.id,
+  price_snapshot_json: { gesamt_brutto: 119.99, accepted_gross_cents: 13999 },
+}
+assert(getQuotePaymentAmountCents(quote) === 13999, "Stripe-Checkout verwendet den vereinbarten Bruttobetrag")
+assert(getQuotePaymentAmountCents({ price_snapshot_json: { gesamt_brutto: 119.99 } }) === 11999, "Alte Angebote verwenden den gespeicherten Bruttobetrag")
+assert(payment?.usesSevdeskInvoice, "Neuer Checkout verwendet sevdesk für die Rechnung")
+assert(payment && matchesStripeCheckoutPayment(quote, payment), "Passende Zahlung wird dem Auftrag zugeordnet")
+assert(payment && !matchesStripeCheckoutPayment(quote, { ...payment, currency: "usd" }), "Fremdwährung wird abgelehnt")
+assert(payment && !matchesStripeCheckoutPayment(quote, { ...payment, amountCents: 11999 }), "Der alte Angebotsbetrag wird abgelehnt")
+assert(payment && !matchesStripeCheckoutPayment(quote, { ...payment, sessionId: "cs_test_other" }), "Fremde Session wird abgelehnt")
+assert(readStripeCheckoutPayment({ ...session, payment_status: "unpaid" }, eventCreated) === null, "Offene Zahlung bleibt offen")
+assert(!readStripeCheckoutPayment({ ...session, metadata: {} }, eventCreated)?.usesSevdeskInvoice, "Ältere Checkouts behalten ihre Rechnungsquelle")
+assert(!readStripeCheckoutPayment({ ...session, invoice: "in_test_legacy" }, eventCreated)?.usesSevdeskInvoice, "Stripe-Rechnung darf nicht dupliziert werden")
+assert(requiresInvoiceReview({ offer_payment_mode: "manual", sevdesk_order_id: "1" }), "Manuelle Rechnung bleibt prüfpflichtig")
+assert(!requiresInvoiceReview({ offer_payment_mode: "stripe", sevdesk_order_id: "1", stripe_uses_sevdesk_invoice: true }),
+  "Stripe-Rechnung wartet auf den Zahlungseingang")
+assert(requiresInvoiceReview({ offer_payment_mode: "stripe", sevdesk_order_id: "1", stripe_uses_sevdesk_invoice: true,
+  payment_received_at: payment?.receivedAt }), "Stripe-Rechnung wird nach Zahlung in sevdesk geprüft")
 
 console.log("OK – security remediation stripe webhook contracts")

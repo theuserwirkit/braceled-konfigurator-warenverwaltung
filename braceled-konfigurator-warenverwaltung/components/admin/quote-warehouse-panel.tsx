@@ -17,7 +17,6 @@ import {
 } from "@/components/ui/table"
 import { useToast } from "@/hooks/use-toast"
 import { ensureQuoteBooking } from "@/lib/actions/quote-booking"
-import { getReturnBookingFormOptions } from "@/lib/actions/bookings"
 import type { QuoteStationInfo } from "@/lib/actions/quote-warehouse"
 import { modusAnzeige } from "@/lib/konfigurator/product-info"
 import { formatGroupDisplayLabel } from "@/lib/konfigurator/leuchtgruppen"
@@ -26,10 +25,10 @@ import {
   STATION_TYP_LABELS,
   type BaseStationTyp,
 } from "@/lib/konfigurator/station-types"
-import { setReturnBookingId } from "@/lib/actions/fulfillment"
 import { isFulfillmentComplete } from "@/lib/konfigurator/fulfillment-status"
 import { ACTIVE_STATUSES } from "@/lib/konfigurator/quote-status"
 import type { FulfillmentStatus, QuoteStatus } from "@/lib/konfigurator/types"
+import { rentalStockKey, type RentalReturnProgress } from "@/lib/rental-stock"
 import type { BookingStatus, BookingWithRelations } from "@/lib/types"
 import { formatDate } from "@/lib/utils/date"
 import { getBookingTypeColor, getBookingTypeLabel } from "@/lib/utils/booking"
@@ -69,8 +68,8 @@ export interface QuoteWarehousePanelProps {
   eventVon?: string | null
   warehouseData: {
     primaryBooking: BookingWithRelations | null
-    returnBooking: BookingWithRelations | null
-    remainingByGroup: Record<number, number>
+    returnProgress: RentalReturnProgress | null
+    returnRequired: boolean
     stationInfo: QuoteStationInfo | null
   }
   variant?: "reference" | "workflow"
@@ -376,146 +375,78 @@ function StationBasesSection({
 function ReturnSection({
   quoteId,
   quoteStatus,
-  fulfillmentStatus,
   primaryBooking,
-  returnBooking,
-  remainingByGroup,
+  progress,
 }: {
   quoteId: number
   quoteStatus: QuoteStatus
-  fulfillmentStatus: FulfillmentStatus | null
   primaryBooking: BookingWithRelations | null
-  returnBooking: BookingWithRelations | null
-  remainingByGroup: Record<number, number>
+  progress: RentalReturnProgress | null
 }) {
-  const router = useRouter()
-  const { toast } = useToast()
-  const [returnOptions, setReturnOptions] = useState<Awaited<ReturnType<typeof getReturnBookingFormOptions>> | null>(null)
-  const [loadingReturn, startReturn] = useTransition()
-  const groupNameById = new Map(
-    primaryBooking?.items.flatMap((item) => item.group ? [[item.group.id, formatGroupDisplayLabel(item.group.name)] as const] : []),
-  )
-
-  function openReturn() {
-    startReturn(async () => {
-      try {
-        setReturnOptions(await getReturnBookingFormOptions())
-      } catch {
-        toast({ title: "Rückgabe konnte nicht geladen werden", description: "Bitte erneut versuchen.", variant: "destructive" })
-      }
-    })
-  }
-
-  const remainingEntries = Object.entries(remainingByGroup).filter(([, amount]) => amount > 0)
-
-  const canCaptureReturn =
-    !returnBooking &&
-    primaryBooking &&
-    (fulfillmentStatus === "ruecksendung_angekommen" || fulfillmentStatus === "zurueckgepackt")
-
-  async function handleBookingCreated(bookingId: number) {
-    try {
-      await setReturnBookingId(quoteId, bookingId)
-      router.refresh()
-    } catch {
-      toast({ title: "Rückgabe konnte nicht zum Auftrag verknüpft werden", variant: "destructive" })
-    }
-  }
+  const [showReturnDialog, setShowReturnDialog] = useState(false)
+  const positions = progress?.positions ?? []
+  const canCaptureReturn = Boolean(primaryBooking && quoteStatus === "paid" && positions.some((position) => position.open > 0))
+  const items = new Map(primaryBooking?.items.map((item) => [
+    rentalStockKey({ groupId: item.group_id, batchId: item.batch_id, baseId: item.base_id ?? null }), item,
+  ]))
 
   return (
-    <div className="space-y-3 border-t pt-4">
+    <section id="lager-rueckgabe" tabIndex={-1} className="space-y-3 border-t pt-4 scroll-mt-24">
       <h4 className="text-sm font-semibold">Rückgabe</h4>
-
-      {returnBooking ? (
-        <div className="space-y-3">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Leuchtgruppe</TableHead>
-                  <TableHead>Charge</TableHead>
-                  <TableHead className="text-right">Anzahl</TableHead>
-                  <TableHead className="text-right">Fehlt</TableHead>
-                  <TableHead className="w-[60px]" />
+      {positions.length > 0 ? (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Material</TableHead>
+              <TableHead className="text-right">Intakt</TableHead>
+              <TableHead className="text-right">Defekt / Verlust</TableHead>
+              <TableHead className="text-right">Offen</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {positions.map((position) => {
+              const key = rentalStockKey(position)
+              const item = items.get(key)
+              return (
+                <TableRow key={key}>
+                  <TableCell>
+                    {item?.base?.bezeichnung ?? (item?.group ? formatGroupDisplayLabel(item.group.name) : "Material")}
+                    {item?.base?.seriennummer && <span className="block text-xs text-muted-foreground">{item.base.seriennummer}</span>}
+                    {item?.batch?.code && <span className="block text-xs text-muted-foreground">Charge {item.batch.code}</span>}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{position.returned}</TableCell>
+                  <TableCell className="text-right tabular-nums">{position.damaged}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{position.open} / {position.rented}</TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {returnBooking.items
-                  .filter((item) => item.group_id != null)
-                  .map((item) => (
-                    <TableRow key={item.id}>
-                      <TableCell>
-                        {item.group?.name ? formatGroupDisplayLabel(item.group.name) : "–"}
-                      </TableCell>
-                      <TableCell>
-                        {item.batch?.code ? (
-                          <span className="font-mono text-xs">{item.batch.code}</span>
-                        ) : (
-                          "–"
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">{item.anzahl}</TableCell>
-                      <TableCell className="text-right font-mono text-destructive">
-                        {item.anzahl_fehlt ?? 0}
-                      </TableCell>
-                      <TableCell>
-                        <Link
-                          href={`/protocol/${returnBooking.id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Protokoll öffnen"
-                          className="inline-flex items-center justify-center h-7 w-7 rounded hover:bg-wristlink-cyan/10 text-muted-foreground hover:text-wristlink-cyan transition-colors"
-                        >
-                          <FileText className="h-4 w-4" />
-                        </Link>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-              </TableBody>
-            </Table>
-          </div>
-          {returnBooking.items.filter((item) => item.base_id != null).map((item) => (
-            <p key={item.id} className="text-sm">Basisstation · {item.anzahl_basen ?? item.anzahl} zurück
-              {!!item.anzahl_fehlt && <> · {item.anzahl_fehlt} fehlt oder defekt</>}
-            </p>
-          ))}
-        </div>
-      ) : canCaptureReturn ? (
-        <div className="space-y-2">
-          <Button
-            onClick={openReturn}
-            disabled={loadingReturn}
-            className="gap-2 bg-gradient-to-r from-wristlink-cyan to-wristlink-purple hover:from-wristlink-cyan/90 hover:to-wristlink-purple/90 text-white font-semibold shadow-md"
-          >
-            <RotateCcw className="h-4 w-4" />
-            {loadingReturn ? "Rückgabe wird geladen …" : "Rückgabe erfassen"}
-          </Button>
-          <p className="text-xs text-muted-foreground">
-            Bänder und Basen mit Funktionierend/Defekt im bekannten Rückgabe-Dialog buchen.
-          </p>
-          {returnOptions && (
-            <BookingModal
-              {...returnOptions}
-              prefilledBooking={primaryBooking}
-              dialogTitle={`Rückgabe erfassen – Auftrag #${quoteId}`}
-              onBookingCreated={handleBookingCreated}
-              onClose={() => setReturnOptions(null)}
-            />
-          )}
-        </div>
-      ) : null}
+              )
+            })}
+          </TableBody>
+        </Table>
+      ) : <p className="text-sm text-muted-foreground">Für die Rückgabe muss zuerst Mietmaterial zugewiesen sein.</p>}
 
-      {remainingEntries.length > 0 && (
-        <div className="space-y-1 text-sm text-muted-foreground">
-          {remainingEntries.map(([groupId, amount]) => (
-            <p key={groupId}>
-              Noch ausstehend: {amount} Stück (
-              {groupNameById.get(Number(groupId)) || `Gruppe ${groupId}`})
-            </p>
+      {canCaptureReturn && <Button onClick={() => setShowReturnDialog(true)} className="gap-2">
+        <RotateCcw className="h-4 w-4" />
+        Rückgabe erfassen
+      </Button>}
+      {progress && progress.returnBookingIds.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {progress.returnBookingIds.map((id) => (
+            <Button key={id} asChild variant="outline" size="sm">
+              <Link href={`/protocol/${id}`} target="_blank" rel="noopener noreferrer" className="gap-2">
+                <FileText className="h-4 w-4" /> Rückgabeprotokoll #{id}
+              </Link>
+            </Button>
           ))}
         </div>
       )}
-    </div>
+      {showReturnDialog && (
+        <BookingModal
+          prefilledBooking={primaryBooking}
+          dialogTitle={`Rückgabe erfassen – Auftrag #${quoteId}`}
+          onClose={() => setShowReturnDialog(false)}
+        />
+      )}
+    </section>
   )
 }
 
@@ -649,12 +580,12 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
     variant = "reference",
     embedded = false,
   } = props
-  const { primaryBooking, returnBooking, remainingByGroup, stationInfo } =
+  const { primaryBooking, returnProgress, returnRequired, stationInfo } =
     warehouseData
 
   if (props.section === "return") return <ReturnSection
-    quoteId={quoteId} quoteStatus={quoteStatus} fulfillmentStatus={fulfillmentStatus}
-    primaryBooking={primaryBooking} returnBooking={returnBooking} remainingByGroup={remainingByGroup}
+    quoteId={quoteId} quoteStatus={quoteStatus}
+    primaryBooking={primaryBooking} progress={returnProgress}
   />
 
   if (!shouldShowPanel(props)) {
@@ -700,14 +631,12 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
 
       <StationBasesSection stationInfo={stationInfo} primaryBooking={primaryBooking} />
 
-      {modus === "miete" && !embedded && (
+      {returnRequired && !embedded && (
         <ReturnSection
           quoteId={quoteId}
           quoteStatus={quoteStatus}
-          fulfillmentStatus={fulfillmentStatus}
           primaryBooking={primaryBooking}
-          returnBooking={returnBooking}
-          remainingByGroup={remainingByGroup}
+          progress={returnProgress}
         />
       )}
     </div>

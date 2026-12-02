@@ -20,6 +20,18 @@ export async function findSevdeskInvoices(orderId: string): Promise<Invoice[]> {
     invoice.invoiceType === "RE" && Number(invoice.status) !== 50)
 }
 
+export async function createSevdeskInvoiceFromOrder(orderId: string): Promise<void> {
+  await sevdeskJson("Invoice/Factory/createInvoiceFromOrder", {
+    method: "POST",
+    body: JSON.stringify({
+      order: { id: Number(orderId), objectName: "Order" },
+      type: "percentage",
+      amount: 100,
+      partialType: "RE",
+    }),
+  })
+}
+
 export async function readSevdeskInvoice(invoiceId: string, orderId: string): Promise<Invoice> {
   const { objects } = await sevdeskJson<{ objects: Invoice | Invoice[] }>(`Invoice/${encodeURIComponent(invoiceId)}`, { cache: "no-store" })
   const invoice = Array.isArray(objects) ? objects[0] : objects

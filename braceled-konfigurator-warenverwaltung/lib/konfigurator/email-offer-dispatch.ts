@@ -244,6 +244,7 @@ export async function dispatchEmailOffers(fingerprint: string, quoteIds: number[
   } finally {
     if (request.kind === "send") {
       revalidatePath("/warenverwaltung/auftraege")
+      revalidatePath(EMAIL_OFFER_INBOX)
       revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
       for (const id of ids) revalidatePath(`/warenverwaltung/auftraege/${id}`)
     }

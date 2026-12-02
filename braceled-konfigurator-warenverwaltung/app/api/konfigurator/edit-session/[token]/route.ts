@@ -13,7 +13,7 @@ export async function GET(
   }
   const quote = await getQuoteByPublicToken(token)
   if (!quote) return Response.json({ error: "Nicht gefunden" }, { status: 404 })
-  if (!canCustomerEditQuoteStatus(quote.status)) {
+  if (quote.payment_received_at || !canCustomerEditQuoteStatus(quote.status)) {
     return Response.json({ error: "Nicht editierbar" }, { status: 409 })
   }
   return Response.json({

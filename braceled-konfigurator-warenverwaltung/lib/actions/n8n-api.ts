@@ -68,6 +68,7 @@ async function aggregateProductAvailability(
   ausgabedatum: Date,
   rueckgabedatum: Date,
   kanalanzahl?: number,
+  excludeBookingId?: number,
 ): Promise<{ bestand: number; belegt: number; frei: number }> {
   const groups = await resolveGroupsForProduct(produkt, kanalanzahl)
   if (groups.length === 0) {
@@ -78,6 +79,7 @@ async function aggregateProductAvailability(
     groups.map((group) => group.id),
     ausgabedatum,
     rueckgabedatum,
+    { excludeBookingId },
   )
 
   let bestand = 0
@@ -168,6 +170,7 @@ function finalizeAvailability(
 
 export async function checkProductAvailability(
   input: AvailabilityRequest,
+  { excludeBookingId }: { excludeBookingId?: number } = {},
 ): Promise<AvailabilityResponse> {
   const modus = String(input.modus || "").toLowerCase()
   const menge = Number(input.menge)
@@ -245,7 +248,7 @@ export async function checkProductAvailability(
   const pendingInquiries = await countPendingInquiries(produkt, von)
   const ausgabe = parseDate(von)
   const rueckgabe = parseDate(bis!)
-  const pool = await aggregateProductAvailability(produkt, ausgabe, rueckgabe, kanalanzahl)
+  const pool = await aggregateProductAvailability(produkt, ausgabe, rueckgabe, kanalanzahl, excludeBookingId)
 
   const modusLabel = modus === "kauf" ? "Kauf" : "Miete"
   const poolName =
@@ -271,24 +274,22 @@ async function findBestAllocation(
   ausgabedatum: Date,
   rueckgabedatum: Date,
   kanalanzahl?: number,
-): Promise<{ groupId: number; batchId: number; verfuegbar: number } | null> {
+  query?: TxQuery,
+) {
   const groups = await resolveGroupsForProduct(produkt, kanalanzahl)
-  if (groups.length === 0) return null
-  const groupIds = groups.map((group) => group.id)
-  const stats = await getAvailabilityForGroupBatchesByDateRange(
-    groupIds,
-    ausgabedatum,
-    rueckgabedatum,
+  const balances = await getAvailabilityForGroupBatchesByDateRange(
+    groups.map(({ id }) => id), ausgabedatum, rueckgabedatum, { query },
   )
-  let best: { groupId: number; batchId: number; verfuegbar: number } | null = null
-
-  for (const row of stats) {
-    if (row.verfuegbar >= menge && (!best || row.verfuegbar > best.verfuegbar)) {
-      best = { groupId: row.groupId, batchId: row.batchId, verfuegbar: row.verfuegbar }
-    }
+  let open = menge
+  const items = []
+  for (const { groupId, batchId, verfuegbar } of balances.sort((a, b) => b.verfuegbar - a.verfuegbar)) {
+    if (open <= 0) break
+    const anzahl = Math.min(open, verfuegbar)
+    if (anzahl <= 0) continue
+    items.push({ groupId, batchId, anzahl })
+    open -= anzahl
   }
-
-  return best
+  return { items, open }
 }
 
 export async function createN8nBooking(
@@ -306,7 +307,7 @@ export async function createN8nBooking(
   }
 
   const menge = Number(input.menge)
-  if (!Number.isFinite(menge) || menge <= 0) {
+  if (!Number.isSafeInteger(menge) || menge <= 0) {
     return { success: false, error: "Ungueltige Menge" }
   }
 
@@ -315,19 +316,11 @@ export async function createN8nBooking(
   const rueckgabe = parseDate(bis)
   const kanalanzahl = resolveLagerKanalanzahl(produkt, input.kanalanzahl)
 
-  const allocation = await findBestAllocation(produkt, menge, ausgabe, rueckgabe, kanalanzahl)
-  if (!allocation) {
-    const availability = await checkProductAvailability({
-      produkt,
-      modus: "miete",
-      menge,
-      von: input.von,
-      bis,
-      kanalanzahl,
-    })
+  const { items, open } = await findBestAllocation(produkt, menge, ausgabe, rueckgabe, kanalanzahl, transactionQuery)
+  if (open > 0) {
     return {
       success: false,
-      error: `Nicht genuegend verfuegbar. Frei: ${availability.frei ?? 0}, angefordert: ${menge}`,
+      error: `Nicht genügend verfügbar. Frei: ${menge - open}, angefordert: ${menge}`,
     }
   }
 
@@ -373,10 +366,6 @@ export async function createN8nBooking(
     datumAusgabe: ausgabe,
     datumRueckgabeGeplant: rueckgabe,
     bemerkung,
-    items: [{
-      groupId: allocation.groupId,
-      batchId: allocation.batchId,
-      anzahl: menge,
-    }],
+    items,
   }, transactionQuery)
 }

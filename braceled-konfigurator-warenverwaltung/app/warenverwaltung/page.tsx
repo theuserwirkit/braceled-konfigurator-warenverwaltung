@@ -8,7 +8,7 @@ import {
   getOpenRentals,
   getInventoryLots,
 } from "@/lib/actions/bookings"
-import { getQuoteRequestStats, listPriorityFulfillmentOrders } from "@/lib/actions/quotes"
+import { getQuoteRequestStats } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import {
   BookingModalProvider,
@@ -16,7 +16,9 @@ import {
 } from "@/components/dashboard/operations-header-actions"
 import { KPICards } from "@/components/dashboard/kpi-cards"
 import { AvailabilityTable } from "@/components/dashboard/availability-table"
-import { UpcomingFulfillmentOrders } from "@/components/admin/upcoming-fulfillment-orders"
+import { OrderTodos } from "@/components/admin/order-todos"
+import { listOrderEmailIntakes } from "@/lib/konfigurator/email-offer-intake"
+import { listOrderTodos } from "@/lib/konfigurator/order-todos"
 import { isAuthenticated, getUser, canEdit, canAdmin } from "@/lib/auth"
 import { redirect } from "next/navigation"
 
@@ -41,7 +43,7 @@ export default async function DashboardPage() {
     openRentals,
     inventoryLots,
     quoteStats,
-    priorityOrders,
+    todos,
   ] = await Promise.all([
     getStats(),
     getGroups(),
@@ -52,7 +54,7 @@ export default async function DashboardPage() {
     getOpenRentals(),
     getInventoryLots(),
     userCanEdit ? getQuoteRequestStats() : Promise.resolve({}),
-    userCanEdit ? listPriorityFulfillmentOrders(3) : Promise.resolve([]),
+    userCanEdit ? listOrderTodos(userCanAdmin ? listOrderEmailIntakes() : Promise.resolve([]), userCanAdmin) : [],
   ])
 
   return (
@@ -80,12 +82,10 @@ export default async function DashboardPage() {
             <KPICards stats={stats} />
           </section>
 
-          <section>
-            <AvailabilityTable stats={stats} baseStats={baseStats} />
-          </section>
+          {userCanEdit && <OrderTodos todos={todos} compact />}
 
           <section>
-            <UpcomingFulfillmentOrders orders={priorityOrders} />
+            <AvailabilityTable stats={stats} baseStats={baseStats} />
           </section>
         </div>
       </OperationsShell>

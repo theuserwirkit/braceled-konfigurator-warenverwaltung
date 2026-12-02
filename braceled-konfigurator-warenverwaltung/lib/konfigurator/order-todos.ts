@@ -1,21 +1,25 @@
 import "server-only"
 
 import { getDb } from "@/lib/db"
+import { readRentalReturnProgress } from "@/lib/actions/rental-stock-internal"
 import { mapQuoteRow } from "@/lib/quotes-internal"
-import { getOrderWorkflow, ORDER_STEPS, reachedStatus } from "./order-workflow"
+import { getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, orderHasReturn, reachedStatus } from "./order-workflow"
 import { asIsoString } from "@/lib/utils/date"
 import { getFulfillmentTiming } from "./fulfillment-timing"
 import { formatDate } from "@/lib/utils/date"
 import { EMAIL_OFFER_INBOX, getEmailFingerprint } from "./email-offer-reference"
 import type { OrderEmailIntake } from "./email-offer-intake"
+import { getQuoteAllocationReadiness } from "./warehouse-summary"
 
 export type OrderTodo = {
   href: string
   action: string
   target: string
   date?: string
-  urgent?: boolean
+  priority?: "overdue" | "due_today" | "due_soon"
 }
+
+const PRIORITY_ORDER = { overdue: 0, due_today: 1, due_soon: 2 } as const
 
 export function getEmailIntakeAction(intake: OrderEmailIntake): string | null {
   if (intake.status === "ready" || intake.status === "preparing") return null
@@ -28,8 +32,9 @@ export function getEmailIntakeAction(intake: OrderEmailIntake): string | null {
 export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, admin: boolean) {
   const sql = getDb()
   const [rows, intakes] = await Promise.all([sql`
-    SELECT qr.id, qr.status, qr.source, qr.config_json, qr.fulfillment_status,
+    SELECT qr.id, qr.status, qr.source, qr.booking_id, qr.config_json, qr.fulfillment_status,
       qr.created_at, qr.submitted_at, qr.approved_at, qr.accepted_at, qr.paid_at,
+      qr.payment_received_at, qr.stripe_uses_sevdesk_invoice, stock.items AS allocation_items,
       qr.packing_docs_printed_at, qr.return_booking_id, qr.offer_pdf_filename, qr.sevdesk_order_id,
       qr.offer_payment_mode, qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at,
       qr.offer_draft_rejected_at, qr.offer_pdf_changed_at, qr.stripe_payment_link_url, l.email AS lead_email,
@@ -41,6 +46,12 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
     LEFT JOIN quote_sevdesk_invoices invoice ON invoice.quote_id = qr.id AND invoice.sevdesk_order_id = qr.sevdesk_order_id
     LEFT JOIN quote_print_proofs proof ON proof.quote_id = qr.id AND proof.is_current
     LEFT JOIN quote_order_operations operations ON operations.quote_id = qr.id
+    LEFT JOIN LATERAL (
+      SELECT jsonb_agg(jsonb_build_object('group_id', bi.group_id, 'batch_id', bi.batch_id, 'base_id', bi.base_id,
+        'anzahl', bi.anzahl, 'anzahl_basen', bi.anzahl_basen)) AS items
+      FROM bookings b JOIN booking_items bi ON bi.booking_id = b.id
+      WHERE b.id = qr.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
+    ) stock ON qr.status = 'paid'
     LEFT JOIN LATERAL (
       SELECT bool_or(to_status = 'angenommen' AND mail_sent) AS payment_mail,
         bool_or(to_status = 'bedruckt' AND mail_sent) AS print_mail,
@@ -59,8 +70,14 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       sortAt: new Date(intake.created_at).getTime(),
     }] : []
   })
-  for (const row of rows) {
-    const quote = mapQuoteRow(row)
+  const orders = rows.map((row) => ({ row, quote: mapQuoteRow(row) }))
+  const returnBookingIds = orders.flatMap(({ quote }) => (
+    quote.booking_id != null && reachedStatus(quote.fulfillment_status, "ruecksendung_angekommen") && orderHasReturn(quote.config_json)
+      ? [quote.booking_id] : []
+  ))
+  const returnProgress = returnBookingIds.length ? await readRentalReturnProgress(returnBookingIds) : null
+
+  for (const { row, quote } of orders) {
     const target = quote.config_json.kontaktFirma || quote.config_json.kontaktName || quote.lead_email
     const base = {
       href: `/warenverwaltung/auftraege/${quote.id}`,
@@ -68,8 +85,12 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       sortAt: new Date(quote.submitted_at || quote.created_at).getTime(),
     }
 
+    const items = typeof row.allocation_items === "string" ? JSON.parse(row.allocation_items) : row.allocation_items
+    const readiness = getQuoteAllocationReadiness(quote, items ? { items } : null)
+    const returnOpenQuantity = getOrderReturnOpenQuantity(quote.booking_id == null ? null : returnProgress?.get(quote.booking_id) ?? null)
     const state = getOrderWorkflow(quote, {
-      allocationComplete: Boolean(quote.packing_docs_printed_at),
+      allocationComplete: readiness.bandComplete && readiness.baseComplete,
+      returnOpenQuantity,
       offerSent: Boolean(row.offer_email_sent_at),
       invoiceSent: Boolean(row.invoice_sent_at),
       legacyPaymentMail: Boolean(row.payment_mail),
@@ -85,39 +106,44 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
         shippingCarrier: null, shippingTracking: null, pickupDate: null,
       },
     })
-    const timing = getFulfillmentTiming(quote)
+    const arrived = reachedStatus(quote.fulfillment_status, "ruecksendung_angekommen") && orderHasReturn(quote.config_json)
+    const timing = getFulfillmentTiming(arrived ? { ...quote, fulfillment_status: "ruecksendung_angekommen" } : quote)
+    const priority = timing.urgency === "overdue" || timing.urgency === "due_today" || timing.urgency === "due_soon"
+      ? timing.urgency : undefined
     const actions = {
       anfrage: "Anfrage prüfen",
       angebot: quote.manual_offer_delivery === "draft_rejected" ? "Angebot überarbeiten" : "Angebot prüfen und freigeben",
       annahme: "Annahme prüfen",
       rechnung: "Rechnung abrufen oder versenden",
-      geldeingang: quote.status === "paid" ? "Zahlungsbestätigung senden" : "Geldeingang erfassen",
-      vorbereitung: "Material und Lagerunterlagen vorbereiten",
+      geldeingang: quote.status === "paid" ? "Zahlungsbestätigung senden"
+        : quote.payment_received_at ? "Bezahlt · Lager klären" : "Geldeingang erfassen",
+      vorbereitung: "Material zuweisen und Auftrag vorbereiten",
       packen: "Auftrag packen",
       probedruck: row.proof_comment ? "Kommentar zum Probedruck prüfen" : "Probedruck vorbereiten",
       druck: reachedStatus(quote.fulfillment_status, "bedruckt") ? "Druckinfo senden" : "Seriendruck abschließen",
       versand: row.shipping_ordered_at && !row.shipping_tracking ? "Trackingnummer ergänzen"
         : row.shipping_ordered_at || reachedStatus(quote.fulfillment_status, "versand_beauftragt")
         ? "Versand und Tracking prüfen" : "Versand beauftragen",
-      rueckgabe: "Rücksendung prüfen und zurückbuchen",
+      rueckgabe: !arrived ? "Rücksendung prüfen" : returnOpenQuantity === 0 ? "Rückgabe abschließen" : "Rückgabe im Lager erfassen",
     }
     for (const [step] of ORDER_STEPS) {
       if (state[step] !== "ready") continue
       if (!admin && step !== "vorbereitung") continue
       if (step === "versand" && row.shipping_ordered_at && row.shipping_mail_sent_at &&
           quote.config_json.druck && !reachedStatus(quote.fulfillment_status, "bedruckt")) continue
-      if (step === "rueckgabe" && (timing.daysUntilDue ?? 0) > 0) continue
-      if (step === "geldeingang" && quote.status !== "paid" && quote.offer_payment_mode === "stripe") continue
+      if (step === "rueckgabe" && !arrived && (timing.daysUntilDue ?? 0) > 0) continue
+      if (step === "geldeingang" && quote.status !== "paid" && quote.offer_payment_mode === "stripe" && !quote.payment_received_at) continue
       queue.push({
         ...base,
         href: `${base.href}?schritt=${step}`,
         action: actions[step],
         sortAt: timing.dueDate?.getTime() ?? base.sortAt,
         date: timing.dueDate ? formatDate(timing.dueDate) : undefined,
-        urgent: timing.urgency === "overdue" || timing.urgency === "due_today",
+        priority,
       })
     }
   }
-  queue.sort((a, b) => Number(Boolean(b.urgent)) - Number(Boolean(a.urgent)) || a.sortAt - b.sortAt)
+  queue.sort((a, b) => (a.priority ? PRIORITY_ORDER[a.priority] : 3) - (b.priority ? PRIORITY_ORDER[b.priority] : 3) ||
+    a.sortAt - b.sortAt || a.target.localeCompare(b.target, "de"))
   return queue.map(({ sortAt: _, ...todo }) => todo)
 }

@@ -11,7 +11,7 @@ import "server-only"
 import { acquireResourceLocks, getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
 import { createN8nBooking } from "@/lib/actions/n8n-api"
 import { createBookingInternal } from "@/lib/actions/bookings-internal"
-import { getAvailabilityForGroupInternal } from "@/lib/actions/bookings"
+import { readBandBalances } from "@/lib/actions/band-stock-internal"
 import { getFulfillmentDueDate } from "@/lib/konfigurator/fulfillment-timing"
 import { resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
 import {
@@ -50,43 +50,16 @@ async function findBestSaleAllocation(
   produkt: WristlinkProdukt,
   menge: number,
   kanalanzahl?: number,
+  query?: TxQuery,
 ): Promise<{ groupId: number; batchId: number } | null> {
   const groups = await resolveGroupsForProduct(produkt, kanalanzahl)
-  if (groups.length === 0) return null
-
-  const sql = getDb()
-  let best: { groupId: number; batchId: number; verfuegbar: number } | null = null
-
-  for (const group of groups) {
-    const batches = await sql`
-      SELECT DISTINCT batch_id
-      FROM (
-        SELECT bi.batch_id
-        FROM booking_items bi
-        WHERE bi.group_id = ${group.id} AND bi.batch_id IS NOT NULL
-        UNION
-        SELECT il.batch_id
-        FROM inventory_lots il
-        JOIN skus s ON s.id = il.sku_id
-        WHERE s.group_id = ${group.id} AND il.batch_id IS NOT NULL
-      ) AS batches
-    `
-
-    for (const row of batches) {
-      const batchId = Number(row.batch_id)
-      if (!Number.isFinite(batchId)) continue
-
-      const availability = await getAvailabilityForGroupInternal(group.id, batchId)
-      if (
-        availability.verfuegbar >= menge &&
-        (!best || availability.verfuegbar > best.verfuegbar)
-      ) {
-        best = { groupId: group.id, batchId, verfuegbar: availability.verfuegbar }
-      }
-    }
-  }
-
-  return best ? { groupId: best.groupId, batchId: best.batchId } : null
+  const matches = await readBandBalances(groups.map(({ id }) => id), { query })
+  const groupOrder = new Map(groups.map(({ id }, index) => [id, index]))
+  const best = matches
+    .filter((entry) => entry.batchId !== null && entry.verfuegbar >= menge)
+    .sort((a, b) => b.verfuegbar - a.verfuegbar ||
+      (groupOrder.get(a.groupId) ?? 0) - (groupOrder.get(b.groupId) ?? 0))[0]
+  return best?.batchId == null ? null : { groupId: best.groupId, batchId: best.batchId }
 }
 
 export async function createQuoteHoldBooking(
@@ -98,7 +71,7 @@ export async function createQuoteHoldBooking(
   if (config.modus === "kauf") {
     const product = String(config.produkt || "").toLowerCase()
     if (!isWristlinkProdukt(product)) return { success: false, error: "Für dieses Produkt fehlt eine Lagerzuordnung." }
-    const allocation = await findBestSaleAllocation(product, config.menge, resolveLagerKanalanzahl(product, config.kanalanzahl))
+    const allocation = await findBestSaleAllocation(product, config.menge, resolveLagerKanalanzahl(product, config.kanalanzahl), query)
     if (!allocation) return { success: false, error: "Keine passende Charge mit ausreichendem Bestand gefunden." }
     const result = await createBookingInternal({
       bookingType: "VERKAUF", status: "ANFRAGE", customerName: config.kontaktFirma || config.kontaktName || email,
@@ -243,11 +216,11 @@ export async function confirmQuoteBooking(bookingId: number, query?: TxQuery): P
   if (!query) revalidateBookingPaths()
 }
 
-export async function releaseQuoteBooking(bookingId: number | null | undefined): Promise<void> {
+export async function releaseQuoteBooking(bookingId: number | null | undefined, query?: TxQuery): Promise<void> {
   if (!bookingId) return
-  const sql = getDb()
-  await sql`UPDATE bookings SET status = 'STORNIERT' WHERE id = ${bookingId} AND status <> 'STORNIERT'`
-  revalidateBookingPaths()
+  const write = query ?? getDb().query
+  await write("UPDATE bookings SET status = 'STORNIERT' WHERE id = $1 AND status <> 'STORNIERT'", [bookingId])
+  if (!query) revalidateBookingPaths()
 }
 
 export async function finalizeQuoteBookingOnPayment(
@@ -306,7 +279,7 @@ export async function finalizeQuoteBookingOnPayment(
     }
 
     const kanalanzahl = resolveLagerKanalanzahl(produkt, config.kanalanzahl)
-    const allocation = await findBestSaleAllocation(produkt, config.menge, kanalanzahl)
+    const allocation = await findBestSaleAllocation(produkt, config.menge, kanalanzahl, options?.query)
 
     if (!allocation) {
       return { success: false, stockUnavailable: true, error: "Keine passende Charge mit ausreichendem Bestand gefunden." }

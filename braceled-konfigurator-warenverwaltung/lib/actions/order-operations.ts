@@ -8,13 +8,15 @@ import { getOrderOperations } from "@/lib/konfigurator/order-operations"
 import { sendTemplatedEmail } from "@/lib/konfigurator/email"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
-import { orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { canPrepareOrderShipping, orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister"
 import type { QuoteRequest } from "@/lib/konfigurator/types"
 
 type OperationMail = "proof_mail" | "print_mail" | "shipping_mail" | "payment_mail"
+type ShippingData = { carrier: string; tracking: string; pickupDate: string }
 type OperationAction =
-  | { kind: "shipping"; carrier: string; tracking: string; pickupDate: string }
+  | ({ kind: "shipping" } & ShippingData)
+  | ({ kind: "shipping_prepare" } & ShippingData)
   | { kind: "handover" }
   | { kind: OperationMail; message: OrderEmailMessage; proofId?: string }
 
@@ -43,7 +45,8 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
     await requireRole(["ADMIN"])
     const result = await withInteractiveTransaction(async (query) => {
       const quote = await getQuoteByIdInternal(quoteId, query)
-      if (!quote || quote.status !== "paid" || quote.archived_at) {
+      const preparing = action.kind === "shipping_prepare"
+      if (!quote || (preparing ? !canPrepareOrderShipping(quote) : quote.status !== "paid" || quote.archived_at)) {
         return { success: false, error: "Der Auftrag muss bezahlt und aktiv sein." }
       }
       const packed = reachedStatus(quote.fulfillment_status, "verpackt")
@@ -51,8 +54,10 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
       const handedOver = reachedStatus(quote.fulfillment_status, "versandt")
       const operations = await getOrderOperations(quote.id, query)
 
-      if (action.kind === "shipping") {
-        if (!packed || handedOver || operations?.shippingMailSentAt) {
+      if (action.kind === "shipping" || action.kind === "shipping_prepare") {
+        if (preparing ? Boolean(operations?.shippingOrderedAt || operations?.shippingMailSentAt)
+          : !packed || handedOver || operations?.shippingMailSentAt) {
+          if (preparing) return { success: false, error: "Der Versand ist bereits beauftragt. Bitte Versanddaten dort bearbeiten." }
           return { success: false, error: "Versanddaten können nach dem Packen und vor der Kundenmail bearbeitet werden." }
         }
         const tracking = typeof action.tracking === "string" ? action.tracking.trim() : ""
@@ -64,11 +69,11 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
         }
         await query(`
           INSERT INTO quote_order_operations (quote_id, shipping_carrier, shipping_tracking, pickup_date, shipping_ordered_at)
-          VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, '')::date, NOW())
+          VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, '')::date, CASE WHEN $5::boolean THEN NULL ELSE NOW() END)
           ON CONFLICT (quote_id) DO UPDATE SET shipping_carrier = EXCLUDED.shipping_carrier,
             shipping_tracking = EXCLUDED.shipping_tracking, pickup_date = EXCLUDED.pickup_date,
-            shipping_ordered_at = COALESCE(quote_order_operations.shipping_ordered_at, NOW())
-        `, [quoteId, action.carrier, tracking, pickup])
+            shipping_ordered_at = COALESCE(quote_order_operations.shipping_ordered_at, EXCLUDED.shipping_ordered_at)
+        `, [quoteId, action.carrier, tracking, pickup, preparing])
         return { success: true }
       }
 

@@ -1,5 +1,5 @@
 import { getDb } from "@/lib/db"
-import { getBaseAvailabilityInternal, getBaseAvailabilityByDateRangeInternal } from "@/lib/actions/bookings"
+import { readRentalAvailability } from "@/lib/actions/rental-stock-internal"
 import { computeStationStress } from "@/lib/konfigurator/group-allocation"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
 import { isBaseStationTyp, type BaseStationTyp } from "@/lib/konfigurator/station-types"
@@ -92,51 +92,23 @@ export async function checkStationAvailability(input: {
   }
 
   const menge = 1
-  let bestand = 0
-  let belegt = 0
-  let frei = 0
-
-  if (stationModus === "miete") {
-    const von = input.von
-    const bis = input.bis || von
-    if (!von) {
-      const stress = computeStationStress({
-        verfuegbar: false,
-        frei: 0,
-        bestand: 0,
-        belegt: 0,
-      })
-      return {
-        verfuegbar: false,
-        frei: 0,
-        bestand: 0,
-        belegt: 0,
-        fehlt: menge,
-        hinweis: "Eventzeitraum fehlt für Controller-Prüfung",
-        ...stress,
-      }
-    }
-
-    const ausgabe = parseDate(von)
-    const rueckgabe = parseDate(bis || von)
-    const statsList = await Promise.all(
-      bases.map((base) => getBaseAvailabilityByDateRangeInternal(base.id, ausgabe, rueckgabe)),
-    )
-    for (const stats of statsList) {
-      bestand += stats.gesamtsumme
-      belegt += stats.inVermietung
-      frei += stats.verfuegbar
-    }
-  } else {
-    const statsList = await Promise.all(
-      bases.map((base) => getBaseAvailabilityInternal(base.id)),
-    )
-    for (const stats of statsList) {
-      bestand += stats.gesamtsumme
-      belegt += stats.inVermietung
-      frei += stats.verfuegbar
+  const von = input.von
+  if (stationModus === "miete" && !von) {
+    const stress = computeStationStress({ verfuegbar: false, frei: 0, bestand: 0, belegt: 0 })
+    return {
+      verfuegbar: false, frei: 0, bestand: 0, belegt: 0, fehlt: menge,
+      hinweis: "Eventzeitraum fehlt für Controller-Prüfung", ...stress,
     }
   }
+  const period = stationModus === "miete" && von
+    ? { from: parseDate(von), to: parseDate(input.bis || von) }
+    : { from: new Date(), to: new Date("9999-12-31T00:00:00Z") }
+  const balances = await readRentalAvailability({ baseIds: bases.map(({ id }) => id) }, period.from, period.to)
+  const { bestand, belegt, frei } = balances.reduce((sum, row) => ({
+    bestand: sum.bestand + row.gesamtsumme,
+    belegt: sum.belegt + row.inVermietung,
+    frei: sum.frei + row.verfuegbar,
+  }), { bestand: 0, belegt: 0, frei: 0 })
 
   const verfuegbar = frei >= menge
   const stress = computeStationStress({ verfuegbar, frei, bestand, belegt })

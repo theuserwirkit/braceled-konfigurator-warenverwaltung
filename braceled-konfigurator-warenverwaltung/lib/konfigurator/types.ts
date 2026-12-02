@@ -143,6 +143,9 @@ export type QuoteRequest = {
   accepted_at: string | null
   accepted_ip: string | null
   paid_at: string | null
+  payment_received_at?: string | null
+  payment_booking_error?: string | null
+  stripe_uses_sevdesk_invoice?: boolean | null
   expires_at: string | null
   cancelled_at: string | null
   fulfillment_status: FulfillmentStatus | null

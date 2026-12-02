@@ -73,6 +73,8 @@ type EmailOfferIntake = {
   status: IntakeStatus
   extracted_config: EmailOfferFields
   review_closed_at: string | null
+  archived_at: string | null
+  offer_sent: boolean
   created_at: string
   active_job_id: string | null
 }
@@ -102,14 +104,26 @@ const activeImport = `SELECT job.id FROM offer_preparation_jobs AS job
   WHERE job.dedupe_key = ${importJobKey} AND job.status IN ('queued', 'running')`
 const interruptedImport = `intake.status = 'preparing' AND intake.updated_at < NOW() - INTERVAL '3 minutes'
   AND NOT EXISTS (${activeImport})`
-const reviewFilter = `review_closed_at IS NULL AND (
-  status IN ('needs_review', 'error') OR (${interruptedImport})
-)`
-const closedFilter = "review_closed_at IS NOT NULL OR status = 'ready'"
+const linkedQuoteSent = "(qr.offer_email_sent_at IS NOT NULL OR qr.sevdesk_sent_at IS NOT NULL)"
+const intakeOfferSent = `(intake.offer_sent_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM quote_requests AS qr
+  WHERE qr.external_ref = intake.external_ref AND qr.source IN ('manual', 'n8n_email') AND ${linkedQuoteSent}
+))`
+const intakeIsArchived = `(intake.archived_at IS NOT NULL OR ${intakeOfferSent})`
 
 export type OrderEmailIntake = Pick<EmailOfferIntake,
   "subject" | "customer_email" | "external_ref" | "extracted_config" | "created_at" | "status" | "review_closed_at"
 > & { has_quote: boolean; data_accepted: boolean }
+
+export function getEmailIntakeStatusLabel(
+  intake: Pick<EmailOfferIntake, "status" | "review_closed_at" | "archived_at" | "offer_sent">,
+) {
+  if (intake.offer_sent) return "Angebot versendet"
+  if (intake.archived_at) return "Manuell archiviert"
+  if (intake.status === "preparing") return "Im Import"
+  if (intake.review_closed_at || intake.status === "ready") return "Rückfragen erledigt"
+  return intake.status === "error" ? "Importfehler" : "Rückfragen offen"
+}
 
 export async function listOrderEmailIntakes() {
   const sql = getDb()
@@ -124,25 +138,30 @@ export async function listOrderEmailIntakes() {
           AND quote.status <> 'draft'
       ) AS has_quote
     FROM email_offer_intakes AS intake
+    WHERE NOT ${intakeIsArchived}
     ORDER BY intake.created_at DESC, intake.external_ref
   `) as OrderEmailIntake[]
 }
 
-export async function listEmailOfferIntakes(closed: boolean, offset: number, limit: number) {
+export async function listEmailOfferIntakes(archived: boolean, offset: number, limit: number) {
   return await getDb().query(`
     SELECT intake.*, (
       SELECT COUNT(*)::int FROM quote_requests AS quote
       WHERE quote.external_ref = intake.external_ref AND quote.source IN ('manual', 'n8n_email')
-        AND quote.archived_at IS NULL AND quote.status NOT IN ('cancelled', 'expired')
+        AND ((quote.archived_at IS NULL AND quote.status NOT IN ('cancelled', 'expired'))
+          OR quote.offer_email_sent_at IS NOT NULL OR quote.sevdesk_sent_at IS NOT NULL)
     ) AS offer_count
     FROM (
-      SELECT subject, customer_email, external_ref, extracted_config, created_at, status
-      FROM email_offer_intakes AS intake WHERE ${closed ? closedFilter : reviewFilter}
+      SELECT subject, customer_email, external_ref, extracted_config, created_at, review_closed_at, archived_at,
+        ${intakeOfferSent} AS offer_sent,
+        CASE WHEN ${interruptedImport} THEN 'error' ELSE intake.status END AS status
+      FROM email_offer_intakes AS intake WHERE ${archived ? intakeIsArchived : `NOT ${intakeIsArchived}`}
       ORDER BY created_at DESC, external_ref LIMIT $1 OFFSET $2
     ) AS intake
     ORDER BY created_at DESC, external_ref
   `, [limit, offset]) as (
-    Pick<EmailOfferIntake, "subject" | "customer_email" | "external_ref" | "extracted_config" | "created_at" | "status"> &
+    Pick<EmailOfferIntake, "subject" | "customer_email" | "external_ref" | "extracted_config" | "created_at" | "status" |
+      "review_closed_at" | "archived_at" | "offer_sent"> &
     { offer_count: number }
   )[]
 }
@@ -153,7 +172,8 @@ export async function getEmailOfferIntake(fingerprint: string) {
   const sql = getDb()
   const [[intake], offers] = await Promise.all([
     sql.query(`
-      SELECT (${activeImport}) AS active_job_id, subject, source_text, accepted_data, customer_email, external_ref, extracted_config, created_at, review_closed_at,
+      SELECT (${activeImport}) AS active_job_id, subject, source_text, accepted_data, customer_email, external_ref, extracted_config, created_at,
+        review_closed_at, archived_at, ${intakeOfferSent} AS offer_sent,
         CASE WHEN ${interruptedImport}
           THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
         CASE WHEN ${interruptedImport}
@@ -163,21 +183,21 @@ export async function getEmailOfferIntake(fingerprint: string) {
     sql`
       SELECT qr.id, qr.config_json->>'modus' AS modus, qr.config_json, qr.sevdesk_order_id, qr.sevdesk_order_number,
         qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
-        (qr.status = 'submitted' AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_email_sent_at IS NULL
+        (qr.status = 'submitted' AND qr.archived_at IS NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_email_sent_at IS NULL
           AND qr.email_dispatch_key IS NULL AND (qr.offer_draft_rejected_at IS NULL OR qr.offer_pdf_changed_at IS NOT NULL
             OR (qr.offer_pdf_filename IS NOT NULL AND qr.offer_pdf_data IS NOT NULL))) AS can_manage_pdf,
         qr.status, l.email AS recipient, qr.email_dispatch_key, qr.manual_submission_id AS manual_request_id,
         COALESCE(qr.config_json->>'druck' = 'true', false) AS has_print,
-        (qr.source = 'manual' AND qr.status = 'submitted'
+        (qr.source = 'manual' AND qr.status = 'submitted' AND qr.archived_at IS NULL
           AND qr.offer_email_sent_at IS NULL AND qr.email_dispatch_key IS NULL AND qr.manual_submission_id IS NOT NULL
           AND qr.sevdesk_order_id IS NOT NULL) AS revisable,
         (qr.config_json->>'modus' = 'miete' AND qr.status = 'submitted' AND qr.booking_id IS NULL) AS rental_hold_pending,
-        (qr.offer_email_sent_at IS NOT NULL OR (qr.source = 'n8n_email' AND qr.email_dispatch_key IS NULL
-          AND qr.status IN ('approved', 'payment_pending', 'paid'))) AS email_sent,
+        (qr.offer_email_sent_at IS NOT NULL OR qr.sevdesk_sent_at IS NOT NULL) AS email_sent,
         qr.sevdesk_sent_at IS NOT NULL AS sevdesk_synced
       FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
       WHERE qr.external_ref = ${reference} AND qr.source IN ('manual', 'n8n_email')
-        AND qr.archived_at IS NULL AND (qr.status NOT IN ('cancelled', 'expired') OR qr.email_dispatch_key IS NOT NULL)
+        AND ((qr.archived_at IS NULL AND (qr.status NOT IN ('cancelled', 'expired') OR qr.email_dispatch_key IS NOT NULL))
+          OR qr.offer_email_sent_at IS NOT NULL OR qr.sevdesk_sent_at IS NOT NULL)
       ORDER BY qr.id
     `,
   ])
@@ -209,12 +229,29 @@ export async function setEmailOfferReviewClosed(fingerprint: string, closed: boo
   revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
 }
 
+export async function setEmailOfferArchived(fingerprint: string, archived: boolean) {
+  if (!emailFingerprintPattern.test(fingerprint)) return { success: false, error: "E-Mail-Anfrage nicht gefunden." }
+  const [changed] = await getDb().query(`
+    UPDATE email_offer_intakes AS intake
+    SET archived_at = CASE WHEN $2 THEN COALESCE(intake.archived_at, NOW()) ELSE NULL END
+    WHERE intake.external_ref = $1 AND NOT ${intakeOfferSent}
+    RETURNING intake.external_ref
+  `, [forwardedEmailReference(fingerprint), archived])
+  if (!changed) return { success: false, error: "Die Anfrage ist nicht verfügbar oder ihr Angebot wurde versendet." }
+
+  revalidatePath("/warenverwaltung/auftraege")
+  revalidatePath(EMAIL_OFFER_INBOX)
+  revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
+  return { success: true }
+}
+
 export async function getRetryEmailOfferInput(externalRef: string) {
   const sql = getDb()
   const [row] = await sql.query(`
     SELECT subject, customer_email, extracted_config
     FROM email_offer_intakes AS intake WHERE external_ref = $1
       AND review_closed_at IS NULL
+      AND NOT ${intakeIsArchived}
       AND (status = 'error' OR (${interruptedImport}))
   `, [externalRef])
   if (!row) return

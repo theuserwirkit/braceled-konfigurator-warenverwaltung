@@ -41,7 +41,7 @@ export default async function AngebotPage({
     quote.status === "paid" ? getOrderOperations(quote.id) : null,
     quote.status === "paid" && quote.config_json.druck ? getPrintProof(quote.id) : null,
   ])
-  const canEdit = canCustomerEditQuoteStatus(quote.status)
+  const canEdit = !quote.payment_received_at && canCustomerEditQuoteStatus(quote.status)
   const hasOfferPdf = Boolean(quote.offer_pdf_filename)
 
   return (

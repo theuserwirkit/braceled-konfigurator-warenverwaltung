@@ -19,6 +19,19 @@ export const ORDER_STEPS = [
 export type OrderStep = typeof ORDER_STEPS[number][0]
 export type OrderStepStatus = "done" | "declined" | "ready" | "waiting" | "blocked" | "skipped"
 export type OrderWorkflowState = Record<OrderStep, OrderStepStatus>
+export const PACKING_PRINT_SKIPPED_NOTE = "Auftrag mit digitaler Packliste ohne Ausdruck gepackt."
+
+export function getOrderNextStep(state: OrderWorkflowState, paymentBlocked = false) {
+  if (paymentBlocked && state.geldeingang === "ready") {
+    return { step: "geldeingang" as const, label: "Bezahlt · Lager klären", status: state.geldeingang }
+  }
+  const next = ORDER_STEPS.find(([step]) => state[step] === "ready" || state[step] === "waiting")
+  return next ? { step: next[0], label: next[1], status: state[next[0]] } : null
+}
+
+export function getOrderReturnOpenQuantity(progress: { positions: { open: number }[] } | null) {
+  return progress?.positions.length ? progress.positions.reduce((total, position) => total + position.open, 0) : null
+}
 
 export type PrintProof = {
   id: string
@@ -50,9 +63,20 @@ export function orderNeedsProof(config: QuoteRequest["config_json"]) {
   return Boolean(config.druck)
 }
 
+export function canPrepareOrderShipping(quote: Pick<QuoteRequest, "status" | "archived_at" | "fulfillment_status">) {
+  return !quote.archived_at && ["approved", "payment_pending", "paid"].includes(quote.status) &&
+    !reachedStatus(quote.fulfillment_status, "versand_beauftragt")
+}
+
+export function getOrderReopenTarget(status: FulfillmentStatus | null) {
+  if (status === "vorbereitet") return "angenommen"
+  if (status === "verpackt") return "vorbereitet"
+  return null
+}
+
 export function getOrderWorkflow(
   quote: Omit<QuoteRequest, "public_token">,
-  { allocationComplete, invoiceSent, proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail }: {
+  { allocationComplete, invoiceSent, proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail, returnOpenQuantity }: {
     allocationComplete: boolean
     invoiceSent?: boolean
     proof?: PrintProof | null
@@ -61,6 +85,7 @@ export function getOrderWorkflow(
     legacyPaymentMail?: boolean
     legacyPrintMail?: boolean
     legacyShippingMail?: boolean
+    returnOpenQuantity?: number | null
   },
 ): OrderWorkflowState {
   const submitted = Boolean(quote.submitted_at) || quote.status !== "draft"
@@ -71,10 +96,12 @@ export function getOrderWorkflow(
   const awaitsDecision = canRecordStaffOfferDecision(quote)
   const legacyWithoutAcceptance = !quote.offer_payment_mode && Boolean(quote.approved_at)
   const paid = quote.status === "paid"
+  const paymentReceived = Boolean(quote.payment_received_at)
   const needsInvoice = quote.offer_payment_mode === "manual"
+  const needsStripeInvoice = quote.stripe_uses_sevdesk_invoice === true
   const needsProof = orderNeedsProof(quote.config_json)
   const reached = (status: FulfillmentStatus) => reachedStatus(quote.fulfillment_status, status)
-  const prepared = reached("vorbereitet") && allocationComplete && Boolean(quote.packing_docs_printed_at)
+  const prepared = reached("vorbereitet") && allocationComplete
   const packed = reached("verpackt")
   const printed = needsProof && reached("bedruckt")
   const handedOver = reached("versandt")
@@ -83,10 +110,10 @@ export function getOrderWorkflow(
     anfrage: submitted ? "done" : "ready",
     angebot: sent || awaitsDecision ? "done" : submitted ? "ready" : "blocked",
     annahme: accepted ? "done" : declined ? "declined" : awaitsDecision ? "waiting" : legacyWithoutAcceptance ? "skipped" : sent ? "waiting" : "blocked",
-    rechnung: invoiceSent ? "done" : (sent || accepted) && !needsInvoice ? "skipped"
-      : accepted || (paid && needsInvoice) ? "ready" : "blocked",
+    rechnung: invoiceSent ? "done" : needsStripeInvoice && !needsInvoice ? (paymentReceived ? "ready" : "blocked")
+      : (sent || accepted) && !needsInvoice ? "skipped" : accepted || (paid && needsInvoice) ? "ready" : "blocked",
     geldeingang: paid ? (operations?.paymentMailSentAt || legacyPaymentMail ? "done" : "ready")
-      : sent && (legacyWithoutAcceptance || accepted) && (!needsInvoice || invoiceSent) ? "ready" : "blocked",
+      : paymentReceived || (sent && (legacyWithoutAcceptance || accepted) && (!needsInvoice || invoiceSent)) ? "ready" : "blocked",
     vorbereitung: prepared || packed ? "done" : paid ? "ready" : "blocked",
     packen: packed ? "done" : paid && prepared ? "ready" : "blocked",
     probedruck: !needsProof || proofAlreadyPassed ? "skipped" : proof?.approvedAt ? "done"
@@ -95,7 +122,8 @@ export function getOrderWorkflow(
       : printed || (packed && proof?.approvedAt) ? "ready" : "blocked",
     versand: handedOver && (operations?.shippingMailSentAt || legacyShippingMail) ? "done"
       : packed || operations?.shippingOrderedAt || reached("versand_beauftragt") ? "ready" : "blocked",
-    rueckgabe: !orderHasReturn(quote.config_json) ? "skipped" : reached("zurueckgepackt") && quote.return_booking_id
+    rueckgabe: !orderHasReturn(quote.config_json) ? "skipped" : reached("zurueckgepackt") &&
+      (returnOpenQuantity === undefined ? Boolean(quote.return_booking_id) : returnOpenQuantity === 0)
       ? "done" : handedOver ? "ready" : "blocked",
   }
   if (closed) {

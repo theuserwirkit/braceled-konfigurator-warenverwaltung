@@ -15,8 +15,7 @@ import {
 import { Card } from "@/components/ui/card"
 import { useToast } from "@/hooks/use-toast"
 import {
-  saveQuoteBandAllocations,
-  updateQuoteBookingBaseAllocation,
+  saveQuoteMaterialAllocation,
   type QuoteStationInfo,
   type QuoteWarehouseBaseOption,
 } from "@/lib/actions/quote-warehouse"
@@ -86,17 +85,14 @@ export function QuoteWarehouseAllocationForm({
   const [rows, setRows] = useState<BandAllocationLine[]>([])
 
   const existingBaseItem = booking?.items.find((item) => item.base_id != null)
-  const defaultBaseAnzahl =
-    stationInfo?.station === "pro" ? Math.max(stationInfo.gruppen, 1) : 1
+  const suggestedBase = availableBases.find((base) => base.verfuegbar >= 1 && base.seriennummer)
   const [baseId, setBaseId] = useState(
     existingBaseItem?.base_id
       ? String(existingBaseItem.base_id)
-      : availableBases.length > 0
-        ? String(availableBases[0].id)
-        : "",
+      : suggestedBase ? String(suggestedBase.id) : "",
   )
   const [baseAnzahl, setBaseAnzahl] = useState(
-    String(existingBaseItem?.anzahl_basen ?? existingBaseItem?.anzahl ?? defaultBaseAnzahl),
+    String(existingBaseItem?.anzahl_basen ?? existingBaseItem?.anzahl ?? 1),
   )
 
   useEffect(() => {
@@ -168,38 +164,21 @@ export function QuoteWarehouseAllocationForm({
         batchId: row.batchId,
         anzahl: Number(row.anzahl),
       }))
-      const bandResult = reserving
+      const result = reserving
         ? await confirmQuoteReservation(quoteId, selection)
-        : await saveQuoteBandAllocations(quoteId, selection)
+        : await saveQuoteMaterialAllocation(quoteId, {
+            bands: selection,
+            base: needsBase && baseId ? { baseId: Number(baseId), anzahl: Number(baseAnzahl) } : undefined,
+            expectedItems: booking?.items,
+          })
 
-      if (!bandResult.success) {
+      if (!result.success) {
         toast({
-          title: "Fehler",
-          description: bandResult.error || "Zuweisung konnte nicht gespeichert werden.",
+          title: "Zuweisung nicht gespeichert",
+          description: result.error || "Bitte erneut versuchen.",
           variant: "destructive",
         })
-        setLoading(false)
         return
-      }
-
-      if (needsBase && baseId) {
-        const parsedBaseId = Number(baseId)
-        const parsedAnzahl = Number(baseAnzahl)
-        const baseResult = await updateQuoteBookingBaseAllocation(quoteId, {
-          baseId: parsedBaseId,
-          anzahl: parsedAnzahl,
-        })
-        if (!baseResult.success) {
-          toast({
-            title: "Bänder gespeichert",
-            description:
-              baseResult.error || "Basis-Zuweisung fehlgeschlagen — bitte erneut versuchen.",
-            variant: "destructive",
-          })
-          setLoading(false)
-          router.refresh()
-          return
-        }
       }
 
       toast({

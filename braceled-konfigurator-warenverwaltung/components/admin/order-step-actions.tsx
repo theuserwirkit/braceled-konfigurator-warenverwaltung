@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
+import { useState, type ComponentProps, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,10 +13,11 @@ import { formatDateTime } from "@/lib/utils/date"
 
 type Result = { success: boolean; error?: string }
 
-export function OrderStepAction({ children, action, disabled }: {
+export function OrderStepAction({ children, action, disabled, variant }: {
   children: ReactNode
   action: () => Promise<Result>
   disabled?: boolean
+  variant?: ComponentProps<typeof Button>["variant"]
 }) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
@@ -26,7 +27,7 @@ export function OrderStepAction({ children, action, disabled }: {
     <div className="space-y-2">
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex justify-end">
-        <Button type="button" disabled={pending || disabled} onClick={async () => {
+        <Button type="button" variant={variant} disabled={pending || disabled} onClick={async () => {
           setPending(true)
           setError("")
           try {
@@ -95,7 +96,7 @@ export function OrderProofStep({ quoteId, customer, proof, editable }: {
   )
 }
 
-export function OrderShippingStep({ quoteId, customer, operations, carrier, tracking, ordered, handedOver, readyToHandOver, mailed, editable }: {
+export function OrderShippingStep({ quoteId, customer, operations, carrier, tracking, ordered, handedOver, readyToHandOver, mailed, editable, canOrder }: {
   quoteId: number
   customer: string
   operations: OrderOperations | null
@@ -106,30 +107,45 @@ export function OrderShippingStep({ quoteId, customer, operations, carrier, trac
   readyToHandOver: boolean
   mailed: boolean
   editable: boolean
+  canOrder: boolean
 }) {
   const [service, setService] = useState(carrier || "")
   const [number, setNumber] = useState(tracking || "")
   const [pickupDate, setPickupDate] = useState(operations?.pickupDate ?? "")
   const [editing, setEditing] = useState(false)
 
-  const [savedShipping, setSavedShipping] = useState<{ service: string; tracking: string; pickupDate: string } | null>(null)
-  const isOrdered = ordered || savedShipping !== null
+  const [savedShipping, setSavedShipping] = useState<{ service: string; tracking: string; pickupDate: string; ordered: boolean } | null>(null)
+  const isOrdered = ordered || Boolean(savedShipping?.ordered)
   const savedCarrier = savedShipping ? savedShipping.service : carrier
   const savedTracking = savedShipping ? savedShipping.tracking : tracking
   const savedPickup = savedShipping ? savedShipping.pickupDate : operations?.pickupDate
+  const canEditShipping = editable && !mailed && !handedOver
+  const draftChanged = service !== savedCarrier || number.trim() !== (savedTracking ?? "") || pickupDate !== (savedPickup ?? "")
+
+  async function save(kind: "shipping" | "shipping_prepare") {
+    const result = await updateOrderOperations(quoteId, { kind, carrier: service, tracking: number, pickupDate })
+    if (result.success) {
+      setSavedShipping({ service, tracking: number.trim(), pickupDate, ordered: kind === "shipping" })
+      setEditing(false)
+    }
+    return result
+  }
 
   return (
     <div className="space-y-4">
-      {isOrdered && <dl className="grid gap-1 rounded-lg border p-3 text-sm">
-        <div><dt className="inline font-medium">Versand </dt><dd className="inline">{handedOver ? "Übergeben" : "Beauftragt"}</dd></div>
+      {(isOrdered || savedCarrier) && <dl className="grid gap-1 rounded-lg border p-3 text-sm">
+        <div><dt className="inline font-medium">Versand </dt><dd className="inline">{handedOver ? "Übergeben" : isOrdered ? "Beauftragt" : "Vorbereitet"}</dd></div>
         <div><dt className="inline font-medium">Dienstleister </dt><dd className="inline">{getVersandDienstleisterLabel(savedCarrier)}</dd></div>
         <div><dt className="inline font-medium">Tracking </dt><dd className="inline">{savedTracking || "Noch offen"}</dd></div>
         {savedPickup && <div><dt className="inline font-medium">Abholdatum </dt><dd className="inline">{savedPickup}</dd></div>}
       </dl>}
-      {editable && isOrdered && !mailed && !handedOver && <Button type="button" variant="outline" onClick={() => setEditing(!editing)}>
+      {canEditShipping && isOrdered && <Button type="button" variant="outline" onClick={() => setEditing(!editing)}>
         {editing ? "Bearbeitung schließen" : "Versanddaten bearbeiten"}
       </Button>}
-      {editable && (!isOrdered || editing) && !handedOver && <>
+      {canEditShipping && (!isOrdered || editing) && <>
+        {!isOrdered && <p className="text-sm text-muted-foreground">
+          Versanddaten können vorab intern gespeichert werden. Die Versandbeauftragung wird nach dem Packen bestätigt.
+        </p>}
         <div className="grid gap-3 md:grid-cols-3">
           <label className="grid gap-1 text-sm font-medium">Dienstleister
             <select className="border-input h-9 rounded-md border bg-background px-2" value={service} onChange={(event) => setService(event.target.value)}>
@@ -144,14 +160,14 @@ export function OrderShippingStep({ quoteId, customer, operations, carrier, trac
             <Input type="date" value={pickupDate} onChange={(event) => setPickupDate(event.target.value)} />
           </label>
         </div>
-        <OrderStepAction disabled={!service} action={async () => {
-          const result = await updateOrderOperations(quoteId, { kind: "shipping", carrier: service, tracking: number, pickupDate })
-          if (result.success) {
-            setSavedShipping({ service, tracking: number.trim(), pickupDate })
-            setEditing(false)
-          }
-          return result
-        }}>{isOrdered ? "Versanddaten speichern" : "Versand als beauftragt erfassen"}</OrderStepAction>
+        <div className="flex flex-wrap gap-2">
+          {!isOrdered && <OrderStepAction variant={canOrder ? "outline" : "default"} disabled={!service || !draftChanged} action={() => save("shipping_prepare")}>
+            Versanddaten vorbereiten
+          </OrderStepAction>}
+          {(canOrder || isOrdered) && <OrderStepAction disabled={!service} action={() => save("shipping")}>
+            {isOrdered ? "Versanddaten aktualisieren" : "Versand als beauftragt erfassen"}
+          </OrderStepAction>}
+        </div>
       </>}
       {isOrdered && !editing && <>
         {mailed ? <p className="text-sm">Tracking-Mail gesendet.</p> : editable && savedTracking && <OrderMailForm

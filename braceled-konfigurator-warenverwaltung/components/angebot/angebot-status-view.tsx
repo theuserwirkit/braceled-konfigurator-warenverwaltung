@@ -92,10 +92,13 @@ export function AngebotStatusView({
   const acceptedGrossCents = getAcceptedGrossCents(quote.price_snapshot_json)
   const payableGross = acceptedGrossCents === null ? price.gesamt_brutto || 0 : acceptedGrossCents / 100
 
-  const displayStatus = (quote.status === "approved" || quote.status === "payment_pending") && isOfferExpired(quote)
+  const paymentReceived = Boolean(quote.payment_received_at) && quote.status !== "paid"
+  const displayStatus = !paymentReceived && (quote.status === "approved" || quote.status === "payment_pending") && isOfferExpired(quote)
     ? "expired"
     : quote.status
-  const statusInfo = STATUS_LABELS[displayStatus] || { label: displayStatus, variant: "outline" as const }
+  const statusInfo = paymentReceived
+    ? { label: "Zahlung eingegangen", variant: "default" as const }
+    : STATUS_LABELS[displayStatus] || { label: displayStatus, variant: "outline" as const }
   const config = quote.config_json as QuoteConfig
   const hasDruck = Boolean(config.druck)
   const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck).filter((step) =>
@@ -105,7 +108,7 @@ export function AngebotStatusView({
   const awaitingAcceptance = isOfferAwaitingAcceptance(quote)
   const payOnline = canPayOnline(quote)
   const acceptedManual =
-    displayStatus === "payment_pending" && quote.accepted_at && quote.offer_payment_mode === "manual"
+    !paymentReceived && displayStatus === "payment_pending" && quote.accepted_at && quote.offer_payment_mode === "manual"
   const auftragsNr = formatAuftragsNr(quote)
   const gueltigBis = quote.expires_at ? formatDate(quote.expires_at) : null
 
@@ -122,7 +125,7 @@ export function AngebotStatusView({
       </header>
 
       <main className="container mx-auto px-4 py-8 max-w-2xl space-y-6">
-        {paid === "1" && (
+        {paid === "1" && !paymentReceived && quote.status !== "paid" && (
           <Card className="border-green-200 bg-green-50">
             <CardContent className="pt-6 flex items-center gap-2 text-green-800">
               <CheckCircle2 className="h-5 w-5" />
@@ -131,7 +134,7 @@ export function AngebotStatusView({
           </Card>
         )}
 
-        {cancelled === "1" && (
+        {cancelled === "1" && !paymentReceived && quote.status !== "paid" && (
           <Card className="border-amber-200 bg-amber-50">
             <CardContent className="pt-6 text-amber-800">
               Zahlung abgebrochen. Du kannst es jederzeit erneut versuchen.
@@ -149,7 +152,7 @@ export function AngebotStatusView({
           </Card>
         )}
 
-        {paymentError && (
+        {paymentError && !paymentReceived && quote.status !== "paid" && (
           <Card className="border-amber-200 bg-amber-50">
             <CardContent className="pt-6 text-amber-800">
               Die Online-Zahlung konnte gerade nicht gestartet werden. Bitte versuche es gleich
@@ -190,7 +193,10 @@ export function AngebotStatusView({
               dieser Seite annehmen.
             </p>
           )}
-          {displayStatus === "payment_pending" && quote.accepted_at && (
+          {paymentReceived && <p className="mt-4 text-sm text-muted-foreground">
+            Deine Zahlung ist eingegangen. Wir prüfen die Vorbereitung deines Auftrags.
+          </p>}
+          {!paymentReceived && displayStatus === "payment_pending" && quote.accepted_at && (
             <p className="mt-4 text-sm text-muted-foreground">
               Angenommen am {formatDate(quote.accepted_at)}.{" "}
               {payOnline

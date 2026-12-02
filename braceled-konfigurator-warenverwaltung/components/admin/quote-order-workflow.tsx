@@ -1,25 +1,26 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import dynamic from "next/dynamic"
-import { Check, Circle, Clock, Minus, LockKeyhole, X } from "lucide-react"
+import { ArrowLeft, ArrowRight, Check, Circle, Clock, Minus, LockKeyhole, Truck, X } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { QuoteApprovalActions } from "@/components/admin/quote-approval-actions"
 import { QuoteInvoiceReview } from "@/components/admin/quote-invoice-review"
 import { QuotePaymentActions } from "@/components/admin/quote-payment-actions"
+import { QuotePaymentWarehouseNotice } from "@/components/admin/quote-payment-warehouse-notice"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
 import { QuoteStockBooking } from "@/components/admin/quote-stock-booking"
 import { OfferDecision } from "@/components/admin/offer-decision"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { OrderProofStep, OrderShippingStep, OrderStepAction } from "@/components/admin/order-step-actions"
-import { advanceFulfillmentStep } from "@/lib/actions/fulfillment"
+import { advanceFulfillmentStep, reopenOrderFulfillmentStep } from "@/lib/actions/fulfillment"
 import { updateOrderOperations } from "@/lib/actions/order-operations"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
-import { getOrderWorkflow, ORDER_STEPS, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
+import { canPrepareOrderShipping, getOrderNextStep, getOrderReturnOpenQuantity, getOrderWorkflow, getOrderReopenTarget, ORDER_STEPS, PACKING_PRINT_SKIPPED_NOTE, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
 import { canRecordStaffOfferDecision } from "@/lib/konfigurator/angebot-annahme"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
@@ -50,10 +51,10 @@ const PREREQUISITES: Record<OrderStep, string> = {
   rechnung: "Wartet auf die Annahme des Angebots.",
   geldeingang: "Wartet auf die Angebotsannahme beziehungsweise den Rechnungsversand.",
   vorbereitung: "Wartet auf den bestätigten Geldeingang.",
-  packen: "Wartet auf vollständige Materialzuordnung und Lagerunterlagen.",
+  packen: "Wartet auf vollständige Materialzuordnung.",
   probedruck: "Wartet auf das Packen.",
   druck: "Wartet auf die Freigabe des aktuellen Probedrucks durch den Kunden.",
-  versand: "Kann nach dem Packen bearbeitet werden, auch während des Drucks.",
+  versand: "Versandbeauftragung und Übergabe werden nach dem Packen bestätigt.",
   rueckgabe: "Wartet auf die Übergabe an den Versanddienstleister.",
 }
 
@@ -83,10 +84,13 @@ export function QuoteOrderWorkflow({
   const legacyPaymentMail = events.some((event) => event.to_status === "angenommen" && event.mail_sent)
   const legacyPrintMail = events.some((event) => event.to_status === "bedruckt" && event.mail_sent)
   const legacyShippingMail = events.some((event) => ["versand_beauftragt", "versandt"].includes(event.to_status) && event.mail_sent)
+  const returnOpenQuantity = getOrderReturnOpenQuantity(warehousePanelProps.warehouseData.returnProgress)
   const state = getOrderWorkflow(quote, {
-    allocationComplete, invoiceSent: Boolean(invoiceReview?.sentAt), proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail,
+    allocationComplete, invoiceSent: Boolean(invoiceReview?.sentAt), proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail, returnOpenQuantity,
   })
-  const defaultStep = state.annahme === "declined" ? "annahme" : ORDER_STEPS.find(([id]) => ["ready", "waiting"].includes(state[id]))?.[0] ?? "anfrage"
+  const paymentBlocked = quote.status !== "paid" && Boolean(quote.payment_received_at)
+  const next = getOrderNextStep(state, paymentBlocked)
+  const defaultStep = state.annahme === "declined" ? "annahme" : next?.step ?? "anfrage"
   const [selected, setSelected] = useState<OrderStep | undefined>(initialStep)
   const router = useRouter()
   const [packingOpen, setPackingOpen] = useState(false)
@@ -94,17 +98,48 @@ export function QuoteOrderWorkflow({
   const [printing, setPrinting] = useState(false)
   const [packingError, setPackingError] = useState("")
   const step = selected ?? defaultStep
-  const label = ORDER_STEPS.find(([id]) => id === step)?.[1]
+  const stepIndex = ORDER_STEPS.findIndex(([id]) => id === step)
+  const navRef = useRef<HTMLElement>(null)
+  const selectedRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const rail = navRef.current
+    const selectedButton = selectedRef.current
+    if (!rail || !selectedButton) return
+    const railRect = rail.getBoundingClientRect()
+    const buttonRect = selectedButton.getBoundingClientRect()
+    if (buttonRect.left < railRect.left) rail.scrollLeft -= railRect.left - buttonRect.left
+    if (buttonRect.right > railRect.right) rail.scrollLeft += buttonRect.right - railRect.right
+  }, [step])
+  const label = ORDER_STEPS[stepIndex]?.[1]
   const status = state[step]
   const closed = Boolean(quote.archived_at) || ["expired", "rejected", "cancelled"].includes(quote.status)
   const editable = userCanAdmin && !closed
   const reached = (target: FulfillmentStatus) => reachedStatus(quote.fulfillment_status, target)
-  const advance = (expectedStep: FulfillmentStatus) => advanceFulfillmentStep(quote.id, { expectedStep, sendMail: false })
+  const advance = (expectedStep: FulfillmentStatus, skipPackingPrint = false) => advanceFulfillmentStep(quote.id, { expectedStep, skipPackingPrint, sendMail: false })
   const storedBooking = warehousePanelProps.warehouseData.primaryBooking
   const primaryBooking = storedBooking?.status === "STORNIERT" ? null : storedBooking
   const tracking = operations?.shippingTracking ?? quote.tracking_number
   const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
   const acceptedGross = getAcceptedGrossCents(quote.price_snapshot_json)
+  const nextBlocker = paymentBlocked ? "Bestandsbuchung offen." : next?.status === "waiting" ? "Wartet auf Kunden" :
+    next?.step === "vorbereitung" && !primaryBooking ? "Bestandsbuchung fehlt." :
+    next?.step === "vorbereitung" && !allocationComplete ? "Materialzuordnung offen." :
+    next?.step === "rueckgabe" && reached("ruecksendung_angekommen") && returnOpenQuantity !== 0
+      ? returnOpenQuantity === null ? "Rückgabepositionen prüfen." : `${returnOpenQuantity} Stück aus Rückgabe offen.`
+      : null
+  const canPrepare = editable && canPrepareOrderShipping(quote) && !operations?.shippingOrderedAt && !operations?.shippingMailSentAt
+  const latestEvent = events[events.length - 1]
+  const currentFulfillment = quote.fulfillment_status
+  const canReopen = editable && currentFulfillment && getOrderReopenTarget(currentFulfillment) &&
+    latestEvent?.to_status === currentFulfillment && !latestEvent.mail_sent && !latestEvent.mail_subject &&
+    (currentFulfillment !== "verpackt" || (!proof && !operations?.shippingOrderedAt && !operations?.shippingMailSentAt))
+  const printSkipped = reached("verpackt") && !quote.packing_docs_printed_at &&
+    [...events].reverse().find((event) => event.to_status === "verpackt")?.internal_note?.includes(PACKING_PRINT_SKIPPED_NOTE)
+
+  function showPackingPrint() {
+    setPackingError("")
+    setPackingOpen(true)
+  }
 
   function renderStep() {
     if (step === "anfrage") return <>
@@ -115,7 +150,9 @@ export function QuoteOrderWorkflow({
       </dl>
       {inquiry}
     </>
-    if (status === "blocked") return <p className="text-sm text-muted-foreground">{closed ? "Der Auftrag ist geschlossen." : PREREQUISITES[step]}</p>
+    if (status === "blocked" && !(step === "versand" && canPrepare)) {
+      return <p className="text-sm text-muted-foreground">{closed ? "Der Auftrag ist geschlossen." : PREREQUISITES[step]}</p>
+    }
     if (status === "skipped") return <p className="text-sm text-muted-foreground">
       {step === "probedruck" && quote.config_json.druck ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
     </p>
@@ -173,9 +210,11 @@ export function QuoteOrderWorkflow({
       case "rechnung":
         return quote.sevdesk_order_id
           ? <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id}
-              invoice={invoiceReview} editable={editable} recipient={leadEmail} agreedPrice={acceptedGross !== null} />
+              invoice={invoiceReview} editable={editable} recipient={leadEmail} agreedPrice={acceptedGross !== null}
+              canPrepareStripeInvoice={quote.stripe_uses_sevdesk_invoice === true && Boolean(quote.payment_received_at)} />
           : <p className="text-sm">Für den Abruf fehlt das verknüpfte sevdesk-Angebot.</p>
       case "geldeingang":
+        if (paymentBlocked) return <QuotePaymentWarehouseNotice quoteId={quote.id} error={quote.payment_booking_error} canManage={editable} />
         if (quote.status !== "paid") return editable
           ? <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={quote.stripe_payment_link_url} recordOnly embedded />
           : <p className="text-sm">Wartet auf Bestätigung des Geldeingangs.</p>
@@ -195,15 +234,29 @@ export function QuoteOrderWorkflow({
             : <QuoteWarehousePanel {...warehousePanelProps} embedded />}
           {editable && !reached("vorbereitet") && primaryBooking && <OrderStepAction action={() => advance(quote.fulfillment_status === null ? "angenommen" : "vorbereitet")}>Vorbereitung übernehmen</OrderStepAction>}
           {!closed && reached("vorbereitet") && allocationComplete && !quote.packing_docs_printed_at && <div className="flex justify-end">
-            <Button type="button" onClick={() => { setPackingError(""); setPackingOpen(true) }}>Lagerunterlagen öffnen</Button>
+            <Button type="button" onClick={showPackingPrint}>Lagerunterlagen öffnen</Button>
           </div>}
           {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
           {quote.packing_docs_printed_at && <p className="text-sm">Lagerunterlagen gedruckt am {formatDateTime(quote.packing_docs_printed_at)}.</p>}
+          {printSkipped && <p className="text-sm text-muted-foreground">Mit digitaler Packliste gepackt.</p>}
+          {canReopen && currentFulfillment === "vorbereitet" && <OrderStepAction variant="outline" action={() => reopenOrderFulfillmentStep(quote.id, currentFulfillment)}>
+            Vorbereitung erneut öffnen
+          </OrderStepAction>}
         </>
       case "packen":
         return <>
           <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
-          {editable && status !== "done" && <OrderStepAction action={() => advance("verpackt")}>Als gepackt bestätigen</OrderStepAction>}
+          {editable && status !== "done" && <>
+            {!quote.packing_docs_printed_at && <Button type="button" variant="outline" onClick={showPackingPrint}>Lagerunterlagen öffnen</Button>}
+            {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
+            <OrderStepAction action={() => advance("verpackt", !quote.packing_docs_printed_at)}>
+              {quote.packing_docs_printed_at ? "Als gepackt bestätigen" : "Ohne Ausdruck als gepackt bestätigen"}
+            </OrderStepAction>
+          </>}
+          {printSkipped && <p className="text-sm text-muted-foreground">Mit digitaler Packliste gepackt.</p>}
+          {canReopen && currentFulfillment === "verpackt" && <OrderStepAction variant="outline" action={() => reopenOrderFulfillmentStep(quote.id, currentFulfillment)}>
+            Packen erneut öffnen
+          </OrderStepAction>}
         </>
       case "probedruck":
         return <OrderProofStep key={proof?.id ?? "new"} quoteId={quote.id} customer={leadEmail} proof={proof} editable={editable && !reached("bedruckt")} />
@@ -220,18 +273,21 @@ export function QuoteOrderWorkflow({
           {editable && <OrderStepAction action={() => advance("bedruckt")}>Seriendruck abschließen</OrderStepAction>}
         </>
       case "versand":
-        return <OrderShippingStep key={`${carrier}:${tracking}`} quoteId={quote.id} customer={leadEmail}
+        return <OrderShippingStep key={`${carrier}:${tracking}:${operations?.pickupDate}`} quoteId={quote.id} customer={leadEmail}
           operations={operations} carrier={carrier} tracking={tracking}
           ordered={Boolean(operations?.shippingOrderedAt) || reached("versand_beauftragt")}
           handedOver={reached("versandt")} readyToHandOver={!quote.config_json.druck || reached("bedruckt")}
-          mailed={Boolean(operations?.shippingMailSentAt) || legacyShippingMail} editable={editable} />
+          mailed={Boolean(operations?.shippingMailSentAt) || legacyShippingMail} editable={editable} canOrder={reached("verpackt")} />
       case "rueckgabe":
         return <>
           {reached("ruecksendung_angekommen") ? <p className="text-sm">Rücksendung eingegangen. Prüfe Vollständigkeit und Zustand und buche das Material zurück.</p>
             : <p className="text-sm">Bestätige die Rücksendung, sobald das Paket angekommen ist.</p>}
           {reached("ruecksendung_angekommen") && <QuoteWarehousePanel {...warehousePanelProps} embedded section="return" />}
-          {editable && status !== "done" && (reached("ruecksendung_angekommen")
-            ? <OrderStepAction disabled={!quote.return_booking_id} action={() => advance("zurueckgepackt")}>Rückgabe abschließen</OrderStepAction>
+          {reached("ruecksendung_angekommen") && returnOpenQuantity !== 0 && <p className="text-sm text-muted-foreground">
+            {returnOpenQuantity === null ? "Bitte die Rückgabepositionen der Mietbuchung prüfen." : `Noch offene Rückgabemenge: ${returnOpenQuantity}.`}
+          </p>}
+          {editable && !reached("zurueckgepackt") && (reached("ruecksendung_angekommen")
+            ? <OrderStepAction disabled={returnOpenQuantity !== 0} action={() => advance("zurueckgepackt")}>Rückgabe abschließen</OrderStepAction>
             : <OrderStepAction action={() => advance("ruecksendung_angekommen")}>Eingang bestätigen</OrderStepAction>)}
         </>
     }
@@ -239,13 +295,26 @@ export function QuoteOrderWorkflow({
 
   return (
     <Card>
-      <CardHeader>
-        <nav aria-label="Schritte der Auftragsabwicklung" className="overflow-x-auto pb-2">
+      <CardHeader className="gap-4">
+        {(next || canPrepare) && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
+          {next && <div>
+            <p className="text-xs font-medium text-muted-foreground">Nächster Schritt</p>
+            <p className="font-semibold">{next.label}</p>
+            {nextBlocker && <p className="text-sm text-muted-foreground">{nextBlocker}</p>}
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            {next && next.step !== step && <Button type="button" size="sm" variant="outline" onClick={() => setSelected(undefined)}>Zum nächsten Schritt</Button>}
+            {canPrepare && step !== "versand" && <Button type="button" size="sm" variant="outline" onClick={() => setSelected("versand")}>
+              <Truck className="h-4 w-4" aria-hidden="true" /> Versand vorbereiten
+            </Button>}
+          </div>
+        </div>}
+        <nav ref={navRef} aria-label="Schritte der Auftragsabwicklung" className="overflow-x-auto pb-2">
           <ol className="flex min-w-max gap-1">
             {ORDER_STEPS.map(([id, title]) => {
               const { Icon, color, label: statusLabel } = STEP_STATUS[state[id]]
               return <li key={id}>
-                <button type="button" aria-current={step === id ? "step" : undefined}
+                <button ref={step === id ? selectedRef : undefined} type="button" aria-current={next?.step === id ? "step" : undefined} aria-pressed={step === id}
                   aria-label={`${title}, ${statusLabel}`} onClick={() => setSelected(id)}
                   className={cn("flex w-20 flex-col items-center gap-2 rounded-md p-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-primary sm:w-24",
                     step === id ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/50")}>
@@ -261,7 +330,13 @@ export function QuoteOrderWorkflow({
         <section className="space-y-4 border-t pt-5" aria-labelledby="selected-order-step">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="selected-order-step" className="text-xl font-semibold">{label}</h2>
-            <Badge variant="outline" className={STEP_STATUS[status].color}>{STEP_STATUS[status].label}</Badge>
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className={STEP_STATUS[status].color}>{step === "versand" && canPrepare && status === "blocked" ? "Vorbereitung möglich" : STEP_STATUS[status].label}</Badge>
+              <Button type="button" variant="outline" size="icon" aria-label="Vorherigen Schritt ansehen" disabled={stepIndex <= 0}
+                onClick={() => setSelected(ORDER_STEPS[stepIndex - 1]?.[0])}><ArrowLeft className="h-4 w-4" aria-hidden="true" /></Button>
+              <Button type="button" variant="outline" size="icon" aria-label="Folgenden Schritt ansehen" disabled={stepIndex >= ORDER_STEPS.length - 1}
+                onClick={() => setSelected(ORDER_STEPS[stepIndex + 1]?.[0])}><ArrowRight className="h-4 w-4" aria-hidden="true" /></Button>
+            </div>
           </div>
           <div key={step} className="space-y-4">{renderStep()}</div>
         </section>

@@ -1,8 +1,9 @@
 import "server-only"
 
-import { getBookingById, getRemainingRentalAmounts } from "@/lib/actions/bookings"
+import { getBookingById, getRentalReturnProgress } from "@/lib/actions/bookings"
 import type { QuoteStationInfo } from "@/lib/actions/quote-warehouse"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
+import { orderHasReturn } from "@/lib/konfigurator/order-workflow"
 import type { BookingWithRelations } from "@/lib/types"
 
 export function getQuoteStationInfo(config: QuoteConfig): QuoteStationInfo | null {
@@ -16,22 +17,17 @@ export function getQuoteStationInfo(config: QuoteConfig): QuoteStationInfo | nul
 }
 
 export async function getQuoteWarehouseSummary(quote: QuoteRequest) {
-  const [primaryBooking, returnBooking, remaining] = await Promise.all([
+  const returnRequired = orderHasReturn(quote.config_json)
+  const [primaryBooking, returnProgress] = await Promise.all([
     quote.booking_id ? getBookingById(quote.booking_id) : null,
-    quote.return_booking_id ? getBookingById(quote.return_booking_id) : null,
-    quote.booking_id && quote.config_json.modus === "miete"
-      ? getRemainingRentalAmounts(quote.booking_id)
-      : [],
+    quote.booking_id && returnRequired ? getRentalReturnProgress(quote.booking_id) : null,
   ])
-  return {
-    primaryBooking,
-    returnBooking,
-    remainingByGroup: Object.fromEntries(remaining),
-    stationInfo: getQuoteStationInfo(quote.config_json),
-  }
+  return { primaryBooking, returnProgress, returnRequired, stationInfo: getQuoteStationInfo(quote.config_json) }
 }
 
-export function getQuoteAllocationReadiness(quote: QuoteRequest, booking: BookingWithRelations | null) {
+type AllocationItem = Pick<BookingWithRelations["items"][number], "base_id" | "anzahl_basen" | "anzahl" | "group_id" | "batch_id">
+
+export function getQuoteAllocationReadiness(quote: Pick<QuoteRequest, "config_json">, booking: { items: AllocationItem[] } | null) {
   const station = quote.config_json.station?.toLowerCase()
   const baseComplete = !station || station === "keine" || Boolean(
     booking?.items.some((item) => item.base_id != null && (item.anzahl_basen ?? item.anzahl ?? 0) >= 1),

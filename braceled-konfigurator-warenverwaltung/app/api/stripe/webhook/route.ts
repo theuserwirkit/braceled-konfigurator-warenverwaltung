@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server"
 import { constructStripeEvent } from "@/lib/konfigurator/stripe"
+import { readStripeCheckoutPayment } from "@/lib/konfigurator/quote-payment"
 import { processPaidQuote } from "@/lib/quotes-internal"
 
 export const dynamic = "force-dynamic"
@@ -20,18 +21,20 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "Invalid signature" }, { status: 400 })
   }
 
-  if (event.type === "checkout.session.completed") {
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
     const session = event.data.object
     const quoteId = session.metadata?.quote_request_id
 
-    if (quoteId) {
+    if (quoteId && /^\d+$/.test(quoteId) && Number.isSafeInteger(Number(quoteId)) && Number(quoteId) > 0) {
       try {
-        const result = await processPaidQuote(Number(quoteId), event.id)
+        const payment = readStripeCheckoutPayment(session, event.created)
+        if (!payment) return Response.json({ received: true })
+        const result = await processPaidQuote(Number(quoteId), event.id, payment)
         if (result.alreadyProcessed) {
           return Response.json({ received: true })
         }
         if (result.success === false) {
-          // Finalize fehlgeschlagen: event_id wurde nicht persisted → Stripe soll retryen.
+          // Bei einem Lagerfehler bleibt der Zahlungseingang gespeichert und Stripe kann erneut zustellen.
           console.error(`Stripe webhook: processPaidQuote failed for quote #${quoteId}:`, result.error)
           return Response.json({ error: "Processing failed" }, { status: 500 })
         }

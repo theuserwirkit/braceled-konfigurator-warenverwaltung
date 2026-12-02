@@ -240,6 +240,7 @@ export function QuoteFulfillmentWorkflow({
     setError(null)
     try {
       const result = await advanceFulfillmentStep(quote.id, {
+        expectedStep: next,
         comment,
         internalNote,
         trackingNumber: trackingRequired ? trackingNumber : undefined,

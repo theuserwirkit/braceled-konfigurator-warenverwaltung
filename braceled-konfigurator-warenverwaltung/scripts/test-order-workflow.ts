@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { getOrderWorkflow, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
+import { canPrepareOrderShipping, getOrderNextStep, getOrderReopenTarget, getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
 import { getAcceptedGrossCents, parseAcceptedGrossPrice } from "../lib/konfigurator/offer-acceptance-price"
 import type { QuoteRequest } from "../lib/konfigurator/types"
 
@@ -27,6 +27,21 @@ assert.equal(invoice.annahme, "done")
 assert.equal(invoice.rechnung, "ready")
 assert.equal(invoice.geldeingang, "blocked")
 assert.equal(getOrderWorkflow(accepted, { ...facts, invoiceSent: true }).geldeingang, "ready")
+assert.equal(canPrepareOrderShipping(offer), true)
+assert.equal(canPrepareOrderShipping({ ...offer, archived_at: now }), false)
+assert.equal(canPrepareOrderShipping({ ...offer, fulfillment_status: "versand_beauftragt" }), false)
+assert.equal(getOrderWorkflow({ ...offer, stripe_uses_sevdesk_invoice: true, offer_payment_mode: "stripe" }, facts).rechnung, "blocked")
+const received = getOrderWorkflow({ ...accepted, stripe_uses_sevdesk_invoice: true, offer_payment_mode: "stripe", payment_received_at: now }, facts)
+assert.equal(received.rechnung, "ready")
+assert.deepEqual(getOrderNextStep(received, true), { step: "geldeingang", label: "Bezahlt · Lager klären", status: "ready" })
+
+const prepared = { ...accepted, status: "paid", fulfillment_status: "vorbereitet", packing_docs_printed_at: null } as const
+assert.equal(getOrderWorkflow(prepared, { ...facts, allocationComplete: true }).packen, "ready")
+assert.equal(getOrderWorkflow(prepared, facts).packen, "blocked")
+assert.equal(getOrderReopenTarget("vorbereitet"), "angenommen")
+assert.equal(getOrderReopenTarget("verpackt"), "vorbereitet")
+assert.equal(getOrderReopenTarget("bedruckt"), null)
+assert.equal(getOrderReopenTarget("versandt"), null)
 
 const packed = { ...accepted, status: "paid", fulfillment_status: "verpackt" } as const
 const beforeProof = getOrderWorkflow(packed, facts)
@@ -41,6 +56,8 @@ const operations: OrderOperations = {
   shippingOrderedAt: now, shippingMailSentAt: now, paymentMailSentAt: now,
   shippingCarrier: null, shippingTracking: null, pickupDate: null, printMailSentAt: null,
 }
+const draft = { ...operations, shippingOrderedAt: null, shippingMailSentAt: null, shippingCarrier: "DHL", shippingTracking: "TEST" } as const
+assert.equal(getOrderWorkflow(prepared, { ...facts, operations: draft }).versand, "blocked")
 const parallel = getOrderWorkflow(packed, { ...facts, operations, proof: { ...proof, approvedAt: now } })
 assert.equal(parallel.probedruck, "done")
 assert.equal(parallel.druck, "ready")
@@ -49,6 +66,15 @@ const delivered = getOrderWorkflow({ ...packed, fulfillment_status: "versandt" }
 assert.equal(delivered.versand, "done")
 assert.equal(delivered.probedruck, "skipped")
 assert.equal(delivered.rueckgabe, "skipped")
+const rented = {
+  ...packed, fulfillment_status: "zurueckgepackt", return_booking_id: 1,
+  config_json: { ...packed.config_json, station: "pro" },
+} as const
+assert.equal(getOrderReturnOpenQuantity(null), null)
+assert.equal(getOrderReturnOpenQuantity({ positions: [] }), null)
+assert.equal(getOrderReturnOpenQuantity({ positions: [{ open: 0 }, { open: 2 }] }), 2)
+assert.equal(getOrderWorkflow(rented, { ...facts, operations, returnOpenQuantity: 2 }).rueckgabe, "ready")
+assert.equal(getOrderWorkflow(rented, { ...facts, operations, returnOpenQuantity: 0 }).rueckgabe, "done")
 assert.equal(getOrderWorkflow({ ...packed, archived_at: now }, facts).versand, "blocked")
 const declined = getOrderWorkflow({ ...offer, status: "cancelled", rejection_reason: "Termin abgesagt" }, facts)
 assert.equal(declined.annahme, "declined")

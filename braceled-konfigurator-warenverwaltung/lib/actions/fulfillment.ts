@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { requireRole } from "@/lib/auth"
 import { getLeadById } from "@/lib/actions/leads-internal"
+import { readRentalReturnProgress } from "@/lib/actions/rental-stock-internal"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { getEmailTemplateByKey } from "@/lib/konfigurator/email-template-store"
 import {
@@ -22,7 +23,8 @@ import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister
 import { validateWarehouseForFulfillmentStep } from "@/lib/actions/quote-warehouse"
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, VersandDienstleister } from "@/lib/konfigurator/types"
-import { getPrintProof } from "@/lib/konfigurator/order-operations"
+import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
+import { getOrderReopenTarget, getOrderReturnOpenQuantity, orderHasReturn, PACKING_PRINT_SKIPPED_NOTE } from "@/lib/konfigurator/order-workflow"
 import { asIsoString } from "@/lib/utils/date"
 
 function mapEventRow(row: Record<string, unknown>): QuoteFulfillmentEvent {
@@ -48,7 +50,7 @@ export async function listFulfillmentEvents(quoteId: number): Promise<QuoteFulfi
   const rows = await sql`
     SELECT * FROM quote_fulfillment_events
     WHERE quote_id = ${quoteId}
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, id ASC
   `
   return rows.map((row) => mapEventRow(row))
 }
@@ -56,7 +58,8 @@ export async function listFulfillmentEvents(quoteId: number): Promise<QuoteFulfi
 export async function advanceFulfillmentStep(
   quoteId: number,
   input: {
-    expectedStep?: FulfillmentStatus
+    expectedStep: FulfillmentStatus
+    skipPackingPrint?: boolean
     comment?: string
     internalNote?: string
     trackingNumber?: string
@@ -89,17 +92,24 @@ export async function advanceFulfillmentStep(
         return { success: false, error: "Kein weiterer Schritt verfügbar" }
       }
 
-      if (input.expectedStep && input.expectedStep !== next) {
+      if (input.expectedStep !== next) {
         return { success: false, error: "Der Auftrag wurde inzwischen geändert. Bitte neu laden." }
       }
-      if (next === "verpackt" && !quote.packing_docs_printed_at) {
-        return { success: false, error: "Bitte zuerst die Lagerunterlagen drucken und bestätigen." }
+      const packingPrintSkipped = next === "verpackt" && !quote.packing_docs_printed_at
+      if (packingPrintSkipped && input.skipPackingPrint !== true) {
+        return { success: false, error: "Bitte Lagerunterlagen bestätigen oder mit der digitalen Packliste fortfahren." }
       }
       if (next === "bedruckt" && !(await getPrintProof(quoteId, query))?.approvedAt) {
         return { success: false, error: "Die Freigabe für den aktuellen Probedruck fehlt." }
       }
-      if (next === "zurueckgepackt" && !quote.return_booking_id) {
-        return { success: false, error: "Bitte zuerst die Rückgabe ins Lager buchen." }
+      if (next === "ruecksendung_angekommen" || next === "zurueckgepackt") {
+        if (!orderHasReturn(quote.config_json)) return { success: false, error: "Dieser Auftrag hat keine Rückgabepflicht." }
+        if (next === "zurueckgepackt") {
+          const progress = quote.booking_id == null ? null : (await readRentalReturnProgress([quote.booking_id], query)).get(quote.booking_id) ?? null
+          if (getOrderReturnOpenQuantity(progress) !== 0) {
+            return { success: false, error: "Bitte alle offenen Rückgabepositionen je Charge und Basis ins Lager buchen." }
+          }
+        }
       }
 
       if (next === "versand_beauftragt") {
@@ -117,11 +127,8 @@ export async function advanceFulfillmentStep(
       const versandDienstleister =
         input.versandDienstleister || quote.versand_dienstleister || null
 
-      const lead = await getLeadById(quote.lead_id)
-      if (!lead) return { success: false, error: "Lead nicht gefunden" }
-
       const templateKey = fulfillmentTemplateKey(next)
-      const template = await getEmailTemplateByKey(templateKey)
+      const template = input.sendMail === false ? null : await getEmailTemplateByKey(templateKey)
       const shouldSend = input.sendMail ?? template?.send_by_default ?? false
 
       const extraVars = {
@@ -133,6 +140,8 @@ export async function advanceFulfillmentStep(
       let mailSubject: string | null = null
 
       if (shouldSend && (template || (input.mailSubject?.trim() && input.mailBody?.trim()))) {
+        const lead = await getLeadById(quote.lead_id)
+        if (!lead) return { success: false, error: "Lead nicht gefunden" }
         const vars = buildQuoteTemplateVars(quote, lead.email, extraVars)
         const rendered = await sendFulfillmentStepEmail({
           email: lead.email,
@@ -168,7 +177,8 @@ export async function advanceFulfillmentStep(
           quote_id, from_status, to_status, comment, internal_note, tracking_number, versand_dienstleister,
           mail_sent, mail_subject, created_by
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'admin')
-      `, [quoteId, fromStatus, next, input.comment?.trim() || null, input.internalNote?.trim() || null,
+      `, [quoteId, fromStatus, next, input.comment?.trim() || null,
+        [input.internalNote?.trim(), packingPrintSkipped ? PACKING_PRINT_SKIPPED_NOTE : null].filter(Boolean).join("\n") || null,
         input.trackingNumber?.trim() || null, versandDienstleister, mailSent, mailSubject])
       return { success: true }
     })
@@ -178,6 +188,41 @@ export async function advanceFulfillmentStep(
     return { success: true }
   } catch (error) {
     return { success: false, error: toSafeErrorMessage(error, "advanceFulfillmentStep") }
+  }
+}
+
+export async function reopenOrderFulfillmentStep(quoteId: number, expectedStatus: FulfillmentStatus): Promise<{ success: boolean; error?: string }> {
+  try {
+    await requireRole(["ADMIN"])
+    const target = getOrderReopenTarget(expectedStatus)
+    if (!target) return { success: false, error: "Dieser Schritt kann nicht zurückgesetzt werden." }
+    const result = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.status !== "paid" || quote.archived_at || quote.fulfillment_status !== expectedStatus) {
+        return { success: false, error: "Der Auftrag wurde geändert. Bitte neu laden." }
+      }
+      const [[latest], operations, proof] = await Promise.all([
+        query(`SELECT to_status, mail_sent, mail_subject FROM quote_fulfillment_events
+          WHERE quote_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, [quoteId]),
+        expectedStatus === "verpackt" ? getOrderOperations(quoteId, query) : null,
+        expectedStatus === "verpackt" ? getPrintProof(quoteId, query) : null,
+      ])
+      if (!latest || latest.to_status !== expectedStatus || latest.mail_sent || latest.mail_subject ||
+          proof || operations?.shippingOrderedAt || operations?.shippingMailSentAt) {
+        return { success: false, error: "Dieser Schritt kann wegen bereits gestarteter Folgearbeit oder Kundenkommunikation nicht zurückgesetzt werden." }
+      }
+      await query("UPDATE quote_requests SET fulfillment_status = $2, updated_at = NOW() WHERE id = $1", [quoteId, target])
+      await query(`INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, internal_note, created_by)
+        VALUES ($1, $2, $3, 'Interner Bearbeitungsschritt zurückgesetzt.', 'admin')`, [quoteId, expectedStatus, target])
+      return { success: true }
+    })
+    if (result.success) {
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath("/warenverwaltung/auftraege")
+    }
+    return result
+  } catch (error) {
+    return { success: false, error: toSafeErrorMessage(error, "reopenOrderFulfillmentStep") }
   }
 }
 
@@ -210,25 +255,6 @@ export async function getFulfillmentTemplateDefaults(toStatus: FulfillmentStatus
   return template ? { sendByDefault: template.send_by_default } : { sendByDefault: false }
 }
 
-export async function setReturnBookingId(
-  quoteId: number,
-  returnBookingId: number,
-): Promise<void> {
-  await requireRole(["ADMIN"])
-  const sql = getDb()
-  const updated = await sql`
-    UPDATE quote_requests AS q SET return_booking_id = b.id, updated_at = NOW()
-    FROM bookings AS b
-    WHERE q.id = ${quoteId} AND q.status = 'paid' AND q.archived_at IS NULL
-      AND q.fulfillment_status IN ('ruecksendung_angekommen', 'zurueckgepackt') AND q.return_booking_id IS NULL
-      AND b.id = ${returnBookingId} AND b.booking_type = 'MIETE_RUECKGABE'
-      AND b.reference_rental_id = q.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
-    RETURNING q.id
-  `
-  if (!updated.length) throw new Error("Die Rückgabebuchung konnte diesem Auftrag nicht zugeordnet werden.")
-  revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-}
-
 export async function getFulfillmentProgress(quoteId: number) {
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) return null
@@ -251,50 +277,20 @@ export async function completeFulfillmentWithoutReturn(
   }
 
   try {
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (quote.status !== "paid") {
-      return { success: false, error: "Fulfillment nur nach Zahlung möglich" }
-    }
-    if (!canCompleteWithoutReturn(quote.fulfillment_status)) {
-      return {
-        success: false,
-        error: "Ohne Rücksendung erst ab Status „Versandt“ möglich",
+    const result = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.status !== "paid" || quote.archived_at || orderHasReturn(quote.config_json) ||
+          !canCompleteWithoutReturn(quote.fulfillment_status)) {
+        return { success: false, error: "Ein direkter Abschluss ist nach Versand für aktive Aufträge ohne Rückgabepflicht möglich." }
       }
-    }
-
-    const toStatus: FulfillmentStatus = "zurueckgepackt"
-    const fromStatus = quote.fulfillment_status
-    const note =
-      input?.internalNote?.trim() ||
-      "Vorgang ohne Rücksendung abgeschlossen (z. B. Kauf ohne Rückgabe)."
-
-    const sql = getDb()
-    await sql`
-      UPDATE quote_requests SET
-        fulfillment_status = ${toStatus},
-        updated_at = NOW()
-      WHERE id = ${quoteId}
-    `
-
-    await sql`
-      INSERT INTO quote_fulfillment_events (
-        quote_id, from_status, to_status, comment, internal_note, tracking_number, versand_dienstleister,
-        mail_sent, mail_subject, created_by
-      ) VALUES (
-        ${quoteId},
-        ${fromStatus},
-        ${toStatus},
-        null,
-        ${note},
-        null,
-        null,
-        false,
-        null,
-        'admin'
-      )
-    `
-
+      await query("UPDATE quote_requests SET fulfillment_status = 'zurueckgepackt', updated_at = NOW() WHERE id = $1", [quoteId])
+      await query(`INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, internal_note, created_by)
+        VALUES ($1, $2, 'zurueckgepackt', $3, 'admin')`, [
+        quoteId, quote.fulfillment_status, input?.internalNote?.trim() || "Auftrag ohne Rückgabepflicht abgeschlossen.",
+      ])
+      return { success: true }
+    })
+    if (!result.success) return result
     revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
     revalidatePath("/warenverwaltung/auftraege")
     return { success: true }

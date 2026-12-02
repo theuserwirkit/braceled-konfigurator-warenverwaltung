@@ -9,10 +9,10 @@ import { X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
 interface BookingModalProps {
-  groups: Array<{ id: number; name: string }>
-  batches: BatchRow[]
-  customers: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
-  bases: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
+  groups?: Array<{ id: number; name: string }>
+  batches?: BatchRow[]
+  customers?: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
+  bases?: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
   inventoryLots?: Array<Record<string, unknown>>
   openRentals?: Array<Record<string, unknown>>
   prefilledBooking?: BookingWithRelations | null
@@ -22,11 +22,13 @@ interface BookingModalProps {
   onClose?: () => void
 }
 
+const emptyOptions: never[] = []
+
 export function BookingModal({
-  groups,
-  batches,
-  customers,
-  bases,
+  groups = emptyOptions,
+  batches = emptyOptions,
+  customers = emptyOptions,
+  bases = emptyOptions,
   prefilledBooking,
   prefilledBookingType,
   dialogTitle,

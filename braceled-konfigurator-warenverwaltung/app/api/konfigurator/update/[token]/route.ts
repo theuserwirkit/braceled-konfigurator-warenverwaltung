@@ -61,7 +61,7 @@ export async function POST(
   if (!quote) {
     return Response.json({ error: "Anfrage nicht gefunden" }, { status: 404 })
   }
-  if (!canCustomerEditQuoteStatus(quote.status)) {
+  if (quote.payment_received_at || !canCustomerEditQuoteStatus(quote.status)) {
     return Response.json(
       { error: "Änderung in diesem Status nicht möglich" },
       { status: 409 },

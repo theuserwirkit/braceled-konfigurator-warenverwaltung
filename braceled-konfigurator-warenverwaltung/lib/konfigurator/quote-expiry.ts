@@ -10,6 +10,7 @@ export async function expireStaleQuotes(): Promise<{ expired: number; stripeErro
     FROM quote_requests
     WHERE status IN ('approved', 'payment_pending')
       AND expires_at <= NOW()
+      AND payment_received_at IS NULL
       AND stripe_checkout_session_id IS NOT NULL
   `
 
@@ -31,6 +32,7 @@ export async function expireStaleQuotes(): Promise<{ expired: number; stripeErro
       SELECT id, booking_id
       FROM quote_requests
       WHERE status IN ('submitted', 'approved', 'payment_pending') AND expires_at <= NOW()
+        AND payment_received_at IS NULL
         AND (stripe_checkout_session_id IS NULL OR stripe_checkout_session_id = ANY(${closedSessions}::text[]))
       FOR UPDATE SKIP LOCKED
     ), expired AS (

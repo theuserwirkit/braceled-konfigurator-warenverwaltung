@@ -13,11 +13,11 @@ function assert(c: unknown, m: string) {
 const n8n = src("lib/actions/n8n-api.ts")
 assert(/kanalanzahl\?:\s*number/.test(n8n), "N8nBookingRequest muss kanalanzahl haben")
 assert(
-  /resolveGroupsForProduct\(produkt,\s*kanalanzahl\)/.test(n8n),
+  /resolveGroupsForProduct\(produkt,\s*kanalanzahl(?:,\s*transactionQuery)?\)/.test(n8n),
   "findBestAllocation muss resolveGroupsForProduct mit kanalanzahl rufen",
 )
 assert(
-  /findBestAllocation\(produkt,\s*menge,\s*ausgabe,\s*rueckgabe,\s*kanalanzahl\)/.test(n8n),
+  /findBestAllocation\(produkt,\s*menge,\s*ausgabe,\s*rueckgabe,\s*kanalanzahl,\s*transactionQuery\)/.test(n8n),
   "findBestAllocation Signatur inkl. kanalanzahl",
 )
 
@@ -29,8 +29,9 @@ assert(
 
 const quotes = src("lib/quotes-internal.ts")
 assert(
-  /checkProductAvailability\(\{[\s\S]*kanalanzahl/.test(quotes),
-  "revalidateAvailability muss kanalanzahl übergeben",
+  /revalidateAvailability\([\s\S]*reserveQuoteStock\(quote.id\)/.test(quotes) &&
+    /createQuoteHoldBooking\(quoteId, config, quote.email, query\)/.test(hold),
+  "Freigabe muss die zentrale Reservierung mit Produktkonfiguration nutzen",
 )
 
 console.log("OK – kanalanzahl wiring contracts")

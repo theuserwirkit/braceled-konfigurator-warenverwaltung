@@ -17,6 +17,7 @@ import {
   cancelQuoteRequest,
   createQuoteWithHold,
   finalizeQuoteAsPaid,
+  retryStripeWarehouse,
   finalizeOutstandingSaleBooking,
   getQuoteByIdInternal,
   mapQuoteRow,
@@ -28,10 +29,6 @@ import {
   hasAngebotAccess,
 } from "@/lib/konfigurator/angebot-access"
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
-import {
-  compareFulfillmentUrgency,
-  isFulfillmentWorkOpen,
-} from "@/lib/konfigurator/fulfillment-timing"
 import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
 import { formatDate } from "@/lib/utils/date"
 
@@ -40,6 +37,7 @@ export type { ExternalQuoteInput }
 export type QuoteListFilters = {
   status?: QuoteStatus | "active" | "fulfillment_open"
   source?: QuoteSource
+  search?: string
   /** true = nur archivierte; false/undefined = nur aktive (nicht archiviert) */
   archived?: boolean
 }
@@ -47,6 +45,7 @@ export type QuoteListFilters = {
 export type QuoteListOptions = {
   tableView?: boolean
   limit?: number
+  offset?: number
 }
 
 const ACTIVE_QUOTE_STATUSES: QuoteStatus[] = ["submitted", "payment_pending", "approved"]
@@ -115,7 +114,8 @@ export async function getQuoteByPublicToken(token: string): Promise<QuoteRequest
     LIMIT 1
   `
   if (!rows.length) return null
-  return mapQuoteRow(rows[0])
+  const { payment_booking_error: _paymentError, stripe_uses_sevdesk_invoice: _invoiceOwner, ...publicRow } = rows[0]
+  return mapQuoteRow(publicRow)
 }
 
 export async function getPublicFulfillmentEvents(publicToken: string) {
@@ -169,12 +169,14 @@ export async function listQuoteRequests(
           : null
   const safeLimit = Math.min(Math.max(Math.floor(options?.limit ?? 100), 1), 500)
 
+  const offset = Number.isSafeInteger(options?.offset) ? Math.max(0, options?.offset ?? 0) : 0
+  const search = filters?.search?.trim().slice(0, 120).replace(/^#(?=\d+$)/, "") || null
+
   const rows = options?.tableView
     ? await sql`
       SELECT
         qr.id,
         qr.lead_id,
-        qr.public_token,
         jsonb_build_object(
           'produkt', qr.config_json->>'produkt',
           'modus', qr.config_json->>'modus',
@@ -192,7 +194,7 @@ export async function listQuoteRequests(
         qr.offer_email_sent_at,
         qr.sevdesk_sent_at,
         qr.offer_draft_rejected_at, qr.offer_pdf_changed_at,
-        qr.sevdesk_order_id,
+        qr.sevdesk_order_id, qr.sevdesk_order_number,
         qr.offer_pdf_filename,
         qr.booking_id,
         qr.rejection_reason,
@@ -201,6 +203,8 @@ export async function listQuoteRequests(
         qr.submitted_at,
         qr.approved_at,
         qr.paid_at,
+        qr.payment_received_at,
+        qr.stripe_uses_sevdesk_invoice,
         qr.expires_at,
         qr.cancelled_at,
         qr.fulfillment_status,
@@ -221,8 +225,12 @@ export async function listQuoteRequests(
           (${archivedOnly}::boolean AND qr.archived_at IS NOT NULL)
           OR (NOT ${archivedOnly}::boolean AND qr.archived_at IS NULL)
         )
-      ORDER BY qr.submitted_at DESC NULLS LAST, qr.created_at DESC
-      LIMIT ${safeLimit}
+        AND (${search}::text IS NULL OR strpos(lower(concat_ws(' ', qr.id, qr.booking_id, qr.sevdesk_order_number,
+          l.email, l.name, l.firma, qr.config_json->>'kontaktFirma', qr.config_json->>'kontaktName',
+          qr.config_json->>'produkt', qr.config_json->>'modus', replace(qr.price_snapshot_json->>'gesamt_netto', '.', ',')
+        )), lower(${search})) > 0)
+      ORDER BY qr.submitted_at DESC NULLS LAST, qr.created_at DESC, qr.id DESC
+      LIMIT ${safeLimit} OFFSET ${offset}
     `
     : await sql`
       SELECT qr.*, l.email AS lead_email
@@ -236,31 +244,15 @@ export async function listQuoteRequests(
           (${archivedOnly}::boolean AND qr.archived_at IS NOT NULL)
           OR (NOT ${archivedOnly}::boolean AND qr.archived_at IS NULL)
         )
-      ORDER BY qr.submitted_at DESC NULLS LAST, qr.created_at DESC
-      LIMIT ${safeLimit}
+        AND (${search}::text IS NULL OR strpos(lower(concat_ws(' ', qr.id, qr.booking_id, qr.sevdesk_order_number,
+          l.email, l.name, l.firma, qr.config_json->>'kontaktFirma', qr.config_json->>'kontaktName',
+          qr.config_json->>'produkt', qr.config_json->>'modus', replace(qr.price_snapshot_json->>'gesamt_netto', '.', ',')
+        )), lower(${search})) > 0)
+      ORDER BY qr.submitted_at DESC NULLS LAST, qr.created_at DESC, qr.id DESC
+      LIMIT ${safeLimit} OFFSET ${offset}
     `
 
   return rows.map((row) => mapQuoteRow(row))
-}
-
-export async function listPriorityFulfillmentOrders(limit = 3): Promise<QuoteRequest[]> {
-  await requireRole(["ADMIN", "EDITOR"])
-
-  const sql = getDb()
-  const rows = await sql`
-    SELECT qr.*, l.email AS lead_email
-    FROM quote_requests qr
-    JOIN leads l ON l.id = qr.lead_id
-    WHERE qr.status = 'paid'
-      AND qr.archived_at IS NULL
-      AND (qr.fulfillment_status IS NULL OR qr.fulfillment_status != 'zurueckgepackt')
-    ORDER BY qr.paid_at ASC NULLS LAST, qr.submitted_at ASC NULLS LAST
-    LIMIT 100
-  `
-
-  const open = rows.map((row) => mapQuoteRow(row)).filter(isFulfillmentWorkOpen)
-  open.sort(compareFulfillmentUrgency)
-  return open.slice(0, Math.max(1, Math.min(limit, 10)))
 }
 
 export async function getQuoteRequestStats(options?: {
@@ -328,6 +320,11 @@ export async function adminMarkQuotePaid(
 export async function adminFinalizeOutstandingSaleBooking(quoteId: number) {
   await requireRole(["ADMIN"])
   return finalizeOutstandingSaleBooking(quoteId)
+}
+
+export async function adminRetryStripeWarehouse(quoteId: number) {
+  await requireRole(["ADMIN"])
+  return retryStripeWarehouse(quoteId)
 }
 
 /** Soft-Archive: aus Liste ausblenden. Bei stornierbaren Status zusätzlich Hold freigeben + Storno-Mail. */

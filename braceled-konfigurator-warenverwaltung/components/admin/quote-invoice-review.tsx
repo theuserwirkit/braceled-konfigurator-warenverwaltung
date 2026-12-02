@@ -11,12 +11,13 @@ import { Button } from "@/components/ui/button"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { Input } from "@/components/ui/input"
 
-export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agreedPrice = false }: {
+export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agreedPrice = false, canPrepareStripeInvoice = false }: {
   quoteId: number
   invoice: InvoiceReview | null
   editable: boolean
   recipient: string
   agreedPrice?: boolean
+  canPrepareStripeInvoice?: boolean
 }) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
@@ -45,6 +46,7 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agre
       } else {
         setChooseInvoice(Boolean(result.chooseInvoice))
         setError(result.error ?? "Die Rechnungsaktion ist fehlgeschlagen.")
+        if (action.kind === "prepare") router.refresh()
       }
     } catch {
       setError("Die Verbindung wurde unterbrochen. Bitte versuche es erneut.")
@@ -58,8 +60,19 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agre
       {invoice?.number && <p className="text-sm font-medium">sevdesk-Rechnung {invoice.number}</p>}
       {editable && !hasPdf && !invoice?.sentAt && (
         <div className="space-y-3">
-          <p className="text-sm text-muted-foreground">Lege die Rechnung in sevdesk aus dem angenommenen Angebot an. Rufe sie anschließend hier ab.</p>
-          <div className="flex justify-end">
+          <p className="text-sm text-muted-foreground">
+            {canPrepareStripeInvoice
+              ? invoice?.creationStartedAt
+                ? "Die Anlage wurde angestoßen. Rufe die zugehörige Rechnung aus sevdesk ab."
+                : "Bereite die Rechnung aus dem bezahlten Angebot vor oder rufe einen bestehenden Beleg ab."
+              : "Lege die Rechnung in sevdesk aus dem angenommenen Angebot an. Rufe sie anschließend hier ab."}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            {canPrepareStripeInvoice && !invoice?.creationStartedAt && !chooseInvoice && (
+              <Button type="button" disabled={pending} onClick={() => void submit({ kind: "prepare" })}>
+                Rechnung in sevdesk vorbereiten
+              </Button>
+            )}
             <Button type="button" disabled={pending} onClick={() => void submit({ kind: "fetch", invoiceNumber: chooseInvoice ? invoiceNumber : undefined })}>
               Rechnung aus Sevdesk abrufen
             </Button>

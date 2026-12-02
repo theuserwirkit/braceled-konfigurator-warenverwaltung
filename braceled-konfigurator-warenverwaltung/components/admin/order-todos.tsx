@@ -5,6 +5,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import type { OrderTodo } from "@/lib/konfigurator/order-todos"
 
 const VISIBLE_TODOS = 6
+const OVERVIEW_TODOS = 3
+const PRIORITY_LABELS = { overdue: "Überfällig", due_today: "Heute fällig", due_soon: "Bald fällig" } as const
 
 function TodoLink({ todo }: { todo: OrderTodo }) {
   return (
@@ -12,21 +14,26 @@ function TodoLink({ todo }: { todo: OrderTodo }) {
       <div className="min-w-0 space-y-1">
         <p className="text-sm font-semibold">{todo.action}</p>
         <p className="truncate text-sm text-muted-foreground" title={todo.target}>{todo.target}</p>
-        {todo.date && <Badge variant={todo.urgent ? "destructive" : "outline"}>{todo.date}</Badge>}
+        {todo.date && <Badge variant={todo.priority === "overdue" || todo.priority === "due_today" ? "destructive" : "outline"}>
+          {todo.priority ? `${PRIORITY_LABELS[todo.priority]} · ${todo.date}` : todo.date}
+        </Badge>}
       </div>
       <ArrowRight className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     </Link>
   )
 }
 
-export function OrderTodos({ todos }: { todos: OrderTodo[] }) {
-  const next = todos.slice(0, VISIBLE_TODOS)
-  const more = todos.slice(VISIBLE_TODOS)
+export function OrderTodos({ todos, compact = false }: { todos: OrderTodo[]; compact?: boolean }) {
+  const next = todos.slice(0, compact ? OVERVIEW_TODOS : VISIBLE_TODOS)
+  const more = compact ? [] : todos.slice(VISIBLE_TODOS)
 
   return (
-    <Card>
-      <CardHeader>
+    <Card id="offene-to-dos" className="scroll-mt-24">
+      <CardHeader className={compact ? "flex flex-row flex-wrap items-center justify-between gap-2" : undefined}>
         <CardTitle className="flex items-center gap-2"><ListChecks className="size-5" aria-hidden="true" /> Offene To-dos</CardTitle>
+        {compact && <Link href="/warenverwaltung/auftraege#offene-to-dos" className="flex items-center gap-1 text-sm font-medium text-primary underline-offset-4 hover:underline">
+          Alle To-dos ansehen <ArrowRight className="size-4" aria-hidden="true" />
+        </Link>}
       </CardHeader>
       <CardContent>
         {!next.length ? (

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge"
 import { listOrderEmailIntakes } from "@/lib/konfigurator/email-offer-intake"
 import { getEmailIntakeAction, listOrderTodos } from "@/lib/konfigurator/order-todos"
 import { OrderTodos } from "@/components/admin/order-todos"
+import { RunOfferPreparationButton } from "@/components/admin/run-offer-preparation-button"
 import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
@@ -77,12 +78,13 @@ export default async function AuftraegePage({
     >
       {!showArchived && <div className="mb-6"><OrderTodos todos={todos} /></div>}
       {userCanAdmin && (
-        <div className="mb-4 flex">
+        <div className="mb-4 flex flex-wrap items-start gap-2">
           <Button asChild variant="outline">
             <Link href={EMAIL_OFFER_INBOX}>
               <Mail aria-hidden="true" /> E-Mail-Anfragen {!showArchived && <Badge variant="secondary">{openEmails} offene Rückfragen</Badge>}
             </Link>
           </Button>
+          {!showArchived && <RunOfferPreparationButton />}
         </div>
       )}
       <QuotesListPanel

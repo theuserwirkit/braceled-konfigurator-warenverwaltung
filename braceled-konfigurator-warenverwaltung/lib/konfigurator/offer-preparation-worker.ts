@@ -46,6 +46,12 @@ export function startOfferPreparation(id: string) {
   })
 }
 
+export async function runOfferPreparationBatch() {
+  const results = await Promise.allSettled(Array.from({ length: 3 }, () => runOfferPreparation()))
+  const jobs = results.map((result) => result.status === "fulfilled" ? result.value : "worker_error")
+  return { ok: !jobs.includes("worker_error"), jobs }
+}
+
 export async function runOfferPreparation(id?: string) {
   const sql = getDb()
   const token = randomUUID()

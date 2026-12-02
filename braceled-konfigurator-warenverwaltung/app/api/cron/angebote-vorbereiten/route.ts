@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto"
-import { runOfferPreparation } from "@/lib/konfigurator/offer-preparation-worker"
+import { runOfferPreparationBatch } from "@/lib/konfigurator/offer-preparation-worker"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 180
@@ -12,9 +12,7 @@ export async function GET(request: Request) {
     return Response.json({ error: "Unauthorized" }, { status: 401 })
   }
 
-  const results = await Promise.allSettled(Array.from({ length: 3 }, () => runOfferPreparation()))
-  const ok = results.every((result) => result.status === "fulfilled")
-  const jobs = results.map((result) => result.status === "fulfilled" ? result.value : "worker_error")
-  console.info("[cron:angebote-vorbereiten]", jobs)
-  return Response.json({ ok, jobs }, { status: ok ? 200 : 500 })
+  const result = await runOfferPreparationBatch()
+  console.info("[cron:angebote-vorbereiten]", result.jobs)
+  return Response.json(result, { status: result.ok ? 200 : 500 })
 }

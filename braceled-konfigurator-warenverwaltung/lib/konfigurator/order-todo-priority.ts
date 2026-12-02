@@ -1,10 +1,9 @@
-import { addWorkdays, formatDate, toBerlinDate } from "@/lib/utils/date"
+import { addDays, addWorkdays, formatDate, toBerlinDate } from "@/lib/utils/date"
 
-export type OrderTodoPriority = "overdue" | "due_today" | "due_soon" | "scheduled"
+export type OrderTodoPriority = "overdue" | "due_today" | "due_tomorrow" | "due_soon" | "scheduled"
 export type OrderTodoDeadline = {
   day: Date
   label: string
-  externalDate?: boolean
 }
 
 export type OrderTodo = {
@@ -24,9 +23,9 @@ export function orderTodoDay(value: string | Date | null | undefined) {
   return new Date(`${toBerlinDate(value)}T12:00:00`)
 }
 
-export function orderTodoDeadline(value: string | Date | null | undefined, label: string, externalDate = false) {
+export function orderTodoDeadline(value: string | Date | null | undefined, label: string) {
   const day = orderTodoDay(value)
-  return day ? { day, label, externalDate } : undefined
+  return day ? { day, label } : undefined
 }
 
 export function orderResponseDeadline(value: string | Date | null | undefined, label: string) {
@@ -45,13 +44,13 @@ export function orderTodoUrgency(deadline: OrderTodoDeadline | undefined, today:
   deadline?: string
 } {
   if (!deadline) return { priority: "scheduled", sortAt: Number.POSITIVE_INFINITY }
-  const { day, label, externalDate } = deadline
+  const { day, label } = deadline
   const priority = day < today ? "overdue" : day.getTime() === today.getTime() ? "due_today"
-    : externalDate && day <= addWorkdays(today, 2) ? "due_soon" : "scheduled"
+    : day <= addDays(today, 1) ? "due_tomorrow" : day <= addDays(today, 4) ? "due_soon" : "scheduled"
   return { priority, sortAt: day.getTime(), deadline: `${label} ${formatDate(day)}` }
 }
 
-const PRIORITY_ORDER = { overdue: 0, due_today: 1, due_soon: 2, scheduled: 3 } as const
+const PRIORITY_ORDER = { overdue: 0, due_today: 1, due_tomorrow: 2, due_soon: 3, scheduled: 4 } as const
 
 export function compareOrderTodos(
   a: OrderTodo & { sortAt: number; openedAt: number },

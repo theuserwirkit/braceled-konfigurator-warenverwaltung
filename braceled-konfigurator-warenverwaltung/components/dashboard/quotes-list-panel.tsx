@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useOrderTodos } from "@/components/admin/order-todo-feed"
-import { OrderTodoCustomerBadge, OrderTodoDeadlineBadge } from "@/components/admin/order-todo-indicators"
+import { OrderTaskBadge } from "@/components/admin/order-todo-indicators"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,22 +55,12 @@ const FILTER_STATUSES: (QuoteStatus | "all" | "active" | "fulfillment_open")[] =
 type EmailRow = OrderEmailIntake & { action: string | null }
 type OrderRow = { kind: "quote"; quote: QuoteRequest; date: string } | { kind: "email"; intake: EmailRow; date: string }
 
-function CustomerAction({ todo }: { todo?: OrderTodo }) {
-  if (!todo?.customerAction) return null
-  return (
-    <Link href={todo.href} className="block" onClick={(event) => event.stopPropagation()}>
-      <OrderTodoCustomerBadge todo={todo} />
-    </Link>
-  )
-}
-
 function NextStepCell({ todo, children }: { todo?: OrderTodo; children: ReactNode }) {
   return (
     <TableCell className="text-sm">
       {todo ? (
-        <Link href={todo.href} className="block min-w-36 space-y-1 hover:underline" onClick={(event) => event.stopPropagation()}>
-          <span className="block font-medium">{todo.action}</span>
-          <OrderTodoDeadlineBadge todo={todo} />
+        <Link href={todo.href} className="inline-block min-w-36 hover:underline" onClick={(event) => event.stopPropagation()}>
+          <OrderTaskBadge todo={todo} />
         </Link>
       ) : children}
     </TableCell>
@@ -172,9 +162,8 @@ export function QuotesListPanel({
     })
   }, [quotes, emailRows, search])
 
-  const { nextByOrder, customerByOrder, todoByEmail } = useMemo(() => {
+  const { nextByOrder, todoByEmail } = useMemo(() => {
     const nextByOrder = new Map<number, OrderTodo>()
-    const customerByOrder = new Map<number, OrderTodo>()
     const todoByEmail = new Map<string, OrderTodo>()
     for (const todo of todos) {
       if (todo.orderId == null) {
@@ -182,9 +171,8 @@ export function QuotesListPanel({
         continue
       }
       if (!nextByOrder.has(todo.orderId)) nextByOrder.set(todo.orderId, todo)
-      if (todo.customerAction && !customerByOrder.has(todo.orderId)) customerByOrder.set(todo.orderId, todo)
     }
-    return { nextByOrder, customerByOrder, todoByEmail }
+    return { nextByOrder, todoByEmail }
   }, [todos])
 
   return (
@@ -354,9 +342,8 @@ export function QuotesListPanel({
                             </span>
                           </TableCell>
                           <TableCell>{product || "Produkt offen"}{config.menge && ` · ${config.menge.toLocaleString("de-DE")} Stück`}</TableCell>
-                          <TableCell className="space-y-1">
+                          <TableCell>
                             <Badge variant="secondary">E-Mailanfrage</Badge>
-                            <CustomerAction todo={todo} />
                           </TableCell>
                           <TableCell>–</TableCell>
                           <NextStepCell todo={todo}>{intake.action || (intake.status === "preparing" ? "Import läuft" : "–")}</NextStepCell>
@@ -389,11 +376,10 @@ export function QuotesListPanel({
                         <TableCell>
                           {q.config_json.produkt} ({q.config_json.modus})
                         </TableCell>
-                        <TableCell className="space-y-1">
+                        <TableCell>
                           <Badge variant={statusBadgeVariant(q.status)}>
                             {q.payment_received_at && q.status !== "paid" ? "Bezahlt · Lager klären" : getQuoteStatusLabel(q)}
                           </Badge>
-                          <CustomerAction todo={customerByOrder.get(q.id)} />
                         </TableCell>
                         <TableCell>
                           {q.fulfillment_status ? (

@@ -10,13 +10,22 @@ const response = orderResponseDeadline("2026-12-04T20:00:00Z", "Antwort bis")
 
 assert.equal(orderTodoDay("2026-12-03T23:10:00Z")?.getTime(), friday.getTime())
 assert.equal(response?.day.getTime(), monday.getTime())
-assert.equal(orderTodoUrgency(response, friday).priority, "scheduled", "Neue Kundenaktion bleibt am Eingangstag grün")
+assert.equal(orderTodoUrgency(response, friday).priority, "due_soon", "Restfrist zählt in Kalendertagen")
 assert.equal(orderTodoUrgency(response, monday).priority, "due_today")
 assert.equal(orderTodoUrgency(response, orderTodoDay("2026-12-08")!).priority, "overdue")
-assert.equal(orderTodoUrgency(orderTodoDeadline("2026-12-08", "Versand spätestens", true), friday).priority, "due_soon")
-assert.equal(orderTodoUrgency(orderTodoDeadline("2026-12-09", "Versand spätestens", true), friday).priority, "scheduled")
 
-const earlierPickup = orderTodoDeadline("2026-12-04", "Abholung am", true)
+for (const [deadline, expected] of [
+  ["2026-12-05", "due_tomorrow"],
+  ["2026-12-06", "due_soon"],
+  ["2026-12-08", "due_soon"],
+  ["2026-12-09", "scheduled"],
+  ["2026-12-18", "scheduled"],
+] as const) {
+  assert.equal(orderTodoUrgency(orderTodoDeadline(deadline, "Versand spätestens"), friday).priority, expected)
+}
+assert.equal(orderTodoUrgency(undefined, friday).priority, "scheduled")
+
+const earlierPickup = orderTodoDeadline("2026-12-04", "Abholung am")
 assert.equal(firstOrderDeadline(response, earlierPickup), earlierPickup, "Fixer Versandtermin zieht die Reaktionsfrist vor")
 assert.equal(orderTodoUrgency(earlierPickup, monday).priority, "overdue")
 
@@ -25,7 +34,7 @@ const todo = (href: string, orderId?: number, priority: OrderTodo["priority"] = 
 })
 const queue = [
   todo("D", 4), todo("B", 2, "due_today"), todo("A", 1, "overdue"),
-  todo("A-more", 1, "overdue"), todo("C", 3, "due_soon"),
+  todo("A-more", 1, "overdue"), todo("C", 3, "due_tomorrow"), todo("D-soon", 4, "due_soon"),
   { ...todo("New inquiry", 5, "overdue", false), customerAction: "Kundenanfrage" },
 ].sort(compareOrderTodos)
 assert.deepEqual(topCommissionedOrderTodos(queue).map(({ href }) => href), ["A", "B", "C"])

@@ -134,12 +134,12 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
     const paymentAt = quote.payment_received_at || quote.paid_at
     const customerPaid = Boolean(quote.payment_received_at || (quote.paid_at && quote.payment_method === "stripe"))
     const editAt = asIsoString(row.customer_edit_at)
-    const pickup = orderTodoDeadline(row.pickup_date, "Abholung am", true)
+    const pickup = orderTodoDeadline(row.pickup_date, "Abholung am")
     const dispatch = quote.status === "paid" || config.von ? getVersandDeadlineForPacking(quote) : null
     // Shipping helpers return a date-only value represented as local noon.
-    const shippingDeadline = firstOrderDeadline(pickup, dispatch ? { day: dispatch, label: "Versand spätestens", externalDate: true } : undefined)
-    const returnDeadline = orderTodoDeadline(asIsoString(row.return_due_at), "Rückgabe bis", true) ??
-      (config.von ? orderTodoDeadline(getFulfillmentDueDate(quote), "Rückgabe bis", true) : undefined)
+    const shippingDeadline = firstOrderDeadline(pickup, dispatch ? { day: dispatch, label: "Versand spätestens" } : undefined)
+    const returnDeadline = orderTodoDeadline(asIsoString(row.return_due_at), "Rückgabe bis") ??
+      (config.von ? orderTodoDeadline(getFulfillmentDueDate(quote), "Rückgabe bis") : undefined)
     const offerResponseAt = editAt || quote.submitted_at || quote.created_at
     const paymentStep = quote.status !== "paid" || state.rechnung !== "ready" || !quote.stripe_uses_sevdesk_invoice
       ? "geldeingang" : "rechnung"

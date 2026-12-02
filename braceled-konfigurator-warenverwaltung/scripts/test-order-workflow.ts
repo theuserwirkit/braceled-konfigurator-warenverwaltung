@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { canPrepareOrderShipping, getOrderNextStep, getOrderReopenTarget, getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
+import { canPrepareOrderShipping, getOrderNextStep, getOrderReopenTarget, getOrderReturnOpenQuantity, getOrderWorkflow, orderHasReturn, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
+import { getNextFulfillmentStep } from "../lib/konfigurator/fulfillment-status"
 import { getAcceptedGrossCents, parseAcceptedGrossPrice } from "../lib/konfigurator/offer-acceptance-price"
 import { getQuoteStatusLabel } from "../lib/konfigurator/quote-status"
 import type { QuoteRequest } from "../lib/konfigurator/types"
@@ -72,6 +73,13 @@ const delivered = getOrderWorkflow({ ...packed, fulfillment_status: "versandt" }
 assert.equal(delivered.versand, "done")
 assert.equal(delivered.probedruck, "skipped")
 assert.equal(delivered.rueckgabe, "skipped")
+const sale = { ...packed.config_json, station: "keine", stationModus: "miete" }
+assert.equal(getNextFulfillmentStep("versand_beauftragt", false, orderHasReturn(sale)), "versandt")
+assert.equal(getNextFulfillmentStep("versandt", false, orderHasReturn(sale)), null)
+assert.equal(getNextFulfillmentStep("ruecksendung_angekommen", false, orderHasReturn(sale)), null)
+assert.equal(getNextFulfillmentStep("versandt", false, orderHasReturn({ ...sale, station: "eco" })), "ruecksendung_angekommen")
+assert.equal(getNextFulfillmentStep("versandt", false, orderHasReturn({ ...sale, station: "pro" })), "ruecksendung_angekommen")
+assert.equal(getNextFulfillmentStep("versandt", false, orderHasReturn({ ...sale, modus: "miete" })), "ruecksendung_angekommen")
 const rented = {
   ...packed, fulfillment_status: "zurueckgepackt", return_booking_id: 1,
   config_json: { ...packed.config_json, station: "pro" },

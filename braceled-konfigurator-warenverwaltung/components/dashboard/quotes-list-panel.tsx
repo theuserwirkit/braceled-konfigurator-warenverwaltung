@@ -32,6 +32,7 @@ import {
   FULFILLMENT_STATUS_LABELS,
   getNextFulfillmentStep,
 } from "@/lib/konfigurator/fulfillment-status"
+import { orderHasReturn } from "@/lib/konfigurator/order-workflow"
 import { formatDate } from "@/lib/utils/date"
 import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { PRODUCT_OPTIONS } from "@/lib/konfigurator/product-info"
@@ -357,9 +358,10 @@ export function QuotesListPanel({
                     const q = row.quote
                     const price = q.price_snapshot_json as { gesamt_netto?: number }
                     const hasDruck = Boolean(q.config_json.druck)
+                    const returnRequired = orderHasReturn(q.config_json)
                     const nextStep =
                       q.status === "paid"
-                        ? getNextFulfillmentStep(q.fulfillment_status, hasDruck)
+                        ? getNextFulfillmentStep(q.fulfillment_status, hasDruck, returnRequired)
                         : null
                     const detailHref = `${basePath}/${q.id}`
                     return (
@@ -384,7 +386,9 @@ export function QuotesListPanel({
                         <TableCell>
                           {q.fulfillment_status ? (
                             <Badge variant="outline">
-                              {FULFILLMENT_STATUS_LABELS[q.fulfillment_status]}
+                              {q.fulfillment_status === "zurueckgepackt" && !returnRequired
+                                ? "Abgeschlossen"
+                                : FULFILLMENT_STATUS_LABELS[q.fulfillment_status]}
                             </Badge>
                           ) : (
                             "–"

@@ -35,12 +35,15 @@ export function getActiveFulfillmentSteps(hasDruck: boolean): FulfillmentStatus[
 export function getNextFulfillmentStep(
   current: FulfillmentStatus | null | undefined,
   hasDruck: boolean,
+  returnRequired = true,
 ): FulfillmentStatus | null {
   const steps = getActiveFulfillmentSteps(hasDruck)
   if (!current) return steps[0] ?? null
   const idx = steps.indexOf(current)
   if (idx < 0 || idx >= steps.length - 1) return null
-  return steps[idx + 1]
+  const next = steps[idx + 1]
+  if (!returnRequired && (next === "ruecksendung_angekommen" || next === "zurueckgepackt")) return null
+  return next
 }
 
 export function isFulfillmentComplete(

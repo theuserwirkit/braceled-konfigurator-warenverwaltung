@@ -183,6 +183,8 @@ export async function listQuoteRequests(
         jsonb_build_object(
           'produkt', qr.config_json->>'produkt',
           'modus', qr.config_json->>'modus',
+          'station', qr.config_json->>'station',
+          'stationModus', qr.config_json->>'stationModus',
           'druck', COALESCE((qr.config_json->>'druck')::boolean, false),
           'kontaktFirma', qr.config_json->>'kontaktFirma',
           'kontaktName', qr.config_json->>'kontaktName'

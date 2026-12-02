@@ -5,12 +5,28 @@
       "schedule": "*/15 * * * *"
     },
     {
-      "path": "/api/cron/angebote-vorbereiten",
-      "schedule": "* * * * *"
-    },
-    {
       "path": "/api/cron/inventur",
       "schedule": "15 0 1 * *"
     }
-  ]
+  ],
+  "schedules": {
+    "angebote-vorbereiten-werktags": {
+      "schedule": "*/3 8-17 * * 1-5",
+      "timezone": "Europe/Berlin",
+      "path": "/api/cron/angebote-vorbereiten",
+      "requestMethod": "GET"
+    },
+    "angebote-vorbereiten-nachts": {
+      "schedule": "0 0-7,18-23 * * 1-5",
+      "timezone": "Europe/Berlin",
+      "path": "/api/cron/angebote-vorbereiten",
+      "requestMethod": "GET"
+    },
+    "angebote-vorbereiten-wochenende": {
+      "schedule": "0 * * * 0,6",
+      "timezone": "Europe/Berlin",
+      "path": "/api/cron/angebote-vorbereiten",
+      "requestMethod": "GET"
+    }
+  }
 }

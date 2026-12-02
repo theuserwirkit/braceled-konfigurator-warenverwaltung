@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server"
 import { unauthorizedResponse, verifyApiKey } from "@/lib/api-auth"
 import { checkN8nApiRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 import { forwardedEmailSchema } from "@/lib/konfigurator/email-offer-intake"
+import { recoverForwardedEmailFields } from "@/lib/konfigurator/forwarded-email-fields"
 
 import { enqueueEmailImport } from "@/lib/konfigurator/offer-preparation-jobs"
 import { startOfferPreparation } from "@/lib/konfigurator/offer-preparation-worker"
@@ -20,7 +21,9 @@ export async function POST(request: NextRequest) {
       { status: 400 })
   }
 
-  const result = await enqueueEmailImport(input.data)
+  const { email, sourceText, config, review } = input.data
+  const recovered = recoverForwardedEmailFields(config, email, sourceText, review)
+  const result = await enqueueEmailImport({ ...input.data, config: recovered.config, review: recovered.reasons })
   if (result.status === "preparing") {
     if (result.jobId) startOfferPreparation(result.jobId)
     return Response.json({ status: result.status }, { status: 202 })

@@ -76,7 +76,7 @@ function parseForward(message, settings) {
   const fingerprint = (parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex")
   const review = (reason) => ({
     fingerprint: fingerprint(["forward", fallback]), email: null, subject: outerSubject,
-    body: "", sourceText: source.trim().slice(0, 80_000), review: [reason],
+    body: lines.join("\n").trim().slice(0, 40_000), sourceText: source.trim().slice(0, 80_000), review: [reason],
   })
   if (fromIndex < 0) return review("Die Originalnachricht mit Absender ist in der Weiterleitung nicht erkennbar.")
 

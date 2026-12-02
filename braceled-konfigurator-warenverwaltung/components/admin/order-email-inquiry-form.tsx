@@ -4,6 +4,7 @@ import { requireRole } from "@/lib/auth"
 import { type getEmailOfferIntake, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
+import { recoverForwardedEmailFields } from "@/lib/konfigurator/forwarded-email-fields"
 import { getManualOfferConfigurationError } from "@/lib/konfigurator/manual-offer"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
@@ -17,8 +18,11 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
   fingerprint: string
 }) {
   const subject = intake.subject || "E-Mail ohne Betreff"
-  const config = intake.extracted_config
-  const source = <EmailOfferSource source={intake.source_text} fields={config} email={intake.customer_email} />
+  const { config, suggestedEmail, reasons } = recoverForwardedEmailFields(
+    intake.extracted_config, intake.customer_email, intake.source_text, intake.reasons,
+  )
+  const email = intake.customer_email ?? suggestedEmail ?? null
+  const source = <EmailOfferSource source={intake.source_text} fields={config} email={email} />
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
   const reviseModes = EMAIL_OFFER_MODES.filter((mode) =>
     intake.offers.some((offer) => offer.modus === mode && offer.revisable && offer.revise_pending))
@@ -42,9 +46,9 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
     <Card>
       <CardHeader><CardTitle>Rückfragen</CardTitle></CardHeader>
       <CardContent className="grid gap-3">
-        {intake.reasons.length > 0 && (
+        {reasons.length > 0 && (
           <ul className="list-disc space-y-1 pl-4 text-sm">
-            {intake.reasons.map((reason, index) => <li key={index}>{reason}</li>)}
+            {reasons.map((reason) => <li key={reason}>{reason}</li>)}
           </ul>
         )}
         {replyTo && <Button asChild size="sm" variant="outline"><a href={replyTo}><Mail /> Rückfrage im Mailprogramm öffnen</a></Button>}
@@ -61,7 +65,7 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
     stripeConfigured={isStripeConfigured()}
     configurationError={getManualOfferConfigurationError()}
     emailReview={{
-      fingerprint, extracted: config, email: intake.customer_email, subject, saved, availableModes, reviseModes,
+      fingerprint, extracted: config, email, subject, saved, availableModes, reviseModes,
       offers: <EmailOfferDrafts offers={intake.offers} />,
       source,
       questions,

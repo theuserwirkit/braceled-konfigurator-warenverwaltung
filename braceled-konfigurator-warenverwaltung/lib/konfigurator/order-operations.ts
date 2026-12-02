@@ -16,6 +16,7 @@ export async function getOrderOperations(id: number, query: TxQuery = getDb().qu
     shippingMailSentAt: asIsoString(row.shipping_mail_sent_at),
     printMailSentAt: asIsoString(row.print_mail_sent_at),
     paymentMailSentAt: asIsoString(row.payment_mail_sent_at),
+    packingChecks: row.packing_checks ?? {},
   }
 }
 

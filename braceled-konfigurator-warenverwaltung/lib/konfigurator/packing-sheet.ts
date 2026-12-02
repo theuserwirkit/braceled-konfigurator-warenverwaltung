@@ -144,6 +144,14 @@ export type PackingEventChecklistItem = {
   anmerkung: string | null
 }
 
+export const PACKING_DOCUMENTS = [
+  { value: "labels", label: "Tüten-Labels" },
+  { value: "checkliste", label: "Checkliste" },
+  { value: "uebersicht", label: "Übersicht" },
+] as const
+
+export type PackingDocument = typeof PACKING_DOCUMENTS[number]["value"]
+
 export type PackingSheetData = {
   quoteId: number
   kunde: string

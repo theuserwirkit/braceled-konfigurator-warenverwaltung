@@ -5,13 +5,14 @@ import { Package, Printer, Check, Loader2 } from "lucide-react"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
-import { buildPackingSheetData, type PackingSheetData, type PackingSheetQuote } from "@/lib/konfigurator/packing-sheet"
+import { PACKING_DOCUMENTS, buildPackingSheetData, type PackingDocument, type PackingSheetData, type PackingSheetQuote } from "@/lib/konfigurator/packing-sheet"
 import type { QuoteFulfillmentEvent } from "@/lib/konfigurator/types"
 import type { BookingWithRelations } from "@/lib/types"
 import { QuoteBagLabels } from "@/components/print/quote-bag-labels"
@@ -36,22 +37,15 @@ type QuotePackingPrintModalProps = {
   triggerVariant?: "default" | "outline" | "ghost"
   onConfirmPrint?: () => void
   confirmingPrint?: boolean
+  initialDocument?: PackingDocument
 }
-
-const PRINT_TABS = [
-  { value: "labels", label: "Tüten-Labels" },
-  { value: "checkliste", label: "Checkliste" },
-  { value: "uebersicht", label: "Übersicht" },
-] as const
-
-type PrintTab = (typeof PRINT_TABS)[number]["value"]
 
 function PrintTabPanel({
   tab,
   data,
   quoteId,
 }: {
-  tab: PrintTab
+  tab: PackingDocument
   data: PackingSheetData
   quoteId: number
 }) {
@@ -91,6 +85,7 @@ export function QuotePackingPrintModal({
   triggerVariant = "outline",
   onConfirmPrint,
   confirmingPrint = false,
+  initialDocument = "checkliste",
 }: QuotePackingPrintModalProps) {
   const [internalOpen, setInternalOpen] = useState(false)
   const isControlled = controlledOpen !== undefined
@@ -105,12 +100,13 @@ export function QuotePackingPrintModal({
   const data = open && quote ? buildPackingSheetData(quote, { primaryBooking }, events) : packingSheetData
 
   const dialogBody = (
-    <DialogContent className="flex max-h-[92vh] w-[min(100vw-2rem,42rem)] flex-col gap-4 overflow-y-auto sm:max-w-2xl">
+    <DialogContent className="flex max-h-[92dvh] w-[min(100vw-2rem,42rem)] flex-col gap-4 overflow-y-auto sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <Package className="h-5 w-5" />
           Lagerunterlagen drucken
         </DialogTitle>
+        <DialogDescription>Labels auf A6, Checkliste auf A4. Skalierung 100 %.</DialogDescription>
       </DialogHeader>
 
       {!allocationReady && (
@@ -126,20 +122,16 @@ export function QuotePackingPrintModal({
         </p>
       ) : (
         <>
-          <p className="text-sm text-muted-foreground">
-            Labels: Thermodrucker A6 (105 × 148 mm). Checkliste: A4. Skalierung 100 %.
-          </p>
-
-          <Tabs defaultValue="checkliste">
+          <Tabs defaultValue={initialDocument}>
             <TabsList className="w-full">
-              {PRINT_TABS.map((tab) => (
+              {PACKING_DOCUMENTS.map((tab) => (
                 <TabsTrigger key={tab.value} value={tab.value} className="flex-1 text-xs sm:text-sm">
                   {tab.label}
                 </TabsTrigger>
               ))}
             </TabsList>
 
-            {PRINT_TABS.map((tab) => (
+            {PACKING_DOCUMENTS.map((tab) => (
               <TabsContent key={tab.value} value={tab.value} className="mt-4">
                 <PrintTabPanel tab={tab.value} data={data} quoteId={quoteId} />
               </TabsContent>

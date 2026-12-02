@@ -36,11 +36,11 @@ export function QuoteWarehouseModal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-w-6xl max-h-[90vh] overflow-hidden flex flex-col border-0 shadow-2xl p-0"
+        className="flex max-h-[90dvh] flex-col overflow-hidden border-0 p-0 shadow-2xl sm:max-w-6xl"
         showCloseButton={false}
       >
-        <DialogHeader className="pb-6 bg-gradient-to-r from-wristlink-navy via-wristlink-purple to-wristlink-cyan px-8 pt-6 rounded-t-lg relative">
-          <DialogTitle className="text-2xl font-bold text-white">
+        <DialogHeader className="relative rounded-t-lg bg-gradient-to-r from-wristlink-navy via-wristlink-purple to-wristlink-cyan py-4 pl-4 pr-14 text-left sm:py-6 sm:pl-8">
+          <DialogTitle className="text-xl font-bold text-white sm:text-2xl">
             {mode === "reservation" ? "Lagerreservierung prüfen" : "Material zuweisen"} · Auftrag #{quoteId}
           </DialogTitle>
           <DialogDescription className="text-white/80">
@@ -58,7 +58,7 @@ export function QuoteWarehouseModal({
             <span className="sr-only">Schließen</span>
           </Button>
         </DialogHeader>
-        <div className="overflow-y-auto flex-1 px-8 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8">
           {options ? (
             <QuoteWarehouseAllocationForm
               quoteId={quoteId}

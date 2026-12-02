@@ -40,6 +40,38 @@ export async function previewOrderProofMail(quoteId: number) {
   }
 }
 
+export async function saveOrderPackingCheck(quoteId: number, item: string, checked: boolean) {
+  const error = "Der Packlistenpunkt konnte nicht gespeichert werden."
+  if (!Number.isSafeInteger(quoteId) || quoteId <= 0 ||
+      typeof item !== "string" || !item || item.length > 20000 || typeof checked !== "boolean") {
+    return { success: false, error }
+  }
+  try {
+    await requireRole(["ADMIN"])
+    const saved = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.status !== "paid" || quote.archived_at ||
+          quote.fulfillment_status !== "vorbereitet") return false
+
+      await query(`
+        INSERT INTO quote_order_operations (quote_id, packing_checks)
+        VALUES ($1, CASE WHEN $3::boolean THEN jsonb_build_object($2::text, true) ELSE '{}'::jsonb END)
+        ON CONFLICT (quote_id) DO UPDATE SET packing_checks = CASE WHEN $3::boolean
+          THEN quote_order_operations.packing_checks || EXCLUDED.packing_checks
+          ELSE quote_order_operations.packing_checks - $2::text
+        END
+      `, [quoteId, item, checked])
+      return true
+    })
+    if (!saved) return { success: false, error: "Die Packliste ist nicht mehr bearbeitbar. Bitte lade den Auftrag neu." }
+    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+    return { success: true }
+  } catch (cause) {
+    console.error("Packlistenpunkt konnte nicht gespeichert werden", quoteId, cause instanceof Error ? cause.name : "unknown")
+    return { success: false, error }
+  }
+}
+
 export async function updateOrderOperations(quoteId: number, action: OperationAction): Promise<{ success: boolean; error?: string }> {
   try {
     await requireRole(["ADMIN"])

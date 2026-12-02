@@ -26,6 +26,7 @@ import { buildOrderContext } from "@/lib/konfigurator/order-context"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { grossCents, type InvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
+import { PACKING_DOCUMENTS, type PackingDocument } from "@/lib/konfigurator/packing-sheet"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatDateTime } from "@/lib/utils/date"
@@ -93,7 +94,7 @@ export function QuoteOrderWorkflow({
   const defaultStep = state.annahme === "declined" ? "annahme" : next?.step ?? "anfrage"
   const [selected, setSelected] = useState<OrderStep | undefined>(initialStep)
   const router = useRouter()
-  const [packingOpen, setPackingOpen] = useState(false)
+  const [packingDocument, setPackingDocument] = useState<PackingDocument | null>(null)
   const [reservationOpen, setReservationOpen] = useState(false)
   const [printing, setPrinting] = useState(false)
   const [packingError, setPackingError] = useState("")
@@ -138,7 +139,32 @@ export function QuoteOrderWorkflow({
 
   function showPackingPrint() {
     setPackingError("")
-    setPackingOpen(true)
+    setPackingDocument("checkliste")
+  }
+
+  const packingDocsPrinted = Boolean(quote.packing_docs_printed_at)
+  const canConfirmPrint = editable && !packingDocsPrinted
+  const canReserve = !closed && ["submitted", "approved", "payment_pending"].includes(quote.status)
+  const warehouse = <QuoteWarehousePanel {...warehousePanelProps}
+    warehouseData={{ ...warehousePanelProps.warehouseData, primaryBooking }}
+    embedded canChangeAllocation={!closed} />
+
+  function renderReservation() {
+    if (!primaryBooking && !canReserve) return null
+    return (
+      <div className="space-y-3 rounded-md border p-3 sm:p-4">
+        <h3 className="font-medium">Lagerreservierung</h3>
+        {primaryBooking ? <>
+          <p className="text-sm">Buchung #{primaryBooking.id} · {quote.config_json.menge} Bänder
+            {quote.expires_at && <> · gültig bis {formatDateTime(quote.expires_at)}</>}
+          </p>
+          {warehouse}
+        </> : <>
+          <p className="text-sm text-muted-foreground">Die Lagerreservierung für {quote.config_json.menge} Bänder ist offen.</p>
+          <Button type="button" onClick={() => setReservationOpen(true)}>Lagerreservierung prüfen</Button>
+        </>}
+      </div>
+    )
   }
 
   function renderStep() {
@@ -153,29 +179,17 @@ export function QuoteOrderWorkflow({
     if (status === "blocked" && !(step === "versand" && canPrepare)) {
       return <p className="text-sm text-muted-foreground">{closed ? "Der Auftrag ist geschlossen." : PREREQUISITES[step]}</p>
     }
-    if (status === "skipped") return <p className="text-sm text-muted-foreground">
-      {step === "probedruck" && quote.config_json.druck ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
-    </p>
+    if (status === "skipped") return <>
+      <p className="text-sm text-muted-foreground">
+        {step === "probedruck" && quote.config_json.druck ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
+      </p>
+      {step === "annahme" && renderReservation()}
+    </>
 
     switch (step) {
       case "angebot":
         return <>
-          {primaryBooking ? <>
-            <p className="text-sm">Lagerreservierung #{primaryBooking.id} · {quote.config_json.menge} Bänder
-              {quote.expires_at && <> · gültig bis {formatDateTime(quote.expires_at)}</>}
-            </p>
-            {editable && quote.status === "submitted" && <details className="rounded-md border p-3">
-              <summary className="cursor-pointer text-sm font-medium">Materialzuordnung prüfen oder ändern</summary>
-              <div className="mt-3"><QuoteWarehousePanel {...warehousePanelProps} embedded /></div>
-            </details>}
-          </> : !closed && ["submitted", "approved", "payment_pending"].includes(quote.status) && (
-            <>
-              <p className="text-sm text-muted-foreground">Für diesen Entwurf fehlt eine Lagerreservierung.</p>
-              <div className="flex justify-end">
-                <Button type="button" onClick={() => setReservationOpen(true)}>Lagerreservierung prüfen</Button>
-              </div>
-            </>
-          )}
+          {renderReservation()}
           {approvalHistory}
           {editable && (offerReview || (quote.status === "submitted" && <QuoteApprovalActions quoteId={quote.id}
             status={quote.status} source={quote.source} forwardedEmail={isForwardedEmailReference(quote.external_ref)}
@@ -198,12 +212,14 @@ export function QuoteOrderWorkflow({
             {quote.sevdesk_order_number && ` ${quote.sevdesk_order_number}`} angenommen am {formatDateTime(quote.accepted_at)}.
           </p>
           {acceptedGross !== null && <p className="text-sm">Vereinbarter Gesamtpreis brutto <strong>{formatEur(acceptedGross / 100)}</strong></p>}
+          {renderReservation()}
         </>
         return <>
           <p className="text-sm">
             {quote.offer_payment_mode && "Der Kunde kann online annehmen. "}
             Eine bereits erhaltene Zusage oder Absage kannst du hier erfassen.
           </p>
+          {renderReservation()}
           {editable && canRecordStaffOfferDecision(quote) && <OfferDecision quoteId={quote.id}
             offerGrossCents={grossCents(quote.price_snapshot_json.gesamt_brutto)} stripe={quote.offer_payment_mode === "stripe"} />}
         </>
@@ -231,13 +247,19 @@ export function QuoteOrderWorkflow({
         return <>
           {!primaryBooking && quote.config_json.modus === "kauf"
             ? <QuoteStockBooking quoteId={quote.id} canManage={editable} />
-            : <QuoteWarehousePanel {...warehousePanelProps} embedded />}
+            : warehouse}
           {editable && !reached("vorbereitet") && primaryBooking && <OrderStepAction action={() => advance(quote.fulfillment_status === null ? "angenommen" : "vorbereitet")}>Vorbereitung übernehmen</OrderStepAction>}
-          {!closed && reached("vorbereitet") && allocationComplete && !quote.packing_docs_printed_at && <div className="flex justify-end">
+          {!closed && reached("vorbereitet") && allocationComplete && !packingDocsPrinted && <div className="flex justify-end">
             <Button type="button" onClick={showPackingPrint}>Lagerunterlagen öffnen</Button>
           </div>}
           {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
-          {quote.packing_docs_printed_at && <p className="text-sm">Lagerunterlagen gedruckt am {formatDateTime(quote.packing_docs_printed_at)}.</p>}
+          {packingDocsPrinted && <div className="space-y-2">
+            <p className="text-sm">Lagerunterlagen gedruckt am {formatDateTime(quote.packing_docs_printed_at)}.</p>
+            <div className="grid gap-2 sm:flex sm:flex-wrap" aria-label="Gedruckte Lagerunterlagen">
+              {PACKING_DOCUMENTS.map(({ value, label }) => <Button key={value} type="button" variant="outline"
+                onClick={() => setPackingDocument(value)}>{label} öffnen</Button>)}
+            </div>
+          </div>}
           {printSkipped && <p className="text-sm text-muted-foreground">Mit digitaler Packliste gepackt.</p>}
           {canReopen && currentFulfillment === "vorbereitet" && <OrderStepAction variant="outline" action={() => reopenOrderFulfillmentStep(quote.id, currentFulfillment)}>
             Vorbereitung erneut öffnen
@@ -245,14 +267,13 @@ export function QuoteOrderWorkflow({
         </>
       case "packen":
         return <>
-          <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
-          {editable && status !== "done" && <>
-            {!quote.packing_docs_printed_at && <Button type="button" variant="outline" onClick={showPackingPrint}>Lagerunterlagen öffnen</Button>}
-            {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
-            <OrderStepAction action={() => advance("verpackt", !quote.packing_docs_printed_at)}>
-              {quote.packing_docs_printed_at ? "Als gepackt bestätigen" : "Ohne Ausdruck als gepackt bestätigen"}
-            </OrderStepAction>
-          </>}
+          <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events}
+            checkedItems={operations?.packingChecks}
+            onComplete={editable && status !== "done" ? () => advance("verpackt", !packingDocsPrinted) : undefined}
+            completionLabel={packingDocsPrinted ? "Als gepackt bestätigen" : "Ohne Ausdruck als gepackt bestätigen"} />
+          {editable && status !== "done" && !packingDocsPrinted &&
+            <Button type="button" variant="outline" onClick={showPackingPrint}>Lagerunterlagen öffnen</Button>}
+          {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
           {printSkipped && <p className="text-sm text-muted-foreground">Mit digitaler Packliste gepackt.</p>}
           {canReopen && currentFulfillment === "verpackt" && <OrderStepAction variant="outline" action={() => reopenOrderFulfillmentStep(quote.id, currentFulfillment)}>
             Packen erneut öffnen
@@ -342,11 +363,12 @@ export function QuoteOrderWorkflow({
         </section>
       </CardContent>
       {reservationOpen && <QuoteWarehouseModal quoteId={quote.id} open={reservationOpen} onOpenChange={setReservationOpen} mode="reservation" />}
-      {packingOpen && <QuotePackingPrintModal quoteId={quote.id} quoteStatus={quote.status} canPrint
+      {packingDocument && <QuotePackingPrintModal quoteId={quote.id} quoteStatus={quote.status} canPrint
         allocationReady={allocationComplete} quote={quote} primaryBooking={primaryBooking} events={events}
-        open={packingOpen} onOpenChange={setPackingOpen} showTrigger={false}
+        open onOpenChange={(open) => { if (!open) setPackingDocument(null) }} showTrigger={false}
+        initialDocument={packingDocument}
         confirmingPrint={printing}
-        onConfirmPrint={async () => {
+        onConfirmPrint={canConfirmPrint ? async () => {
           setPrinting(true)
           try {
             const result = await confirmPackingDocsPrinted(quote.id)
@@ -356,9 +378,9 @@ export function QuoteOrderWorkflow({
             setPackingError("Lagerunterlagen konnten nicht bestätigt werden.")
           } finally {
             setPrinting(false)
-            setPackingOpen(false)
+            setPackingDocument(null)
           }
-        }} />}
+        } : undefined} />}
     </Card>
   )
 }

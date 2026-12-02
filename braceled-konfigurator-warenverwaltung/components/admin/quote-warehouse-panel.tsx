@@ -74,6 +74,7 @@ export interface QuoteWarehousePanelProps {
   }
   variant?: "reference" | "workflow"
   embedded?: boolean
+  canChangeAllocation?: boolean
   section?: "return"
 }
 
@@ -98,15 +99,17 @@ function PrimaryBookingSection({
   quoteStatus,
   booking,
   variant = "reference",
+  canChangeAllocation = true,
 }: {
   quoteId: number
   quoteStatus: QuoteStatus
   booking: BookingWithRelations
   variant?: "reference" | "workflow"
+  canChangeAllocation?: boolean
 }) {
   const [openPacking, setOpenPacking] = useState(false)
   const isEditable =
-    ["submitted", "approved", "paid"].includes(quoteStatus)
+    canChangeAllocation && ["submitted", "approved", "payment_pending", "paid"].includes(quoteStatus)
   const bandItems = booking.items.filter((item) => item.group_id != null)
   const status = (booking.status as BookingStatus) || "BESTAETIGT"
 
@@ -195,7 +198,7 @@ function PrimaryBookingSection({
             className="gap-2 bg-gradient-to-r from-wristlink-cyan to-wristlink-purple hover:from-wristlink-cyan/90 hover:to-wristlink-purple/90 text-white font-semibold shadow-md"
           >
             <Package className="h-4 w-4" />
-            Packen & Material zuweisen
+            Material zuweisen
           </Button>
           {openPacking && <QuoteWarehouseModal
             open={openPacking}
@@ -357,7 +360,7 @@ function StationBasesSection({
         </div>
       ) : stationInfo && primaryBooking ? (
         <p className="text-sm text-muted-foreground">
-          Basis-Station über „Packen & Material zuweisen“ zuordnen.
+          Basis-Station über „Material zuweisen“ zuordnen.
         </p>
       ) : stationInfo && !primaryBooking ? (
         <p className="text-sm text-amber-700 dark:text-amber-400">
@@ -620,6 +623,7 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
             quoteStatus={quoteStatus}
             booking={primaryBooking}
             variant={embedded ? "workflow" : variant}
+            canChangeAllocation={props.canChangeAllocation}
           />
         </div>
       ) : quoteStatus === "paid" ||

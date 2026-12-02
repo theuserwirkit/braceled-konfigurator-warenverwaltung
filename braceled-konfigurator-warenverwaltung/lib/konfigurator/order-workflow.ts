@@ -48,6 +48,7 @@ export type OrderOperations = {
   shippingMailSentAt: string | null
   printMailSentAt: string | null
   paymentMailSentAt: string | null
+  packingChecks?: Record<string, true>
 }
 
 export function reachedStatus(current: FulfillmentStatus | null, target: FulfillmentStatus) {

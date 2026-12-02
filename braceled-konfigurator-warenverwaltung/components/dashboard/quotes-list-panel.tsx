@@ -397,7 +397,7 @@ export function QuotesListPanel({
                         <NextStepCell todo={nextByOrder.get(q.id)}>
                           {nextStep ? (
                             FULFILLMENT_STATUS_LABELS[nextStep]
-                          ) : q.status === "paid" ? (
+                          ) : q.status === "paid" && !q.fulfillmentOpen ? (
                             <span className="text-muted-foreground">fertig</span>
                           ) : (
                             "–"

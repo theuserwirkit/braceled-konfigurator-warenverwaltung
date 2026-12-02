@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge"
 import { listOrderEmailIntakes } from "@/lib/konfigurator/email-offer-intake"
 import { getEmailIntakeAction, listOrderTodos } from "@/lib/konfigurator/order-todos"
 import { OrderTodos } from "@/components/admin/order-todos"
+import { OrderTodoFeed } from "@/components/admin/order-todo-feed"
 import { RunOfferPreparationButton } from "@/components/admin/run-offer-preparation-button"
 import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
@@ -82,29 +83,31 @@ export default async function AuftraegePage({
         </Button>
       )}
     >
-      {!showArchived && <div className="mb-6"><OrderTodos todos={todos} /></div>}
-      {userCanAdmin && (
-        <div className="mb-4 flex flex-wrap items-start gap-2">
-          <Button asChild variant="outline">
-            <Link href={EMAIL_OFFER_INBOX}>
-              <Mail aria-hidden="true" /> E-Mail-Anfragen {!showArchived && <Badge variant="secondary">{openEmails} offene Rückfragen</Badge>}
-            </Link>
-          </Button>
-          {!showArchived && <RunOfferPreparationButton />}
-        </div>
-      )}
-      <QuotesListPanel
-        quotes={quotes.slice(0, pageSize)}
-        page={page}
-        search={search}
-        hasNextPage={quotes.length > pageSize}
-        stats={stats}
-        emailRows={emailRows}
-        emailRequestCount={emailRequests.length}
-        statusFilter={statusFilter}
-        sourceFilter={sourceFilter}
-        showArchived={showArchived}
-      />
+      <OrderTodoFeed todos={todos} live={!showArchived}>
+        {!showArchived && <div className="mb-6"><OrderTodos /></div>}
+        {userCanAdmin && (
+          <div className="mb-4 flex flex-wrap items-start gap-2">
+            <Button asChild variant="outline">
+              <Link href={EMAIL_OFFER_INBOX}>
+                <Mail aria-hidden="true" /> E-Mail-Anfragen {!showArchived && <Badge variant="secondary">{openEmails} offene Rückfragen</Badge>}
+              </Link>
+            </Button>
+            {!showArchived && <RunOfferPreparationButton />}
+          </div>
+        )}
+        <QuotesListPanel
+          quotes={quotes.slice(0, pageSize)}
+          page={page}
+          search={search}
+          hasNextPage={quotes.length > pageSize}
+          stats={stats}
+          emailRows={emailRows}
+          emailRequestCount={emailRequests.length}
+          statusFilter={statusFilter}
+          sourceFilter={sourceFilter}
+          showArchived={showArchived}
+        />
+      </OrderTodoFeed>
     </OperationsShell>
   )
 }

@@ -17,6 +17,7 @@ import {
 import { KPICards } from "@/components/dashboard/kpi-cards"
 import { AvailabilityTable } from "@/components/dashboard/availability-table"
 import { OrderTodos } from "@/components/admin/order-todos"
+import { OrderTodoFeed } from "@/components/admin/order-todo-feed"
 import { listOrderEmailIntakes } from "@/lib/konfigurator/email-offer-intake"
 import { listOrderTodos } from "@/lib/konfigurator/order-todos"
 import { isAuthenticated, getUser, canEdit, canAdmin } from "@/lib/auth"
@@ -78,7 +79,7 @@ export default async function DashboardPage() {
         }
       >
         <div className="flex flex-col gap-8">
-          {userCanEdit && <OrderTodos todos={todos} compact />}
+          {userCanEdit && <OrderTodoFeed todos={todos}><OrderTodos compact /></OrderTodoFeed>}
 
           <section>
             <KPICards stats={stats} />

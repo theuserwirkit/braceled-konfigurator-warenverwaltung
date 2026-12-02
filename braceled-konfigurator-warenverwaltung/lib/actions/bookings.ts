@@ -1,22 +1,12 @@
 "use server"
 
-import { getDb, type TxQuery } from "@/lib/db"
-import { revalidatePath } from "next/cache"
-import type {
-  CreateBookingInput,
-  BookingStatus,
-  BookingType,
-  GroupRow,
-  BatchRow,
-  CustomerRow,
-  BaseRow,
-  BookingWithRelations,
-} from "@/lib/types"
+import { acquireResourceLocks, getDb, type TxQuery, withInteractiveTransaction } from "@/lib/db"
+import type { CreateBookingInput, BookingStatus, BookingType, GroupRow, BatchRow, CustomerRow, BaseRow, BookingWithRelations } from "@/lib/types"
 import { isAuthenticated, getUser, canEdit } from "@/lib/auth"
 import { asIsoString } from "@/lib/utils/date"
-import { createBookingInternal } from "@/lib/actions/bookings-internal"
-import { readBandBalances } from "@/lib/actions/band-stock-internal"
-import { readBookingBuffer, readRentalAvailability, readRentalReturnProgress } from "@/lib/actions/rental-stock-internal"
+import { createBookingInternal, revalidateWarehouseBookings } from "@/lib/actions/bookings-internal"
+import { reconcileBandLots } from "@/lib/actions/band-lots-internal"
+import { readBandBalances, readBookingBuffer, readRentalAvailability, readRentalReturnProgress, STOCK_FOREVER } from "@/lib/actions/rental-stock-internal"
 
 // Guard für lesende Admin-Actions. Wirft, wenn keine gültige Admin-Session vorliegt.
 async function ensureAuthed() {
@@ -32,22 +22,38 @@ export async function createBooking(input: CreateBookingInput) {
 
 export async function updateBookingStatus(bookingId: number, status: BookingStatus) {
   try {
-  const user = await getUser()
-  if (!(await canEdit(user))) return { success: false, error: "Keine Berechtigung" }
-
-  const sql = getDb()
-    const updated = await sql`
-      UPDATE bookings SET status = ${status}
-      WHERE id = ${bookingId}
-        AND NOT (booking_type = 'VERKAUF' AND status = 'ANFRAGE'
-          AND EXISTS (SELECT 1 FROM quote_requests WHERE booking_id = ${bookingId}))
-      RETURNING id
-    `
-    if (!updated.length) return { success: false, error: "Diese Kaufreservierung wird im zugehörigen Auftrag bearbeitet." }
-    revalidatePath("/")
-    revalidatePath("/admin")
-    return { success: true }
-  } catch (error) {
+    if (!(await canEdit(await getUser()))) return { success: false, error: "Keine Berechtigung" }
+    if (!["ANFRAGE", "BESTAETIGT", "STORNIERT"].includes(status)) {
+      return { success: false, error: "Unbekannter Buchungsstatus" }
+    }
+    const result = await withInteractiveTransaction(async (query) => {
+      const [booking] = await query("SELECT status, booking_type FROM bookings WHERE id = $1 FOR UPDATE", [bookingId])
+      if (!booking || booking.booking_type !== "MIETE_AUSGABE" || booking.status === "STORNIERT") {
+        return { success: false, error: "Nur laufende, eigenständige Mietbuchungen können hier geändert werden." }
+      }
+      const [related] = await query(`SELECT EXISTS (SELECT 1 FROM quote_requests WHERE booking_id = $1)
+        OR EXISTS (SELECT 1 FROM bookings WHERE reference_rental_id = $1 AND status IS DISTINCT FROM 'STORNIERT') AS found`, [bookingId])
+      if (related.found) return { success: false, error: "Bitte die verknüpfte Buchung über den Auftrag oder die Rückgabe bearbeiten." }
+      const items = await query("SELECT group_id, batch_id, base_id FROM booking_items WHERE booking_id = $1", [bookingId])
+      await acquireResourceLocks(query, items.map((item) => item.base_id != null
+        ? `base:${item.base_id}` : `band:${item.group_id}:${item.batch_id}`))
+      // Reversal of an expired tentative booking would recreate blocked stock
+      // without a fresh availability check. A new booking performs that check.
+      if (booking.status === "ANFRAGE" && status === "BESTAETIGT") {
+        const [period] = await query("SELECT datum_rueckgabe_geplant, datum_ausgabe FROM bookings WHERE id = $1", [bookingId])
+        if (!period.datum_ausgabe || new Date(period.datum_rueckgabe_geplant ?? period.datum_ausgabe) < new Date()) {
+          return { success: false, error: "Der geplante Zeitraum ist vorbei. Bitte bei Bedarf eine neue Buchung anlegen." }
+        }
+      }
+      await query("UPDATE bookings SET status = $1 WHERE id = $2", [status, bookingId])
+      await reconcileBandLots(query, items.flatMap((item) => item.group_id == null ? [] : [{
+        groupId: Number(item.group_id), batchId: item.batch_id ?? null,
+      }]))
+      return { success: true }
+    }, { isolationLevel: "ReadCommitted" })
+    if (result.success) revalidateWarehouseBookings()
+    return result
+  } catch {
     return { success: false, error: "Fehler beim Aktualisieren des Status" }
   }
 }
@@ -58,11 +64,11 @@ export async function getAvailabilityForGroup(groupId: number, batchId?: number)
 }
 
 export async function getAvailabilityForGroupInternal(groupId: number, batchId?: number, query?: TxQuery) {
-  const balances = await readBandBalances([groupId], { batchId: batchId || undefined, query })
-  return balances.reduce((total, balance) => ({
-    verfuegbar: total.verfuegbar + balance.verfuegbar,
-    inVermietung: total.inVermietung + balance.inVermietung,
-    gesamtsumme: total.gesamtsumme + balance.gesamtsumme,
+  const rows = await readBandBalances([groupId], { batchId, query })
+  return rows.reduce((stats, row) => ({
+    verfuegbar: stats.verfuegbar + row.verfuegbar,
+    inVermietung: stats.inVermietung + row.inVermietung,
+    gesamtsumme: stats.gesamtsumme + row.gesamtsumme,
   }), { verfuegbar: 0, inVermietung: 0, gesamtsumme: 0 })
 }
 
@@ -74,7 +80,7 @@ export async function getBookings(filters?: {
   customerId?: number
   searchTerm?: string
   limit?: number
-}) {
+}): Promise<BookingWithRelations[]> {
   await ensureAuthed()
   const sql = getDb()
   const limit = Math.min(Math.max(Math.floor(filters?.limit ?? 200), 1), 1000)
@@ -82,8 +88,7 @@ export async function getBookings(filters?: {
   const bookings = await sql`
     SELECT b.*,
       c.id as customer_id_ref, c.name as customer_name,
-      COALESCE(qr.id, return_order.id) AS quote_id, COALESCE(qr.config_json, return_order.config_json)->>'modus' AS quote_modus,
-      qr.config_json->>'stationModus' AS quote_station_modus
+      COALESCE(qr.id, return_order.id) AS quote_id, COALESCE(qr.config_json, return_order.config_json)->>'modus' AS quote_modus, qr.status AS quote_status, qr.fulfillment_status
     FROM bookings b
     LEFT JOIN customers c ON c.id = b.customer_id
     LEFT JOIN quote_requests qr ON qr.booking_id = b.id
@@ -95,21 +100,19 @@ export async function getBookings(filters?: {
   if (!bookings.length) return []
   const bookingIds = bookings.map((booking: any) => Number(booking.id))
 
-  const rentalIds = bookings.filter((b) => b.booking_type === "MIETE_AUSGABE" ||
-    (b.booking_type === "VERKAUF" && b.quote_station_modus === "miete"))
-    .map((b) => Number(b.id))
-  const [allItems, progressByRental] = await Promise.all([sql`
+  const allItems = await sql`
     SELECT bi.*, g.id as group_id_ref, g.name as group_name,
       ba.id as batch_id_ref, ba.code as batch_code, ba.funktionsumfang as batch_funktionsumfang,
       ba.lieferant as batch_lieferant, ba.lieferdatum as batch_lieferdatum,
       bases.id as base_id_ref, bases.bezeichnung as base_bezeichnung, bases.hersteller as base_hersteller,
-      bases.kanalanzahl as base_kanalanzahl, bases.seriennummer as base_seriennummer
+      bases.kanalanzahl as base_kanalanzahl, bases.seriennummer as base_seriennummer,
+      bases.station_typ as base_station_typ
     FROM booking_items bi
     LEFT JOIN groups g ON g.id = bi.group_id
     LEFT JOIN batches ba ON ba.id = bi.batch_id
     LEFT JOIN bases ON bases.id = bi.base_id
     WHERE bi.booking_id = ANY(${bookingIds})
-  `, readRentalReturnProgress(rentalIds)])
+  `
 
   const itemsByBooking = new Map<number, any[]>()
   for (const item of allItems) {
@@ -123,7 +126,7 @@ export async function getBookings(filters?: {
       anzahl_fehlt: item.anzahl_fehlt,
       anzahl_basen: item.anzahl_basen,
       batch_id: item.batch_id,
-      base_id: item.base_id,
+      base_id: item.base_id, movement_mode: item.movement_mode, reference_rental_item_id: item.reference_rental_item_id,
       group: item.group_id_ref ? { id: item.group_id_ref, name: item.group_name } : null,
       batch: item.batch_id_ref ? {
         id: item.batch_id_ref, code: item.batch_code,
@@ -133,17 +136,27 @@ export async function getBookings(filters?: {
       base: item.base_id_ref ? {
         id: item.base_id_ref, bezeichnung: item.base_bezeichnung,
         hersteller: item.base_hersteller, kanalanzahl: item.base_kanalanzahl,
-        seriennummer: item.base_seriennummer ?? null,
+        seriennummer: item.base_seriennummer ?? null, station_typ: item.base_station_typ,
       } : null,
     })
   }
 
-  return bookings.map((b: any) => ({
+  const rentalProgress = await readRentalReturnProgress(bookings.filter((row) =>
+    row.booking_type === "MIETE_AUSGABE" || row.booking_type === "VERKAUF").map((row) => row.id))
+  return bookings.map((b) => ({
     ...b,
+    id: Number(b.id),
+    booking_type: b.booking_type as BookingType,
+    created_at: asIsoString(b.created_at) ?? undefined,
+    datum_ausgabe: asIsoString(b.datum_ausgabe),
+    datum_rueckgabe_geplant: asIsoString(b.datum_rueckgabe_geplant),
+    datum_rueckgabe_ist: asIsoString(b.datum_rueckgabe_ist),
+    bemerkung: b.bemerkung,
+    rental_open_quantity: rentalProgress.get(b.id)?.positions.reduce((total, item) => total + item.open, 0) ?? 0,
+    rental_return_allowed: b.status === "BESTAETIGT" && (!b.quote_id ||
+      (b.quote_status === "paid" && ["versandt", "ruecksendung_angekommen", "zurueckgepackt"].includes(b.fulfillment_status))),
     quote_id: b.quote_id != null ? Number(b.quote_id) : null,
     quote_modus: b.quote_modus ?? null,
-    rental_return_open: b.status !== "ANFRAGE" &&
-      Boolean(progressByRental.get(Number(b.id))?.positions.some((position) => position.open > 0)),
     customer: b.customer_name ? { id: b.customer_id_ref, name: b.customer_name } : null,
     items: itemsByBooking.get(b.id) || [],
   }))
@@ -151,82 +164,32 @@ export async function getBookings(filters?: {
 
 export async function getStats(filters?: { groupId?: number }) {
   await ensureAuthed()
-  const sql = getDb()
+  const groups = await getDb()`SELECT id, name FROM groups ORDER BY name ASC`
+  const visible = groups.filter((group) => !filters?.groupId || group.id === filters.groupId)
+  const rows = await readBandBalances(visible.map((row) => row.id))
+  return visible.map((group) => ({
+    groupId: group.id,
+    groupName: group.name,
+    ...sumBalances(rows.filter((row) => row.groupId === group.id)),
+  }))
+}
 
-  const groups = await sql`SELECT id, name FROM groups ORDER BY name ASC`
-  if (!groups || groups.length === 0) return []
-
-  let items
-  if (filters?.groupId) {
-    items = await sql`
-      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type, b.status
-      FROM booking_items bi
-      JOIN bookings b ON b.id = bi.booking_id
-      WHERE bi.group_id = ${filters.groupId}
-        AND b.status IS DISTINCT FROM 'STORNIERT'
-    `
-  } else {
-    items = await sql`
-      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type, b.status
-      FROM booking_items bi
-      JOIN bookings b ON b.id = bi.booking_id
-      WHERE b.status IS DISTINCT FROM 'STORNIERT'
-    `
-  }
-
-  const itemsByGroup = new Map<number, any[]>()
-  for (const item of items || []) {
-    if (!itemsByGroup.has(item.group_id)) {
-      itemsByGroup.set(item.group_id, [])
-    }
-    itemsByGroup.get(item.group_id)!.push(item)
-  }
-
-  return groups.map((group: any) => {
-    const groupItems = itemsByGroup.get(group.id) || []
-    let totalStock = 0, totalSold = 0, saleHolds = 0, totalRented = 0, totalReturned = 0, totalDefekt = 0
-
-    for (const item of groupItems) {
-      const anzahl = item.anzahl || 0
-      switch (item.booking_type) {
-        case "ZUGANG": totalStock += anzahl; break
-        case "VERKAUF":
-          if (item.status === "ANFRAGE") saleHolds += anzahl
-          else totalSold += anzahl
-          break
-        case "MIETE_AUSGABE": totalRented += anzahl; break
-        case "MIETE_RUECKGABE":
-          totalReturned += anzahl
-          totalDefekt += item.anzahl_fehlt || 0
-          break
-      }
-    }
-
-    const inVermietung = totalRented - (totalReturned + totalDefekt)
-    const gesamtsumme = totalStock - totalSold - totalDefekt
-    const verfuegbar = gesamtsumme - inVermietung - saleHolds
-
-    return {
-      groupId: group.id, groupName: group.name,
-      verfuegbar, inVermietung, gesamtsumme, verkauft: totalSold, defekt: totalDefekt,
-    }
-  })
+function sumBalances(rows: Array<{
+  verfuegbar: number; inVermietung: number; gesamtsumme: number; verkauft: number; defekt: number
+}>) {
+  return rows.reduce((sum, row) => ({
+    verfuegbar: sum.verfuegbar + row.verfuegbar,
+    inVermietung: sum.inVermietung + row.inVermietung,
+    gesamtsumme: sum.gesamtsumme + row.gesamtsumme,
+    verkauft: sum.verkauft + row.verkauft,
+    defekt: sum.defekt + row.defekt,
+  }), { verfuegbar: 0, inVermietung: 0, gesamtsumme: 0, verkauft: 0, defekt: 0 })
 }
 
 export async function getGroups(): Promise<GroupRow[]> {
   await ensureAuthed()
   const sql = getDb()
   return (await sql`SELECT * FROM groups ORDER BY name ASC`) as unknown as GroupRow[]
-}
-
-export async function getReturnBookingFormOptions() {
-  const user = await getUser()
-  if (!(await canEdit(user))) throw new Error("Keine Berechtigung")
-
-  const [groups, batches, customers, bases] = await Promise.all([
-    getGroups(), getBatches(), getCustomers(), getBases(),
-  ])
-  return { groups, batches, customers, bases }
 }
 
 export async function getBatches(): Promise<BatchRow[]> {
@@ -271,9 +234,13 @@ export async function getBasesByBatch(batchId: number) {
   `
 }
 
-export async function getBaseAvailabilityInternal(baseId: number) {
-  const rows = await readRentalAvailability({ baseIds: [baseId] }, new Date(), new Date('9999-12-31T00:00:00Z'))
-  return rows[0] ?? { verfuegbar: 0, inVermietung: 0, gesamtsumme: 0 }
+// Ungeschützte Kernlogik: wird auch vom öffentlichen Konfigurator (Verfügbarkeitsanzeige
+// für nicht angemeldete Interessenten, siehe lib/konfigurator/station-availability.ts)
+// ohne Admin-Session aufgerufen. Der auth-geschützte Wrapper unten ist für
+// Client-Komponenten im Warenverwaltungsbereich gedacht.
+export async function getBaseAvailabilityInternal(baseId: number, query?: TxQuery) {
+  const rows = await readRentalAvailability({ baseIds: [baseId] }, new Date(), STOCK_FOREVER, { permanent: true, query })
+  return sumBalances(rows)
 }
 
 export async function getBaseAvailability(baseId: number) {
@@ -281,47 +248,37 @@ export async function getBaseAvailability(baseId: number) {
   return getBaseAvailabilityInternal(baseId)
 }
 
-export async function getBufferSettingsInternal() {
+export async function getBufferSettings() {
+  await ensureAuthed()
   return readBookingBuffer()
 }
 
-export async function getBufferSettings() {
-  await ensureAuthed()
-  return getBufferSettingsInternal()
-}
+type AvailabilityOptions = { query?: TxQuery; excludeBookingId?: number }
 
 export async function getAvailabilityForGroupBatchesByDateRange(
   groupIds: number[],
   ausgabedatum: Date,
   rueckgabedatum: Date,
-  options?: { excludeBookingId?: number; query?: TxQuery },
+  options?: AvailabilityOptions,
 ) {
   const rows = await readRentalAvailability({ groupIds }, ausgabedatum, rueckgabedatum, options)
-  return rows.flatMap(({ groupId, batchId, verfuegbar, inVermietung, gesamtsumme }) =>
-    groupId == null || batchId == null ? [] : [{ groupId, batchId, verfuegbar, inVermietung, gesamtsumme }],
-  )
+  return rows.flatMap(({ groupId, batchId, baseId: _baseId, ...row }) =>
+    groupId != null && batchId != null ? [{ groupId, batchId, ...row }] : [])
 }
 
-export async function getAvailabilityForGroupByDateRange(
-  groupId: number,
-  batchId: number,
-  ausgabedatum: Date,
-  rueckgabedatum: Date,
-) {
+export async function getAvailabilityForGroupByDateRange(groupId: number, batchId: number, ausgabedatum: Date, rueckgabedatum: Date) {
   await ensureAuthed()
   const rows = await getAvailabilityForGroupBatchesByDateRange([groupId], ausgabedatum, rueckgabedatum)
-  return rows.find((row) => row.groupId === groupId && row.batchId === batchId) ??
-    { verfuegbar: 0, inVermietung: 0, gesamtsumme: 0 }
+  return sumBalances(rows.filter((row) => row.batchId === batchId))
 }
 
 export async function getBaseAvailabilityByDateRangeInternal(
   baseId: number,
   ausgabedatum: Date,
   rueckgabedatum: Date,
-  options?: { excludeBookingId?: number; query?: TxQuery },
+  options?: AvailabilityOptions,
 ) {
-  const rows = await readRentalAvailability({ baseIds: [baseId] }, ausgabedatum, rueckgabedatum, options)
-  return rows[0] ?? { verfuegbar: 0, inVermietung: 0, gesamtsumme: 0 }
+  return sumBalances(await readRentalAvailability({ baseIds: [baseId] }, ausgabedatum, rueckgabedatum, options))
 }
 
 export async function getBaseAvailabilityByDateRange(baseId: number, ausgabedatum: Date, rueckgabedatum: Date) {
@@ -330,55 +287,42 @@ export async function getBaseAvailabilityByDateRange(baseId: number, ausgabedatu
 }
 
 export async function getBaseTotalStats() {
-  const rows = await getBaseStats()
-  return rows.reduce((totals, row) => ({
-    totalStock: totals.totalStock + row.gesamtsumme,
-    verfuegbar: totals.verfuegbar + row.verfuegbar,
-    inVermietung: totals.inVermietung + row.inVermietung,
-    verkauft: totals.verkauft + row.verkauft,
-    defekt: totals.defekt + row.defekt,
-  }), { totalStock: 0, verfuegbar: 0, inVermietung: 0, verkauft: 0, defekt: 0 })
+  const { gesamtsumme, ...totals } = sumBalances(await getBaseStats())
+  return { totalStock: gesamtsumme, ...totals }
 }
 
 export async function getBaseStats() {
   await ensureAuthed()
   const bases = await getDb()`SELECT id, bezeichnung, hersteller FROM bases ORDER BY bezeichnung ASC`
-  const rows = await readRentalAvailability({ baseIds: bases.map((base) => Number(base.id)) }, new Date(), new Date())
-  const balances = new Map(rows.map((row) => [row.baseId, row]))
-  return bases.map((base) => {
-    const value = balances.get(Number(base.id))
-    return {
-      baseId: Number(base.id), bezeichnung: String(base.bezeichnung), hersteller: String(base.hersteller),
-      verfuegbar: value?.verfuegbar ?? 0, inVermietung: value?.inVermietung ?? 0,
-      gesamtsumme: value?.gesamtsumme ?? 0, verkauft: value?.verkauft ?? 0, defekt: value?.defekt ?? 0,
-    }
-  })
+  const stats = await readRentalAvailability({ baseIds: bases.map((row) => row.id) }, new Date(), STOCK_FOREVER, { permanent: true })
+  return bases.map((base) => ({
+    baseId: base.id,
+    bezeichnung: base.bezeichnung,
+    hersteller: base.hersteller,
+    ...sumBalances(stats.filter((row) => row.baseId === base.id)),
+  }))
 }
 
 export async function getOpenRentals() {
   await ensureAuthed()
-  const sql = getDb()
-  const rentals = await sql`
-    SELECT b.id, c.name as customer_name, b.bemerkung, b.status,
-      b.datum_ausgabe, b.datum_rueckgabe_geplant
+  const rows = await getDb()`
+    SELECT b.id, c.name AS customer_name, b.bemerkung, b.status, b.datum_ausgabe, b.datum_rueckgabe_geplant
     FROM bookings b
     LEFT JOIN customers c ON c.id = b.customer_id
-    WHERE b.status IS DISTINCT FROM 'STORNIERT' AND b.status IS DISTINCT FROM 'ANFRAGE'
-      AND (b.booking_type = 'MIETE_AUSGABE' OR (b.booking_type = 'VERKAUF' AND EXISTS (
-        SELECT 1 FROM quote_requests q WHERE q.booking_id = b.id AND q.config_json->>'stationModus' = 'miete'
-      )))
+    LEFT JOIN quote_requests qr ON qr.booking_id = b.id
+    WHERE b.booking_type IN ('MIETE_AUSGABE', 'VERKAUF') AND b.status = 'BESTAETIGT'
+      AND (qr.id IS NULL OR (qr.status = 'paid' AND qr.fulfillment_status IN ('versandt', 'ruecksendung_angekommen', 'zurueckgepackt')))
     ORDER BY b.datum_rueckgabe_geplant ASC NULLS LAST
   `
-  const progress = await readRentalReturnProgress(rentals.map((rental) => Number(rental.id)))
-  return rentals.filter((rental) => progress.get(Number(rental.id))?.positions.some((position) => position.open > 0))
-    .map((rental) => ({
-      id: rental.id,
-      customerName: rental.customer_name,
-      bemerkung: rental.bemerkung,
-      status: rental.status,
-      datumAusgabe: asIsoString(rental.datum_ausgabe),
-      datumRueckgabePlan: asIsoString(rental.datum_rueckgabe_geplant),
-    }))
+  const summaries = await readRentalReturnProgress(rows.map((row) => row.id))
+  return rows.filter((row) => summaries.get(row.id)?.positions.some((position) => position.open > 0)).map((row) => ({
+    id: row.id,
+    customerName: row.customer_name,
+    bemerkung: row.bemerkung,
+    status: row.status,
+    datumAusgabe: asIsoString(row.datum_ausgabe),
+    datumRueckgabePlan: asIsoString(row.datum_rueckgabe_geplant),
+  }))
 }
 
 export async function getInventoryLots(limit = 500): Promise<Array<Record<string, unknown> & { id: number }>> {
@@ -404,82 +348,12 @@ export async function getInventoryLots(limit = 500): Promise<Array<Record<string
   }))
 }
 
-export async function getRentedItemsByGroup(batchId?: number) {
-  await ensureAuthed()
-  return getRentedItemsByGroupInternal(batchId)
-}
-
-// Ungeschützte Kernlogik: wird von createBookingInternal (lib/actions/bookings-internal.ts)
-// für interne, nicht-Session-gebundene Buchungspfade benötigt.
-export async function getRentedItemsByGroupInternal(batchId?: number) {
-  const sql = getDb()
-
-  let items
-  if (batchId) {
-    items = await sql`
-      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type
-      FROM booking_items bi
-      JOIN bookings b ON b.id = bi.booking_id
-      WHERE bi.batch_id = ${batchId}
-        AND b.status IS DISTINCT FROM 'STORNIERT'
-    `
-  } else {
-    items = await sql`
-      SELECT bi.group_id, bi.anzahl, bi.anzahl_fehlt, b.booking_type
-      FROM booking_items bi
-      JOIN bookings b ON b.id = bi.booking_id
-      WHERE b.status IS DISTINCT FROM 'STORNIERT'
-    `
-  }
-
-  const rentedByGroup = new Map<number, number>()
-  for (const item of items || []) {
-    const groupId = item.group_id
-    const anzahl = item.anzahl || 0
-    const anzahlFehlt = item.anzahl_fehlt || 0
-    if (item.booking_type === "MIETE_AUSGABE") {
-      rentedByGroup.set(groupId, (rentedByGroup.get(groupId) || 0) + anzahl)
-    } else if (item.booking_type === "MIETE_RUECKGABE") {
-      rentedByGroup.set(groupId, Math.max(0, (rentedByGroup.get(groupId) || 0) - anzahl - anzahlFehlt))
-    }
-  }
-  return rentedByGroup
-}
-
 export async function getTotalStats() {
-  await ensureAuthed()
-  const sql = getDb()
-
-  const items = await sql`
-    SELECT bi.anzahl, bi.anzahl_fehlt, b.booking_type
-    FROM booking_items bi
-    JOIN bookings b ON b.id = bi.booking_id
-    WHERE b.status IS DISTINCT FROM 'STORNIERT'
-  `
-
-  if (!items || items.length === 0) {
-    return { totalStock: 0, verfuegbar: 0, verkauft: 0, inVermietung: 0, totalDefekt: 0, vermietungsquote: 0 }
+  const { gesamtsumme, defekt, ...totals } = sumBalances(await getStats())
+  return {
+    ...totals, totalStock: gesamtsumme, totalDefekt: defekt,
+    vermietungsquote: gesamtsumme > 0 ? (totals.inVermietung / gesamtsumme) * 100 : 0,
   }
-
-  let totalZugang = 0, totalVerkauft = 0, totalRented = 0, totalReturned = 0, totalDefekt = 0
-
-  for (const item of items) {
-    const anzahl = item.anzahl || 0
-    if (item.booking_type === "ZUGANG") totalZugang += anzahl
-    else if (item.booking_type === "VERKAUF") totalVerkauft += anzahl
-    else if (item.booking_type === "MIETE_AUSGABE") totalRented += anzahl
-    else if (item.booking_type === "MIETE_RUECKGABE") {
-      totalReturned += anzahl
-      totalDefekt += item.anzahl_fehlt || 0
-    }
-  }
-
-  const totalStock = totalZugang - totalVerkauft - totalDefekt
-  const inVermietung = totalRented - (totalReturned + totalDefekt)
-  const verfuegbar = totalStock - inVermietung
-  const vermietungsquote = totalStock > 0 ? (inVermietung / totalStock) * 100 : 0
-
-  return { totalStock, verfuegbar, verkauft: totalVerkauft, inVermietung, totalDefekt, vermietungsquote }
 }
 
 export async function exportBookingsToCSV() {
@@ -491,7 +365,7 @@ export async function exportBookingsToCSV() {
   const rows: string[][] = [headers]
 
   for (const booking of bookings) {
-    const datum = new Date(booking.created_at).toLocaleDateString("de-DE")
+    const datum = booking.created_at ? new Date(booking.created_at).toLocaleDateString("de-DE") : ""
     const buchungstyp = booking.booking_type
     const kunde = (booking as any).customer?.name || "-"
     const bemerkung = booking.bemerkung || "-"
@@ -522,170 +396,84 @@ export async function exportBookingsToCSV() {
 export async function getCalendarData() {
   await ensureAuthed()
   const sql = getDb()
-
-  // Get all MIETE_AUSGABE bookings with their items (stornierte Soft-Cancels ausblenden)
-  const rentals = await sql`
-    SELECT b.id, b.booking_type, b.status, b.bemerkung,
-      b.datum_ausgabe, b.datum_rueckgabe_geplant,
-      CASE WHEN b.booking_type = 'VERKAUF' THEN qr.config_json->>'von' END AS event_start,
-      CASE WHEN b.booking_type = 'VERKAUF' THEN COALESCE(qr.config_json->>'bis', qr.config_json->>'von') END AS event_end,
-      c.name as customer_name,
-      qr.id as quote_id
-    FROM bookings b
-    LEFT JOIN customers c ON c.id = b.customer_id
-    LEFT JOIN quote_requests qr ON qr.booking_id = b.id
-    WHERE (b.booking_type = 'MIETE_AUSGABE' OR (b.booking_type = 'VERKAUF' AND qr.config_json->>'stationModus' = 'miete'))
-      AND b.status IS DISTINCT FROM 'STORNIERT'
-    ORDER BY b.datum_ausgabe ASC
-  `
-
-  const sales = await sql`
-    SELECT b.id, b.booking_type, b.status, b.datum_ausgabe, b.bemerkung,
-      c.name as customer_name,
-      qr.id as quote_id
-    FROM bookings b
-    LEFT JOIN customers c ON c.id = b.customer_id
-    LEFT JOIN quote_requests qr ON qr.booking_id = b.id
-    WHERE b.booking_type = 'VERKAUF'
-    ORDER BY b.datum_ausgabe ASC
-  `
-
-  const rentalIds = rentals.map((rental) => Number(rental.id))
-  const [returnProgress, groups, bases] = await Promise.all([
-    readRentalReturnProgress(rentalIds),
-    sql`SELECT id, name FROM groups`,
-    sql`SELECT id, bezeichnung FROM bases`,
+  const [bookings, bandStats, baseStats, orphanQuotes] = await Promise.all([
+    sql`
+      SELECT b.id, b.booking_type, b.status, b.datum_ausgabe, b.datum_rueckgabe_geplant, b.bemerkung,
+        c.name AS customer_name, qr.id AS quote_id, qr.config_json
+      FROM bookings b
+      LEFT JOIN customers c ON c.id = b.customer_id
+      LEFT JOIN quote_requests qr ON qr.booking_id = b.id
+      WHERE b.booking_type IN ('MIETE_AUSGABE', 'VERKAUF') AND b.status IS DISTINCT FROM 'STORNIERT'
+      ORDER BY b.datum_ausgabe ASC
+    `,
+    getStats(),
+    getBaseStats(),
+    sql`
+      SELECT qr.id, qr.status, qr.config_json, COALESCE(l.firma, l.name, l.email) AS customer_name
+      FROM quote_requests qr JOIN leads l ON l.id = qr.lead_id
+      WHERE qr.config_json->>'modus' = 'miete' AND qr.config_json->>'von' IS NOT NULL
+        AND qr.status IN ('submitted', 'payment_pending', 'approved', 'paid') AND qr.booking_id IS NULL
+    `,
   ])
-  const groupNames = new Map(groups.map(({ id, name }) => [Number(id), String(name)]))
-  const baseNames = new Map(bases.map(({ id, bezeichnung }) => [Number(id), String(bezeichnung)]))
+  const progress = await readRentalReturnProgress(bookings.map((row) => row.id))
+  const byGroup = new Map(bandStats.map(({ groupId, groupName }) => [groupId, groupName]))
+  const byBase = new Map(baseStats.map(({ baseId, bezeichnung }) => [baseId, bezeichnung]))
+  const rentalEvents = bookings.flatMap((booking) => {
+    const summary = progress.get(booking.id)
+    if (!summary?.positions.length) return []
+    const stationOnly = booking.booking_type === "VERKAUF"
+    return [{
+      id: booking.id,
+      customerName: booking.customer_name ?? "Unbekannt",
+      bemerkung: booking.bemerkung,
+      status: booking.status,
+      datumAusgabe: asIsoString(stationOnly ? booking.config_json?.von || booking.datum_ausgabe : booking.datum_ausgabe),
+      datumRueckgabePlan: asIsoString(stationOnly ? booking.config_json?.bis || booking.config_json?.von : booking.datum_rueckgabe_geplant),
+      datumRueckgabeIst: summary.returnedAt,
+      isReturned: summary.positions.every(({ open }) => open === 0),
+      bands: summary.positions.flatMap(({ groupId, quantity, open }) => groupId == null ? [] : [{
+        groupId, groupName: byGroup.get(groupId) ?? "Unbekannt", anzahl: quantity, open,
+      }]),
+      bases: summary.positions.flatMap(({ baseId, quantity, open }) => baseId == null ? [] : [{
+        baseId, baseBezeichnung: byBase.get(baseId) ?? "Unbekannt", anzahl: quantity, open,
+      }]),
+      quoteId: booking.quote_id ?? undefined,
+    }]
+  }).concat(orphanQuotes.map((quote) => ({
+    id: -Number(quote.id),
+    customerName: quote.customer_name ?? "Unbekannt",
+    bemerkung: `Anfrage #${quote.id}`,
+    status: "ANFRAGE",
+    datumAusgabe: asIsoString(quote.config_json?.von),
+    datumRueckgabePlan: asIsoString(quote.config_json?.bis || quote.config_json?.von),
+    datumRueckgabeIst: null,
+    isReturned: false,
+    bands: [{ groupId: 0, groupName: quote.config_json?.produkt || "Unbekannt", anzahl: Number(quote.config_json?.menge) || 0, open: 0 }],
+    bases: [],
+    quoteId: Number(quote.id),
+    isQuoteOnly: true,
+  })))
 
-  const saleBookingIds = sales.map((sale: any) => Number(sale.id))
-  const saleItems = saleBookingIds.length > 0
-    ? await sql`
-        SELECT bi.booking_id, bi.group_id, bi.anzahl,
-          g.name as group_name
-        FROM booking_items bi
-        LEFT JOIN groups g ON g.id = bi.group_id
-        WHERE bi.booking_id = ANY(${saleBookingIds})
-          AND bi.group_id IS NOT NULL
-      `
-    : []
-
-  const itemsBySale = new Map<number, any[]>()
-  for (const item of saleItems) {
-    if (!itemsBySale.has(item.booking_id)) itemsBySale.set(item.booking_id, [])
-    itemsBySale.get(item.booking_id)!.push(item)
-  }
-
-  // Total stock (LED bands per group, bases per base)
-  const bandStock = await sql`
-    SELECT bi.group_id, g.name as group_name,
-      SUM(CASE WHEN b.booking_type = 'ZUGANG' THEN bi.anzahl ELSE 0 END) as total_zugang,
-      SUM(CASE WHEN b.booking_type = 'VERKAUF' THEN bi.anzahl ELSE 0 END) as total_verkauft,
-      SUM(CASE WHEN b.booking_type = 'MIETE_RUECKGABE' THEN bi.anzahl_fehlt ELSE 0 END) as total_defekt
-    FROM booking_items bi
-    JOIN bookings b ON b.id = bi.booking_id
-    JOIN groups g ON g.id = bi.group_id
-    WHERE bi.group_id IS NOT NULL
-      AND b.status IS DISTINCT FROM 'STORNIERT'
-    GROUP BY bi.group_id, g.name
-    ORDER BY g.name ASC
-  `
-
-  const baseStock = await readRentalAvailability({ baseIds: bases.map((base) => Number(base.id)) }, new Date(), new Date())
-
-  const orphanQuotes = await sql`
-    SELECT qr.id, qr.status, qr.booking_id, qr.config_json,
-      l.email as lead_email,
-      COALESCE(l.firma, l.name, l.email) as customer_name
-    FROM quote_requests qr
-    JOIN leads l ON l.id = qr.lead_id
-    WHERE qr.config_json->>'modus' = 'miete'
-      AND qr.config_json->>'von' IS NOT NULL
-      AND qr.status IN ('submitted', 'payment_pending', 'approved', 'paid')
-      AND qr.booking_id IS NULL
-  `
-
-  const rentalEvents = [
-    ...rentals.flatMap((rental) => {
-      const progress = returnProgress.get(Number(rental.id))
-      if (!progress?.positions.length && rental.booking_type === "VERKAUF") return []
-      const positions = progress?.positions ?? []
-      const isReturned = positions.length > 0 && positions.every((position) => position.open === 0)
-      const bands = positions.flatMap(({ groupId, rented, open }) => groupId == null ? [] : [{
-        groupId, groupName: groupNames.get(groupId) ?? "", anzahl: rented, offen: open,
-      }])
-      const bases = positions.flatMap(({ baseId, rented, open }) => baseId == null ? [] : [{
-        baseId, baseBezeichnung: baseNames.get(baseId) ?? "", anzahl: rented, offen: open,
-      }])
-      return [{
-        id: Number(rental.id),
-        customerName: rental.customer_name || "Unbekannt",
-        bemerkung: rental.bemerkung,
-        status: rental.status || "BESTAETIGT",
-        datumAusgabe: asIsoString(rental.event_start ?? rental.datum_ausgabe),
-        datumRueckgabePlan: asIsoString(rental.event_end ?? rental.datum_rueckgabe_geplant),
-        datumRueckgabeIst: isReturned ? progress?.returnedAt ?? null : null,
-        isReturned,
-        bands,
-        bases,
-        quoteId: rental.quote_id != null ? Number(rental.quote_id) : undefined,
-      }]
-    }),
-    ...orphanQuotes.map((qr: any) => {
-      const config = typeof qr.config_json === "string" ? JSON.parse(qr.config_json) : qr.config_json
-      const quoteId = Number(qr.id)
-      return {
-        id: -quoteId,
-        customerName: qr.customer_name || "Unbekannt",
-        bemerkung: `Konfigurator #${quoteId}`,
-        status: qr.status === "paid" ? "BESTAETIGT" : "ANFRAGE",
-        datumAusgabe: config?.von ?? null,
-        datumRueckgabePlan: config?.bis || config?.von || null,
-        datumRueckgabeIst: null,
-        isReturned: false,
-        bands: [{
-          groupId: 0,
-          groupName: config?.produkt || "Unbekannt",
-          anzahl: Number(config?.menge) || 0,
-        }],
-        bases: [] as Array<{ baseId: number; baseBezeichnung: string; anzahl: number }>,
-        quoteId,
-        isQuoteOnly: true as const,
-      }
-    }),
-  ]
-
-  const saleEvents = sales.map((sale: any) => {
-    const items = itemsBySale.get(sale.id) || []
-    const bands = items.map((item: any) => ({
-      groupId: item.group_id,
-      groupName: item.group_name,
-      anzahl: item.anzahl || 0,
-    }))
-
-    return {
-      id: sale.id,
-      customerName: sale.customer_name || "Unbekannt",
-      bemerkung: sale.bemerkung,
-      status: sale.status || "BESTAETIGT",
-      datumAusgabe: sale.datum_ausgabe,
-      bands,
-      quoteId: sale.quote_id != null ? Number(sale.quote_id) : undefined,
-    }
-  })
-
+  const sales = bookings.filter((booking) => booking.booking_type === "VERKAUF")
+  const saleItems = sales.length ? await sql`
+    SELECT booking_id, group_id, anzahl FROM booking_items
+    WHERE booking_id = ANY(${sales.map(({ id }) => id)}) AND group_id IS NOT NULL AND base_id IS NULL
+  ` : []
   return {
     rentalEvents,
-    saleEvents,
-    bandStock: bandStock.map((s: any) => ({
-      groupId: s.group_id,
-      groupName: s.group_name,
-      totalStock: Math.max(0, (s.total_zugang || 0) - (s.total_verkauft || 0) - (s.total_defekt || 0)),
+    saleEvents: sales.map((booking) => ({
+      id: booking.id,
+      customerName: booking.customer_name ?? "Unbekannt",
+      bemerkung: booking.bemerkung,
+      status: booking.status,
+      datumAusgabe: asIsoString(booking.datum_ausgabe),
+      bands: saleItems.filter((item) => item.booking_id === booking.id).map((item) => ({
+        groupId: item.group_id, groupName: byGroup.get(item.group_id) ?? "Unbekannt", anzahl: item.anzahl,
+      })),
+      quoteId: booking.quote_id ?? undefined,
     })),
-    baseStock: baseStock.flatMap(({ baseId, gesamtsumme }) => baseId == null ? [] : [{
-      baseId, baseBezeichnung: baseNames.get(baseId) ?? "", totalStock: gesamtsumme,
-    }]),
+    bandStock: bandStats.map(({ groupId, groupName, gesamtsumme }) => ({ groupId, groupName, totalStock: gesamtsumme })),
+    baseStock: baseStats.map(({ baseId, bezeichnung, gesamtsumme }) => ({ baseId, baseBezeichnung: bezeichnung, totalStock: gesamtsumme })),
   }
 }
 
@@ -707,7 +495,8 @@ export async function getBookingById(bookingId: number): Promise<BookingWithRela
       ba.id as batch_id_ref, ba.code as batch_code, ba.funktionsumfang as batch_funktionsumfang,
       ba.lieferant as batch_lieferant, ba.lieferdatum as batch_lieferdatum,
       bases.id as base_id_ref, bases.bezeichnung as base_bezeichnung, bases.hersteller as base_hersteller,
-      bases.kanalanzahl as base_kanalanzahl, bases.seriennummer as base_seriennummer
+      bases.kanalanzahl as base_kanalanzahl, bases.seriennummer as base_seriennummer,
+      bases.station_typ as base_station_typ
     FROM booking_items bi
     LEFT JOIN groups g ON g.id = bi.group_id
     LEFT JOIN batches ba ON ba.id = bi.batch_id
@@ -726,6 +515,7 @@ export async function getBookingById(bookingId: number): Promise<BookingWithRela
     items: items.map((item: any) => ({
       id: item.id, group_id: item.group_id, anzahl: item.anzahl, anzahl_fehlt: item.anzahl_fehlt,
       anzahl_basen: item.anzahl_basen, batch_id: item.batch_id, base_id: item.base_id,
+      movement_mode: item.movement_mode, reference_rental_item_id: item.reference_rental_item_id,
       group: item.group_id_ref ? { id: item.group_id_ref, name: item.group_name } : null,
       batch: item.batch_id_ref
         ? {
@@ -736,7 +526,7 @@ export async function getBookingById(bookingId: number): Promise<BookingWithRela
             lieferdatum: asIsoString(item.batch_lieferdatum),
           }
         : null,
-      base: item.base_id_ref ? { id: item.base_id_ref, bezeichnung: item.base_bezeichnung, hersteller: item.base_hersteller, kanalanzahl: item.base_kanalanzahl, seriennummer: item.base_seriennummer ?? null } : null,
+      base: item.base_id_ref ? { id: item.base_id_ref, bezeichnung: item.base_bezeichnung, hersteller: item.base_hersteller, kanalanzahl: item.base_kanalanzahl, seriennummer: item.base_seriennummer ?? null, station_typ: item.base_station_typ } : null,
     })),
   } as BookingWithRelations
 }
@@ -744,14 +534,5 @@ export async function getBookingById(bookingId: number): Promise<BookingWithRela
 export async function getRentalReturnProgress(rentalBookingId: number) {
   await ensureAuthed()
   const progress = await readRentalReturnProgress([rentalBookingId])
-  return progress.get(rentalBookingId) ?? { positions: [], returnBookingIds: [], returnedAt: null }
-}
-
-export async function getRemainingRentalAmounts(rentalBookingId: number) {
-  const { positions } = await getRentalReturnProgress(rentalBookingId)
-  const remaining = new Map<number, number>()
-  for (const { groupId, open } of positions) {
-    if (groupId != null) remaining.set(groupId, (remaining.get(groupId) ?? 0) + open)
-  }
-  return remaining
+  return progress.get(rentalBookingId) ?? null
 }

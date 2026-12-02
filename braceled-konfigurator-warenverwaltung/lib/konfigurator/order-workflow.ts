@@ -1,5 +1,6 @@
 import { canRecordStaffOfferDecision } from "./angebot-annahme"
 import { FULFILLMENT_STEPS } from "./fulfillment-status"
+import { warehouseStationMode } from "./warehouse-material"
 import type { FulfillmentStatus, QuoteRequest, VersandDienstleister } from "./types"
 
 export const ORDER_STEPS = [
@@ -29,8 +30,10 @@ export function getOrderNextStep(state: OrderWorkflowState, paymentBlocked = fal
   return next ? { step: next[0], label: next[1], status: state[next[0]] } : null
 }
 
-export function getOrderReturnOpenQuantity(progress: { positions: { open: number }[] } | null) {
-  return progress?.positions.length ? progress.positions.reduce((total, position) => total + position.open, 0) : null
+export function getOrderReturnOpenQuantity(progress: { positions: { open: number }[]; unresolvedReturns?: number } | null) {
+  return progress?.positions.length && !progress.unresolvedReturns
+    ? progress.positions.reduce((total, position) => total + position.open, 0)
+    : null
 }
 
 export type PrintProof = {
@@ -56,8 +59,8 @@ export function reachedStatus(current: FulfillmentStatus | null, target: Fulfill
 }
 
 export function orderHasReturn(config: QuoteRequest["config_json"]) {
-  return config.modus === "miete" || config.station === "pro" ||
-    (config.station === "eco" && config.stationModus === "miete")
+  const station = config.station?.toLowerCase()
+  return config.modus === "miete" || Boolean(station && station !== "keine" && warehouseStationMode(config) === "miete")
 }
 
 export function orderNeedsProof(config: QuoteRequest["config_json"]) {

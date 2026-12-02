@@ -1,3 +1,6 @@
+import { z } from "zod"
+import { maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
+import { showProgrammingProblem } from "@/lib/konfigurator/show-design"
 import type {
   PreisEngineInput,
   PreisEngineResult,
@@ -80,6 +83,7 @@ const VERSAND: Record<string, number> = { DE: 99.0, AT: 0, CH: 0, EU: 0 }
 const VERSAND_NACH_ABSPRACHE = new Set(["AT", "CH", "EU"])
 
 const eur = (n: number) => Math.round(n * 100) / 100
+const eventDateSchema = z.iso.date()
 
 function tier(tabelle: [number, number, number, number][], menge: number, spalte: number) {
   const row = tabelle.find((r) => menge >= r[0] && menge <= r[1])
@@ -115,6 +119,14 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
   const probedruck = probedruckOption !== "none"
 
   const fehler: string[] = []
+  const programmingProblem = showProgrammingProblem(input)
+  if (programmingProblem) fehler.push(programmingProblem)
+  if ((input.von && !eventDateSchema.safeParse(input.von).success) ||
+      (input.bis && !eventDateSchema.safeParse(input.bis).success)) {
+    fehler.push("Eventbeginn und Eventende müssen gültige Kalenderdaten sein")
+  } else if (input.von && input.bis && input.bis < input.von) {
+    fehler.push("Das Eventende liegt vor dem Beginn")
+  }
   if (!PREISE[produkt as WristlinkProdukt]) {
     fehler.push(`Unbekanntes Produkt: "${input.produkt}"`)
   }
@@ -130,8 +142,10 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
   if (Number.isFinite(menge) && menge % MENGE_STEP !== 0) {
     fehler.push("Menge muss in 50er-Schritten liegen")
   }
-  if (gruppen < 0 || gruppen > 20) {
+  if (!Number.isInteger(gruppen) || gruppen < 0 || gruppen > 20) {
     fehler.push(`Gruppen ${gruppen} außerhalb 0–20`)
+  } else if (Number.isFinite(menge) && gruppen > maxGruppenAnzahl(menge)) {
+    fehler.push(`Bei ${menge} Bändern sind höchstens ${maxGruppenAnzahl(menge)} Gruppen möglich`)
   }
   if (produkt === "textilband" && gruppen > TEXTILBAND_MAX_GRUPPEN) {
     fehler.push(`Textilband: maximal ${TEXTILBAND_MAX_GRUPPEN} Gruppen (nur 40 CH)`)

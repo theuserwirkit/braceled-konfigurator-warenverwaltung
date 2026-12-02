@@ -3,6 +3,7 @@ import { join, dirname } from "path"
 import { fileURLToPath } from "url"
 import { getQuotePaymentAmountCents, matchesStripeCheckoutPayment, readStripeCheckoutPayment } from "../lib/konfigurator/quote-payment"
 import { requiresInvoiceReview } from "../lib/konfigurator/invoice-review"
+import { isOfferExpired } from "../lib/konfigurator/angebot-annahme"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 function src(rel: string) {
@@ -27,9 +28,9 @@ assert(
   "processPaidQuote muss event_id prüfen, bevor die Lagerbuchung läuft",
 )
 
-// INSERT erst nach Finalize-Erfolgspfad
+// Erfolgreich zugeordnete Zahlung erst nach kompletter Lagerbuchung quittieren.
 const finalizeIdx = processPaid.search(/retryStripeWarehouse\s*\(/)
-const insertIdx = processPaid.search(/INSERT\s+INTO\s+stripe_webhook_events/)
+const insertIdx = Array.from(processPaid.matchAll(/INSERT\s+INTO\s+stripe_webhook_events/g)).at(-1)?.index ?? -1
 const receivedIdx = processPaid.search(/SET\s+payment_received_at\s*=/)
 assert(finalizeIdx >= 0, "processPaidQuote muss retryStripeWarehouse aufrufen")
 assert(receivedIdx >= 0 && receivedIdx < finalizeIdx, "Der Zahlungsbeleg wird vor der Lagerbuchung gespeichert")
@@ -95,5 +96,19 @@ assert(!requiresInvoiceReview({ offer_payment_mode: "stripe", sevdesk_order_id: 
   "Stripe-Rechnung wartet auf den Zahlungseingang")
 assert(requiresInvoiceReview({ offer_payment_mode: "stripe", sevdesk_order_id: "1", stripe_uses_sevdesk_invoice: true,
   payment_received_at: payment?.receivedAt }), "Stripe-Rechnung wird nach Zahlung in sevdesk geprüft")
+
+const pastExpiry = "2000-01-02T00:00:00.000Z"
+assert(!isOfferExpired({ status: "payment_pending", offer_payment_mode: "manual", accepted_at: "2000-01-01", expires_at: pastExpiry }),
+  "Eine angenommene Rechnung bleibt trotz alter Angebotsfrist offen")
+assert(isOfferExpired({ status: "payment_pending", offer_payment_mode: "stripe", accepted_at: "2000-01-01", expires_at: pastExpiry }),
+  "Ein angenommenes Stripe-Angebot wird nach Zahlungsfrist abgelaufen angezeigt")
+
+const reservationMigration = src("scripts/migration/48-quote-reservation-and-payments.sql")
+assert(/CREATE TABLE IF NOT EXISTS quote_stripe_payment_reviews/.test(reservationMigration),
+  "Zahlungen ohne eindeutige Auftragszuordnung benötigen einen dauerhaften Klärungseintrag")
+assert(/INSERT INTO quote_stripe_payment_reviews/.test(processPaid),
+  "processPaidQuote muss bestätigte, aber nicht zuordenbare Zahlungen speichern")
+assert(/payment_received_at IS NULL/.test(src("lib/konfigurator/quote-expiry.ts")),
+  "Der Ablaufjob darf vorhandene Zahlungsbelege nicht auflösen")
 
 console.log("OK – security remediation stripe webhook contracts")

@@ -10,7 +10,7 @@ import {
   getActiveFulfillmentSteps,
 } from "@/lib/konfigurator/fulfillment-status"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
-import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
+import { formatKontaktAdresse, getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import type { FulfillmentStatus, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import type { QuoteVersionRow } from "@/lib/konfigurator/quote-versions"
 import { QuoteVersionTimeline } from "@/components/angebot/quote-version-timeline"
@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { CheckCircle2, Circle, Clock, CreditCard, FileText, Package, Pencil, XCircle } from "lucide-react"
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
+import { LegacyOfferEditButton } from "@/components/angebot/legacy-offer-edit-button"
 import { canPayOnline, isOfferAwaitingAcceptance, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
 import { orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { getVersandDienstleisterLabel } from "@/lib/konfigurator/versand-dienstleister"
@@ -285,14 +286,14 @@ export function AngebotStatusView({
               </Button>
             )}
 
-            {canEdit && (
+            {canEdit && (getQuoteAccessPlz(quote.config_json) ? (
               <Button asChild variant="outline" className="w-full">
                 <Link href={`/konfigurator?edit=${quote.public_token}`}>
                   <Pencil className="h-4 w-4 mr-2" />
                   Anfrage ändern
                 </Link>
               </Button>
-            )}
+            ) : <LegacyOfferEditButton token={quote.public_token} />)}
 
             {versions.length > 1 && quote.status === "submitted" && (
               <p className="text-sm text-muted-foreground">

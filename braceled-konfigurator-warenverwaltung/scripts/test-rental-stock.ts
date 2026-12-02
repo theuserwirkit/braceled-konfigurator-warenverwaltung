@@ -1,41 +1,59 @@
 import assert from "node:assert/strict"
 import { bufferedRentalPeriod, peakRentalQuantity, summarizeRentalReturns } from "../lib/rental-stock"
 
-const band = { groupId: 7, batchId: 10, baseId: null }
-const secondBatch = { ...band, batchId: 11 }
-const base = { groupId: null, batchId: null, baseId: 5 }
-const rented = [
-  { ...band, bookingId: 1, quantity: 120 },
-  { ...band, bookingId: 1, quantity: 80 },
-  { ...secondBatch, bookingId: 1, quantity: 100 },
-  { ...base, bookingId: 1, quantity: 1 },
+const day = (date: string) => new Date(date + "T12:00:00Z")
+const bandA = { groupId: 7, batchId: 101, baseId: null }
+const bandB = { groupId: 7, batchId: 102, baseId: null }
+const controller = { groupId: null, batchId: null, baseId: 53 }
+const rentalItems = [
+  { ...bandA, itemId: 21, bookingId: 10, quantity: 40 },
+  { ...bandB, itemId: 22, bookingId: 10, quantity: 60 },
+  { ...controller, itemId: 23, bookingId: 10, quantity: 1 },
+  { ...bandA, itemId: 25, bookingId: 11, quantity: 5 },
 ]
 const firstReturn = {
-  ...band, bookingId: 1, quantity: 190, damaged: 10, returnBookingId: 4, returnedAt: "2027-01-20T12:00:00Z",
+  ...bandA, bookingId: 10, returnBookingId: 30, rentalItemId: 21, quantity: 20, damaged: 5,
+  returnedAt: "2026-12-11T12:00:00.000Z",
 }
-const partial = summarizeRentalReturns(rented, [firstReturn]).get(1)!
-assert.deepEqual(partial.positions.map(({ open }) => open), [0, 100, 1])
-assert.equal(partial.positions[0].returned, 190)
-assert.equal(partial.positions[0].damaged, 10)
-assert.deepEqual(partial.returnBookingIds, [4])
-const closed = summarizeRentalReturns(rented, [firstReturn,
-  { ...secondBatch, bookingId: 1, quantity: 100, returnBookingId: 5, returnedAt: "2027-01-21T12:00:00Z" },
-  { ...base, bookingId: 1, quantity: 1, returnBookingId: 5, returnedAt: "2027-01-21T12:00:00Z" },
-]).get(1)!
-assert.ok(closed.positions.every(({ open }) => open === 0))
-assert.deepEqual(closed.returnBookingIds, [5, 4])
-assert.equal(closed.returnedAt, "2027-01-21T12:00:00Z")
+const baseReturn = {
+  ...controller, bookingId: 10, returnBookingId: 31, rentalItemId: 23, quantity: 0, damaged: 1,
+  returnedAt: "2026-12-13T12:00:00.000Z",
+}
+const wrongCharge = { ...firstReturn, ...bandB, returnBookingId: 32 }
+const wrongRental = { ...firstReturn, bookingId: 11, returnBookingId: 33 }
+const unclearLegacy = { ...firstReturn, rentalItemId: null, returnBookingId: 34 }
+const reviewed = summarizeRentalReturns(rentalItems, [firstReturn, baseReturn, wrongCharge, wrongRental, unclearLegacy])
+const order = reviewed.get(10)!
+assert.deepEqual(order.positions.map(({ open }) => open), [15, 60, 0])
+assert.deepEqual(order.positions.map(({ damaged }) => damaged), [5, 0, 1])
+assert.equal(order.unresolvedReturns, 2)
+assert.equal(order.returnedAt, baseReturn.returnedAt)
+assert.equal(reviewed.get(11)?.positions[0].open, 5)
+assert.equal(reviewed.get(11)?.unresolvedReturns, 1)
 
-const day = (value: string) => new Date(`${value}T12:00:00Z`)
-const from = day("2027-01-10"), to = day("2027-01-22")
-const first = { from, to: day("2027-01-13"), quantity: 40 }
-const second = { from: day("2027-01-15"), to, quantity: 40 }
-assert.equal(peakRentalQuantity([first, second], from, to), 40)
-assert.equal(peakRentalQuantity([first, { ...second, from: first.to }], from, to), 80)
-const buffer = { departureBufferDays: 2, returnBufferDays: 3 }
-const regular = bufferedRentalPeriod(day("2027-01-11"), day("2027-01-12"), buffer)!
-assert.equal(regular.from.toISOString(), day("2027-01-07").toISOString())
-assert.equal(regular.to.toISOString(), day("2027-01-15").toISOString())
-const overdue = bufferedRentalPeriod(day("2027-01-11"), day("2027-01-12"), buffer, true, day("2027-01-16"))!
-assert.ok(overdue.to >= day("2027-01-22"))
-console.log("OK – Teilrückgaben je Charge und Basis, Spitzenbelegung und Puffer")
+const reliableLegacy = { ...firstReturn, bookingId: 11, rentalItemId: null, quantity: 3, damaged: 1 }
+assert.equal(summarizeRentalReturns(rentalItems, [reliableLegacy]).get(11)?.positions[0].open, 1)
+assert.equal(summarizeRentalReturns(rentalItems, [
+  firstReturn,
+  { ...firstReturn, quantity: 16, damaged: 0, returnBookingId: 35 },
+]).get(10)?.positions[0].open, 15)
+
+const from = day("2026-12-10")
+const to = day("2026-12-11")
+const buffer = { departureBufferDays: 6, returnBufferDays: 5 }
+const expected = { from: day("2026-12-02"), to: day("2026-12-16") }
+assert.deepEqual(bufferedRentalPeriod(from, to, buffer), expected)
+assert.equal(bufferedRentalPeriod(to, from, buffer), null)
+assert.equal(bufferedRentalPeriod(new Date("invalid"), to, buffer), null)
+assert.equal(bufferedRentalPeriod(from, to, buffer, true, day("2026-12-17"))?.to.getUTCFullYear(), 9999)
+assert.deepEqual(bufferedRentalPeriod(from, to, buffer, false, day("2026-12-17")), expected)
+assert.deepEqual(bufferedRentalPeriod(from, to, { departureBufferDays: 0, returnBufferDays: 0 }), { from, to })
+
+const periods = [
+  { from, to, quantity: 80 },
+  { from: day("2026-12-12"), to: day("2026-12-13"), quantity: 80 },
+]
+assert.equal(peakRentalQuantity(periods, from, day("2026-12-13")), 80)
+assert.equal(peakRentalQuantity([...periods, { from: to, to, quantity: 10 }], from, day("2026-12-13")), 90)
+assert.equal(peakRentalQuantity(periods, day("2026-12-14"), day("2026-12-15")), 0)
+console.log("OK – Rückgabe je Ausgabeposition, Altbestand, Überfälligkeit und reale Spitzenauslastung")

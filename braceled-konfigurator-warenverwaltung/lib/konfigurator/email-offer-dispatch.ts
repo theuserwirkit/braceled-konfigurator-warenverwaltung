@@ -3,14 +3,15 @@ import "server-only"
 import { createHash } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
+import { releaseQuoteBooking } from "@/lib/actions/quote-booking-internal"
 import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
-import { mapQuoteRow, revalidateAvailability } from "@/lib/quotes-internal"
+import { ensureQuoteReservation, mapQuoteRow } from "@/lib/quotes-internal"
 import { asIsoString } from "@/lib/utils/date"
 import { computeOfferExpiry } from "./angebot-annahme"
 import { renderEmailPreview, sendTemplatedEmail } from "./email"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
 import { getAppBaseUrl } from "./lead-auth"
-import { emailOfferDraftIsStale, ensureManualOfferHold, getManualOfferConfigurationError } from "./manual-offer"
+import { emailOfferDraftIsStale, getManualOfferConfigurationError } from "./manual-offer"
 import { markSevdeskOfferAsEmailed } from "./sevdesk-offer"
 import { isStripeConfigured } from "./stripe"
 import { getOfferDraftPaymentError } from "./stripe-offer-fee"
@@ -67,6 +68,8 @@ async function renderDispatchMessage(offers: DispatchOffer[], recipient: string)
     body: withBraceledEmailFooter(`Hallo,\n\nvielen Dank für deine Anfrage. Im Anhang findest du zwei getrennte Angebote für deine LED-Armbänder: zur Miete und zum Kauf. Die PDFs enthalten den Preis und die Leistungen der jeweiligen Variante.\n\nBitte bestätige nur das Angebot, das du beauftragen möchtest. Für den Zugang brauchst du die Postleitzahl deiner Firmenadresse.\n\n${links.join("\n\n")}`),
   }
 }
+
+class OfferDispatchConflict extends Error {}
 
 async function processDispatch(reference: string, ids: number[], query: TxQuery, request: DispatchRequest): Promise<DispatchResult> {
   const sql = getDb()
@@ -188,32 +191,52 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
     if (configurationError) return { success: false, error: configurationError }
 
     if (!reserved) {
-      for (const { quote } of offers) {
-        const holdError = quote.source === "manual" ? await ensureManualOfferHold(quote) : null
-        const error = holdError || await revalidateAvailability(quote)
-        if (error) return { success: false, error: `Auftrag #${quote.id}: ${error}` }
+      try {
+        await withInteractiveTransaction(async (write) => {
+          const candidates = await write(`
+            SELECT id, booking_id FROM quote_requests
+            WHERE id = ANY($1::int[]) AND external_ref = $2
+              AND status = 'submitted' AND archived_at IS NULL
+              AND email_dispatch_key IS NULL AND offer_email_sent_at IS NULL
+              AND sevdesk_order_id IS NOT NULL AND offer_pdf_data IS NOT NULL AND offer_pdf_filename IS NOT NULL
+            ORDER BY id FOR UPDATE
+          `, [ids, reference])
+          if (candidates.length !== ids.length) {
+            throw new OfferDispatchConflict("Mindestens ein Angebotsstatus hat sich geändert. Bitte neu laden und prüfen.")
+          }
+          const rental = offers.find(({ quote }) => quote.config_json.modus === "miete")
+          const purchase = offers.find(({ quote }) => quote.config_json.modus === "kauf")
+          const purchaseBooking = purchase && candidates.find(({ id }) => Number(id) === purchase.quote.id)?.booking_id
+          if (rental && purchase && purchaseBooking) {
+            await releaseQuoteBooking(Number(purchaseBooking), write)
+            await write("UPDATE quote_requests SET booking_id = NULL, reservation_expires_at = NULL WHERE id = $1", [purchase.quote.id])
+          }
+          const rentalHold = rental ? await ensureQuoteReservation(rental.quote.id, write) : null
+          if (rentalHold && !rentalHold.success) {
+            throw new OfferDispatchConflict(`Auftrag #${rental?.quote.id}: ${rentalHold.error || "Bestand kann nicht reserviert werden."}`)
+          }
+          if (purchase) {
+            const check = await ensureQuoteReservation(purchase.quote.id, write, {
+              alternativeBookingId: rentalHold?.bookingId,
+            })
+            if (!check.success) {
+              throw new OfferDispatchConflict(`Auftrag #${purchase.quote.id}: ${check.error || "Bestand kann nicht reserviert werden."}`)
+            }
+          }
+          await write(`
+            UPDATE quote_requests
+            SET status = 'approved', approved_at = NOW(), expires_at = $2, reservation_expires_at = NULL,
+              offer_payment_mode = COALESCE(offer_payment_mode, 'manual'),
+              accepted_at = NULL, accepted_ip = NULL, stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL,
+              email_dispatch_key = $3, email_dispatch_started_at = NOW(), email_dispatch_message = $4::jsonb,
+              updated_at = NOW()
+            WHERE id = ANY($1::int[])
+          `, [ids, expiresAt, key, JSON.stringify({ subject, body })])
+        })
+      } catch (error) {
+        if (error instanceof OfferDispatchConflict) return { success: false, error: error.message }
+        throw error
       }
-
-      const updated = await sql`
-        WITH candidates AS (
-          SELECT id FROM quote_requests
-          WHERE id = ANY(${ids}::int[]) AND external_ref = ${reference}
-            AND status = 'submitted' AND archived_at IS NULL
-            AND email_dispatch_key IS NULL AND offer_email_sent_at IS NULL
-            AND sevdesk_order_id IS NOT NULL AND offer_pdf_data IS NOT NULL AND offer_pdf_filename IS NOT NULL
-          FOR UPDATE
-        )
-        UPDATE quote_requests
-        SET status = 'approved', approved_at = NOW(), expires_at = ${expiresAt},
-          offer_payment_mode = COALESCE(offer_payment_mode, 'manual'),
-          accepted_at = NULL, accepted_ip = NULL, stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL,
-          email_dispatch_key = ${key}, email_dispatch_started_at = NOW(),
-          email_dispatch_message = ${JSON.stringify({ subject, body })}::jsonb,
-          updated_at = NOW()
-        WHERE id IN (SELECT id FROM candidates) AND (SELECT COUNT(*) FROM candidates) = ${ids.length}
-        RETURNING id
-      `
-      if (updated.length !== ids.length) return { success: false, error: "Mindestens ein Angebotsstatus hat sich geändert. Bitte neu laden und prüfen." }
     }
 
     const result = await sendTemplatedEmail({

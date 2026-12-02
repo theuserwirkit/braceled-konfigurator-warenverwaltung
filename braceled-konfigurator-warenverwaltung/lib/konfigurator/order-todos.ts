@@ -48,9 +48,14 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
     LEFT JOIN quote_order_operations operations ON operations.quote_id = qr.id
     LEFT JOIN LATERAL (
       SELECT jsonb_agg(jsonb_build_object('group_id', bi.group_id, 'batch_id', bi.batch_id, 'base_id', bi.base_id,
-        'anzahl', bi.anzahl, 'anzahl_basen', bi.anzahl_basen)) AS items,
+        'anzahl', bi.anzahl, 'anzahl_basen', bi.anzahl_basen, 'movement_mode', bi.movement_mode,
+        'group', CASE WHEN g.id IS NOT NULL THEN jsonb_build_object('name', g.name) END,
+        'base', CASE WHEN bs.id IS NOT NULL THEN jsonb_build_object('seriennummer', bs.seriennummer,
+          'station_typ', bs.station_typ, 'kanalanzahl', bs.kanalanzahl) END)) AS items,
         MAX(b.datum_rueckgabe_geplant) AS return_due_at
       FROM bookings b JOIN booking_items bi ON bi.booking_id = b.id
+      LEFT JOIN groups g ON g.id = bi.group_id
+      LEFT JOIN bases bs ON bs.id = bi.base_id
       WHERE b.id = qr.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
     ) stock ON qr.status = 'paid'
     LEFT JOIN LATERAL (

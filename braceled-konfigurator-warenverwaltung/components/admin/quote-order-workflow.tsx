@@ -154,6 +154,8 @@ export function QuoteOrderWorkflow({
   const packingDocsPrinted = Boolean(quote.packing_docs_printed_at)
   const canConfirmPrint = editable && !packingDocsPrinted
   const canReserve = !closed && ["submitted", "approved", "payment_pending"].includes(quote.status)
+  const reservationUntil = quote.status === "submitted" ? quote.reservation_expires_at
+    : quote.accepted_at && quote.offer_payment_mode === "manual" ? null : quote.expires_at
   const warehouse = <QuoteWarehousePanel {...warehousePanelProps}
     warehouseData={{ ...warehousePanelProps.warehouseData, primaryBooking }}
     embedded canChangeAllocation={!closed} />
@@ -165,7 +167,7 @@ export function QuoteOrderWorkflow({
         <h3 className="font-medium">Lagerreservierung</h3>
         {primaryBooking ? <>
           <p className="text-sm">Buchung #{primaryBooking.id} · {quote.config_json.menge} Bänder
-            {quote.expires_at && <> · gültig bis {formatDateTime(quote.expires_at)}</>}
+            {primaryBooking.status === "ANFRAGE" && reservationUntil && <> · gültig bis {formatDateTime(reservationUntil)}</>}
           </p>
           {warehouse}
         </> : <>
@@ -262,6 +264,9 @@ export function QuoteOrderWorkflow({
         if (paymentBlocked) return <QuotePaymentWarehouseNotice quoteId={quote.id} error={quote.payment_booking_error} canManage={editable} />
         if (quote.status !== "paid") return editable
           ? <>
+            {quote.payment_follow_up_at && <p className="text-sm text-muted-foreground">
+              Wiedervorlage Zahlung am {formatDateTime(quote.payment_follow_up_at)}.
+            </p>}
             {paymentLink}
             <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={stripePaymentUrl ? undefined : quote.stripe_payment_link_url} recordOnly embedded />
           </>

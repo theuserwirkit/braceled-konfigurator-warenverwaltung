@@ -50,6 +50,7 @@ import {
 } from "@/lib/konfigurator/fulfillment-status"
 import { VERSAND_DIENSTLEISTER_OPTIONS } from "@/lib/konfigurator/versand-dienstleister"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
+import { orderHasReturn } from "@/lib/konfigurator/order-workflow"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, QuoteRequest, VersandDienstleister } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
@@ -162,11 +163,12 @@ export function QuoteFulfillmentWorkflow({
   const hasDruck = Boolean(quote.config_json.druck)
   const steps = getActiveFulfillmentSteps(hasDruck)
   const current = quote.fulfillment_status
-  const next = getNextFulfillmentStep(current, hasDruck)
+  const returnRequired = orderHasReturn(quote.config_json)
+  const next = getNextFulfillmentStep(current, hasDruck, returnRequired)
   const step = next ? `${quote.id}:${next}` : null
   const mailEdited = step != null && editedStep === step
   const complete = isFulfillmentComplete(current, hasDruck)
-  const canSkipReturn = canCompleteWithoutReturn(current)
+  const canSkipReturn = !returnRequired && canCompleteWithoutReturn(current)
 
   const previewStep = useRef<string | null>(null)
   useEffect(() => {
@@ -259,9 +261,9 @@ export function QuoteFulfillmentWorkflow({
       const stepLabel = FULFILLMENT_STATUS_LABELS[next]
       toast({
         title: `Schritt „${stepLabel}" abgeschlossen`,
-        description: confirmSendMail
+        description: result.mailSent
           ? `Kunden-Mail an ${leadEmail} gesendet.`
-          : "Ohne Kunden-Mail fortgefahren.",
+          : confirmSendMail ? "Der Kunden-Mailversand ist nicht bestätigt." : "Ohne Kunden-Mail fortgefahren.",
       })
       setComment("")
       setInternalNote("")

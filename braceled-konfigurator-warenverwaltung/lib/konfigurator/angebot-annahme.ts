@@ -7,7 +7,10 @@ export function computeOfferExpiry(from: Date = new Date()): Date {
   return new Date(from.getTime() + OFFER_VALIDITY_DAYS * 24 * 60 * 60 * 1000)
 }
 
-export function isOfferExpired(quote: Pick<QuoteRequest, "expires_at">): boolean {
+export function isOfferExpired(
+  quote: Pick<QuoteRequest, "expires_at"> & Partial<Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at">>,
+): boolean {
+  if (quote.status === "payment_pending" && quote.offer_payment_mode === "manual" && quote.accepted_at) return false
   return quote.expires_at != null && new Date(quote.expires_at).getTime() <= Date.now()
 }
 

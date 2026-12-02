@@ -427,10 +427,12 @@ export const TECHNIKER_STEUERPULT_OPTIONS = [
   },
 ] as const
 
+export const MAX_PREPROGRAMMED_SCENES = 8
+
 export const VORPROGRAMMIERT_INFO = {
   title: "Szenen vorprogrammieren",
   description:
-    "Bis zu 8 Szenen im Vorfeld, inkl. 1 Korrekturschleife und Video vorab. Intelligentes Steuerpult zur Miete.",
+    `Bis zu ${MAX_PREPROGRAMMED_SCENES} Szenen im Vorfeld, inkl. 1 Korrekturschleife und Video vorab. Intelligentes Steuerpult zur Miete.`,
   imageSrc: "/images/steuerkonsole-vorprogrammiert.png",
   preisNetto: 700,
 } as const

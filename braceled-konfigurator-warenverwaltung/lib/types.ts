@@ -39,12 +39,14 @@ export interface BookingWithRelations {
     group_id: number | null
     batch_id: number | null
     base_id?: number | null
+    movement_mode?: "miete" | "kauf" | null
+    reference_rental_item_id?: number | null
     anzahl: number
     anzahl_fehlt?: number | null
     anzahl_basen?: number | null
     group?: { id: number; name: string } | null
     batch?: { id: number; code: string; funktionsumfang: string } | null
-    base?: { id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; seriennummer?: string | null } | null
+    base?: { id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; seriennummer?: string | null; station_typ?: string } | null
   }>
   /** Legacy-Felder für ältere Komponenten */
   typ?: string
@@ -60,7 +62,8 @@ export interface BookingWithRelations {
   } | null
   referenceRental?: { id: number } | null
   quote_modus?: string | null
-  rental_return_open?: boolean
+  rental_open_quantity?: number
+  rental_return_allowed?: boolean
 }
 
 export interface CreateBookingInput {
@@ -79,11 +82,14 @@ export interface CreateBookingInput {
     anzahlFehlt?: number
   }>
   customerName?: string
+  customerId?: number
   datumAusgabe?: Date
   datumRueckgabeGeplant?: Date
   datumRueckgabeIst?: Date
   referenceRentalId?: number
+  returnRequestId?: string
   expectedReturnBookingIds?: number[]
+  returnItems?: Array<{ rentalItemId: number; anzahl: number; anzahlFehlt: number }>
   bemerkung?: string
 }
 
@@ -120,6 +126,7 @@ export interface BaseRow {
   hersteller: string
   kanalanzahl: number
   seriennummer?: string | null
+  station_typ?: string
   firmwareversion: string | null
   funktionsumfang: string | null
   batch_id?: number | null
@@ -142,6 +149,8 @@ export interface BookingRow {
 }
 
 export interface BookingItemRow {
+  movement_mode?: "miete" | "kauf" | null
+  reference_rental_item_id?: number | null
   id: number
   booking_id: number
   group_id: number | null

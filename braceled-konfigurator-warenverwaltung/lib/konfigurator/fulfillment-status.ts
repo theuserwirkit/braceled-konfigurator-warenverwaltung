@@ -55,7 +55,6 @@ export function isFulfillmentComplete(
   return current === steps[steps.length - 1]
 }
 
-/** Ab „versandt“ (oder mitten in der Rücksendung) ohne Rücksendung abschließbar. */
 export function canCompleteWithoutReturn(
   current: FulfillmentStatus | null | undefined,
 ): boolean {

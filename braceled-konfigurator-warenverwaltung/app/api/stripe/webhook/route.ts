@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
     const session = event.data.object
     const quoteId = session.metadata?.quote_request_id
 
-    if (quoteId && /^\d+$/.test(quoteId) && Number.isSafeInteger(Number(quoteId)) && Number(quoteId) > 0) {
+    if (quoteId && /^\d+$/.test(quoteId) && Number(quoteId) > 0 && Number(quoteId) <= 2147483647) {
       try {
         const payment = readStripeCheckoutPayment(session, event.created)
         if (!payment) return Response.json({ received: true })

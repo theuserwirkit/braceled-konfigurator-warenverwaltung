@@ -22,8 +22,8 @@ interface RentalEvent {
   datumRueckgabePlan: string | null
   datumRueckgabeIst: string | Date | null
   isReturned: boolean
-  bands: Array<{ groupId: number; groupName: string; anzahl: number; offen?: number }>
-  bases: Array<{ baseId: number; baseBezeichnung: string; anzahl: number; offen?: number }>
+  bands: Array<{ groupId: number; groupName: string; anzahl: number; open: number }>
+  bases: Array<{ baseId: number; baseBezeichnung: string; anzahl: number; open: number }>
   quoteId?: number
   isQuoteOnly?: boolean
 }
@@ -91,30 +91,15 @@ function computeDailyLoad(
 
   for (const ev of events) {
     if (!ev.datumAusgabe || ev.isReturned || ev.isQuoteOnly) continue
-
-    const isTentative = ev.status === "ANFRAGE"
     const period = bufferedRentalPeriod(
-      new Date(ev.datumAusgabe),
-      ev.datumRueckgabePlan ? new Date(ev.datumRueckgabePlan) : null,
-      { departureBufferDays, returnBufferDays },
-      ev.status === "BESTAETIGT",
+      new Date(ev.datumAusgabe), ev.datumRueckgabePlan ? new Date(ev.datumRueckgabePlan) : null,
+      { departureBufferDays, returnBufferDays }, ev.status === "BESTAETIGT",
     )
-    if (!period || !isInRange(day, new Date(period.from), new Date(period.to))) continue
-
-    const bandMap = isTentative ? tentativeBands : bands
-    const baseMap = isTentative ? tentativeBases : bases
-
-    // Count bands committed on this day
-    for (const b of ev.bands) {
-      const prev = bandMap.get(b.groupId) || 0
-      bandMap.set(b.groupId, prev + (b.offen ?? b.anzahl))
-    }
-
-    // Count bases committed
-    for (const b of ev.bases) {
-      const prev = baseMap.get(b.baseId) || 0
-      baseMap.set(b.baseId, prev + (b.offen ?? b.anzahl))
-    }
+    if (!period || !isInRange(new Date(day), period.from, period.to)) continue
+    const bandMap = ev.status === "ANFRAGE" ? tentativeBands : bands
+    const baseMap = ev.status === "ANFRAGE" ? tentativeBases : bases
+    for (const band of ev.bands) bandMap.set(band.groupId, (bandMap.get(band.groupId) ?? 0) + band.open)
+    for (const base of ev.bases) baseMap.set(base.baseId, (baseMap.get(base.baseId) ?? 0) + base.open)
   }
 
   return { bands, bases, tentativeBands, tentativeBases }
@@ -189,11 +174,11 @@ function DayCell({
     const eventEnd = ev.isReturned && ev.datumRueckgabeIst
       ? new Date(ev.datumRueckgabeIst)
       : ev.datumRueckgabePlan ? new Date(ev.datumRueckgabePlan) : addDays(eventStart, 3)
-    const period = ev.isReturned ? { from: eventStart, to: eventEnd } : bufferedRentalPeriod(
-      eventStart, eventEnd, { departureBufferDays, returnBufferDays }, !ev.isQuoteOnly && ev.status === "BESTAETIGT",
+    const range = ev.isReturned ? { from: eventStart, to: eventEnd } : bufferedRentalPeriod(
+      eventStart, eventEnd, { departureBufferDays, returnBufferDays }, ev.status === "BESTAETIGT",
     )
-    if (!period) return false
-    const { from, to } = period
+    if (!range) return false
+    const { from, to } = range
     return isInRange(new Date(date), new Date(from), new Date(to))
   })
 
@@ -387,7 +372,7 @@ export function CalendarView({
         <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-wristlink-cyan inline-block" /> Aktive Vermietung</div>
         <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-wristlink-purple inline-block" /> Verkauf / Lieferung</div>
         <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-slate-400 inline-block" /> Abgeschlossen</div>
-        <div className="ml-auto text-[11px]">inkl. {departureBufferDays} WT Vorlauf · {returnBufferDays} Tage Nachlauf</div>
+        <div className="ml-auto text-[11px]">inkl. {departureBufferDays} WT Vorlauf · {returnBufferDays} Tage Nachlauf · 10% Schwund-Forecast</div>
       </div>
 
       {viewMode === "kalender" ? (

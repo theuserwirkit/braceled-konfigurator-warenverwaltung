@@ -42,7 +42,7 @@ async function prepareStripeInvoice(quoteId: number) {
       INSERT INTO quote_sevdesk_invoices (quote_id, sevdesk_order_id, creation_started_at)
       VALUES ($1, $2, NOW())
       ON CONFLICT (quote_id) DO UPDATE SET creation_started_at = NOW()
-      WHERE quote_sevdesk_invoices.sevdesk_order_id = $2
+      WHERE quote_sevdesk_invoices.sevdesk_order_id = $2 AND quote_sevdesk_invoices.sent_at IS NULL
         AND quote_sevdesk_invoices.creation_started_at IS NULL AND quote_sevdesk_invoices.sevdesk_invoice_id IS NULL
       RETURNING quote_id
     `, [quoteId, orderId])
@@ -104,7 +104,7 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
           idempotencyKey: `braceled-invoice/${quoteId}/${action.revision}`,
         })
         if (!result.success) return { success: false, error: "Die Rechnung konnte nicht versendet werden. Bitte erneut versuchen." }
-        await query("UPDATE quote_sevdesk_invoices SET sent_at = NOW() WHERE quote_id = $1", [quoteId])
+        await query("UPDATE quote_sevdesk_invoices SET sent_at = NOW() WHERE quote_id = $1 AND revision = $2", [quoteId, action.revision])
         return { success: true, publishedToken: quote.public_token }
       }
 
@@ -159,13 +159,15 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
       const pdf = await downloadSevdeskInvoicePdf(invoiceId)
       await query(`
         INSERT INTO quote_sevdesk_invoices (quote_id, sevdesk_order_id, sevdesk_invoice_id, invoice_number,
-          offer_gross_cents, invoice_gross_cents, quote_snapshot_gross_cents, pdf_filename, pdf_data, revision)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          offer_gross_cents, invoice_gross_cents, quote_snapshot_gross_cents, pdf_filename, pdf_data, revision, quote_version_number)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+          COALESCE((SELECT MAX(version_number) FROM quote_request_versions WHERE quote_request_id = $1), 0))
         ON CONFLICT (quote_id) DO UPDATE SET sevdesk_order_id = EXCLUDED.sevdesk_order_id,
           sevdesk_invoice_id = EXCLUDED.sevdesk_invoice_id, invoice_number = EXCLUDED.invoice_number,
           offer_gross_cents = EXCLUDED.offer_gross_cents, invoice_gross_cents = EXCLUDED.invoice_gross_cents,
           quote_snapshot_gross_cents = EXCLUDED.quote_snapshot_gross_cents,
           pdf_filename = EXCLUDED.pdf_filename, pdf_data = EXCLUDED.pdf_data, revision = EXCLUDED.revision,
+          quote_version_number = EXCLUDED.quote_version_number,
           reviewed_at = NULL, reviewed_by = NULL, difference_acknowledged = FALSE
       `, [quoteId, orderId, invoiceId, invoice.invoiceNumber, offerCents, invoiceCents, grossCents(quote.price_snapshot_json.gesamt_brutto),
         pdf.filename || `${invoice.invoiceNumber}.pdf`, pdf.data, randomUUID()])

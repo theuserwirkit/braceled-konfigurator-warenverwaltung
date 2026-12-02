@@ -28,7 +28,7 @@ import {
 import { isFulfillmentComplete } from "@/lib/konfigurator/fulfillment-status"
 import { ACTIVE_STATUSES } from "@/lib/konfigurator/quote-status"
 import type { FulfillmentStatus, QuoteStatus } from "@/lib/konfigurator/types"
-import { rentalStockKey, type RentalReturnProgress } from "@/lib/rental-stock"
+import type { RentalReturnProgress } from "@/lib/rental-stock"
 import type { BookingStatus, BookingWithRelations } from "@/lib/types"
 import { formatDate } from "@/lib/utils/date"
 import { getBookingTypeColor, getBookingTypeLabel } from "@/lib/utils/booking"
@@ -224,45 +224,18 @@ function PrimaryBookingSection({
   )
 }
 
-function getAllocationReadiness(
-  primaryBooking: BookingWithRelations | null,
-  stationInfo: QuoteStationInfo | null,
-  requiredMenge: number,
-) {
-  const bandItems = primaryBooking?.items.filter((item) => item.group_id != null) ?? []
-  const bandAllocationComplete =
-    bandItems.length > 0 &&
-    bandItems.every((item) => item.group_id != null && item.batch_id != null) &&
-    bandItems.reduce((sum, item) => sum + (item.anzahl || 0), 0) === requiredMenge
-  const baseItems = primaryBooking?.items.filter((item) => item.base_id) ?? []
-  const baseAllocationComplete =
-    baseItems.length > 0 &&
-    baseItems.some((item) => (item.anzahl_basen ?? item.anzahl ?? 0) >= 1)
-  const needsBase = stationInfo != null
-  const allocationComplete = bandAllocationComplete && (!needsBase || baseAllocationComplete)
-
-  return {
-    bandAllocationComplete,
-    baseAllocationComplete,
-    needsBase,
-    allocationComplete,
-  }
-}
-
 function FulfillmentReadinessHint({
   quoteStatus,
   fulfillmentStatus,
   hasDruck,
   primaryBooking,
-  stationInfo,
-  requiredMenge,
+  allocationReady,
 }: {
   quoteStatus: QuoteStatus
   fulfillmentStatus: FulfillmentStatus | null
   hasDruck: boolean
   primaryBooking: BookingWithRelations | null
-  stationInfo: QuoteStationInfo | null
-  requiredMenge: number
+  allocationReady?: boolean
 }) {
   const fulfillmentActive =
     quoteStatus === "paid" &&
@@ -270,13 +243,6 @@ function FulfillmentReadinessHint({
     !isFulfillmentComplete(fulfillmentStatus, hasDruck)
 
   if (!fulfillmentActive) return null
-
-  const hasBooking = primaryBooking != null
-  const { bandAllocationComplete, baseAllocationComplete, needsBase } = getAllocationReadiness(
-    primaryBooking,
-    stationInfo,
-    requiredMenge,
-  )
 
   function CheckItem({ ok, label }: { ok: boolean; label: string }) {
     return (
@@ -288,9 +254,8 @@ function FulfillmentReadinessHint({
 
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground border-b pb-3">
-      <CheckItem ok={hasBooking} label="Buchung verknüpft" />
-      <CheckItem ok={bandAllocationComplete} label="Leuchtgruppe + Charge" />
-      {needsBase && <CheckItem ok={baseAllocationComplete} label="Basis" />}
+      <CheckItem ok={Boolean(primaryBooking)} label="Buchung verknüpft" />
+      <CheckItem ok={allocationReady === true} label="Material vollständig zugewiesen" />
     </div>
   )
 }
@@ -379,19 +344,21 @@ function ReturnSection({
   quoteId,
   quoteStatus,
   primaryBooking,
+  fulfillmentStatus,
   progress,
 }: {
   quoteId: number
   quoteStatus: QuoteStatus
   primaryBooking: BookingWithRelations | null
+  fulfillmentStatus: FulfillmentStatus | null
   progress: RentalReturnProgress | null
 }) {
   const [showReturnDialog, setShowReturnDialog] = useState(false)
   const positions = progress?.positions ?? []
-  const canCaptureReturn = Boolean(primaryBooking && quoteStatus === "paid" && positions.some((position) => position.open > 0))
-  const items = new Map(primaryBooking?.items.map((item) => [
-    rentalStockKey({ groupId: item.group_id, batchId: item.batch_id, baseId: item.base_id ?? null }), item,
-  ]))
+  const canCaptureReturn = primaryBooking?.status === "BESTAETIGT" && quoteStatus === "paid" &&
+    ["versandt", "ruecksendung_angekommen", "zurueckgepackt"].includes(fulfillmentStatus ?? "") &&
+    positions.some((position) => position.open > 0)
+  const items = new Map(primaryBooking?.items.map((item) => [item.id, item]))
 
   return (
     <section id="lager-rueckgabe" tabIndex={-1} className="space-y-3 border-t pt-4 scroll-mt-24">
@@ -408,10 +375,9 @@ function ReturnSection({
           </TableHeader>
           <TableBody>
             {positions.map((position) => {
-              const key = rentalStockKey(position)
-              const item = items.get(key)
+              const item = items.get(position.itemId)
               return (
-                <TableRow key={key}>
+                <TableRow key={position.itemId}>
                   <TableCell>
                     {item?.base?.bezeichnung ?? (item?.group ? formatGroupDisplayLabel(item.group.name) : "Material")}
                     {item?.base?.seriennummer && <span className="block text-xs text-muted-foreground">{item.base.seriennummer}</span>}
@@ -419,7 +385,7 @@ function ReturnSection({
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{position.returned}</TableCell>
                   <TableCell className="text-right tabular-nums">{position.damaged}</TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{position.open} / {position.rented}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{position.open} / {position.quantity}</TableCell>
                 </TableRow>
               )
             })}
@@ -427,6 +393,7 @@ function ReturnSection({
         </Table>
       ) : <p className="text-sm text-muted-foreground">Für die Rückgabe muss zuerst Mietmaterial zugewiesen sein.</p>}
 
+      {Boolean(progress?.unresolvedReturns) && <p className="text-sm text-amber-700">Uneindeutige Altbuchungen bitte anhand der Protokolle prüfen.</p>}
       {canCaptureReturn && <Button onClick={() => setShowReturnDialog(true)} className="gap-2">
         <RotateCcw className="h-4 w-4" />
         Rückgabe erfassen
@@ -576,7 +543,7 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
     quoteId,
     quoteStatus,
     modus,
-    requiredMenge,
+    allocationReady,
     hasDruck = false,
     fulfillmentStatus,
     warehouseData,
@@ -588,7 +555,7 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
 
   if (props.section === "return") return <ReturnSection
     quoteId={quoteId} quoteStatus={quoteStatus}
-    primaryBooking={primaryBooking} progress={returnProgress}
+    primaryBooking={primaryBooking} fulfillmentStatus={fulfillmentStatus} progress={returnProgress}
   />
 
   if (!shouldShowPanel(props)) {
@@ -610,8 +577,7 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
           fulfillmentStatus={fulfillmentStatus}
           hasDruck={hasDruck}
           primaryBooking={primaryBooking}
-          stationInfo={stationInfo}
-          requiredMenge={requiredMenge}
+          allocationReady={allocationReady}
         />
       )}
 
@@ -623,7 +589,7 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
             quoteStatus={quoteStatus}
             booking={primaryBooking}
             variant={embedded ? "workflow" : variant}
-            canChangeAllocation={props.canChangeAllocation}
+            canChangeAllocation={props.canChangeAllocation !== false && (!fulfillmentStatus || ["angenommen", "vorbereitet"].includes(fulfillmentStatus))}
           />
         </div>
       ) : quoteStatus === "paid" ||
@@ -640,6 +606,7 @@ export function QuoteWarehousePanel(props: QuoteWarehousePanelProps) {
           quoteId={quoteId}
           quoteStatus={quoteStatus}
           primaryBooking={primaryBooking}
+          fulfillmentStatus={fulfillmentStatus}
           progress={returnProgress}
         />
       )}

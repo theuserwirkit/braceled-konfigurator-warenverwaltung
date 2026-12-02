@@ -83,7 +83,7 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agre
         Rechnungsnummer
         <Input value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} maxLength={100} disabled={pending} />
       </label>}
-      {!hasPdf && <p className="text-sm text-muted-foreground">
+      {!hasPdf && !invoice?.sentAt && <p className="text-sm text-muted-foreground">
         {invoice?.created ? "Die Rechnung ist in sevdesk vorhanden. Rufe das PDF zur Prüfung ab." : "Die Rechnung wurde noch nicht abgerufen."}
       </p>}
       {revision && invoice && offerGrossCents != null && invoiceGrossCents != null && (

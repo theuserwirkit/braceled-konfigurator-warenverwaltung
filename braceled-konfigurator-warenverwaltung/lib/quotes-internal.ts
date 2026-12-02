@@ -5,7 +5,13 @@ import { after } from "next/server"
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
 import {
+  checkQuoteBandCapacity,
+  createQuoteHoldBooking,
+  ensureQuoteRentalBooking,
+  ensureQuoteStations,
   finalizeQuoteBookingOnPayment,
+  releaseQuoteBooking,
+  validateSaleReservation,
   revalidateBookingPaths,
   reserveQuoteStock,
 } from "@/lib/actions/quote-booking-internal"
@@ -68,6 +74,7 @@ import {
   usesArmbandLager,
 } from "@/lib/konfigurator/product-info"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
+import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanzahl"
 import { normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
 import { getRejectionMessage, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
@@ -84,7 +91,7 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
     offer_pdf_data: _pdf, offer_pdf_mime_type: _mime,
     stripe_payment_intent_id: _intent, stripe_payment_amount_cents: _amount, stripe_invoice_id: _invoice,
     manual_submission_id, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at, offer_pdf_changed_at,
-    email_dispatch_message: _dispatchMessage, ...safeRow
+    email_dispatch_message: _dispatchMessage, email_dispatch_key: _dispatchKey, ...safeRow
   } = row
   return {
     ...safeRow,
@@ -102,8 +109,11 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
     payment_booking_error: (row.payment_booking_error as string | null) ?? null,
     stripe_uses_sevdesk_invoice: (row.stripe_uses_sevdesk_invoice as boolean | null) ?? null,
     expires_at: asIsoString(row.expires_at),
+    reservation_expires_at: asIsoString(row.reservation_expires_at),
+    payment_follow_up_at: asIsoString(row.payment_follow_up_at),
     cancelled_at: asIsoString(row.cancelled_at),
     created_at: asIsoString(row.created_at) ?? (safeRow.created_at as string),
+    updated_at: asIsoString(row.updated_at),
     packing_docs_printed_at: asIsoString(row.packing_docs_printed_at),
     archived_at: asIsoString(row.archived_at),
     druckkosten_netto: row.druckkosten_netto != null ? Number(row.druckkosten_netto) : null,
@@ -270,51 +280,45 @@ export async function createQuoteWithHold(input: {
   manualSubmission?: { id: string; paymentMode: OfferPaymentMode }
 }): Promise<{ success: boolean; error?: string; quoteId?: number; publicToken?: string }> {
   const publicToken = randomUUID()
-  const sql = getDb()
-
-  const inserted = await sql`
-    INSERT INTO quote_requests (
+  const config = {
+    ...input.config,
+    produkt: String(input.config.produkt).trim().toLowerCase(),
+    modus: String(input.config.modus).trim().toLowerCase(),
+  }
+  const lead = await getLeadById(input.leadId)
+  const quoteId = await withInteractiveTransaction(async (query) => {
+    const [inserted] = await query(`INSERT INTO quote_requests (
       lead_id, public_token, config_json, price_snapshot_json, status, source,
       external_ref, notes, submitted_at, manual_submission_id, offer_payment_mode
-    ) VALUES (
-      ${input.leadId},
-      ${publicToken},
-      ${JSON.stringify(input.config)},
-      ${JSON.stringify(input.price)},
-      'submitted',
-      ${input.source},
-      ${input.externalRef || null},
-      ${input.notes || null},
-      NOW(),
-      ${input.manualSubmission?.id ?? null},
-      ${input.manualSubmission?.paymentMode ?? null}
-    )
-    RETURNING id
-  `
+    ) VALUES ($1, $2, $3::jsonb, $4::jsonb, 'submitted', $5, $6, $7, NOW(), $8, $9)
+    RETURNING id`, [
+      input.leadId, publicToken, JSON.stringify(config), JSON.stringify(input.price), input.source,
+      input.externalRef || null, input.notes || null, input.manualSubmission?.id ?? null,
+      input.manualSubmission?.paymentMode ?? null,
+    ])
+    const id = Number(inserted.id)
+    await ensureInitialQuoteVersion({
+      quoteRequestId: id,
+      config,
+      price: input.price as unknown as Record<string, unknown>,
+      changedBy: input.source === "manual" ? "admin" : "customer",
+    }, query)
 
-  const quoteId = inserted[0].id as number
-  const lead = await getLeadById(input.leadId)
-
-  await ensureInitialQuoteVersion({
-    quoteRequestId: quoteId,
-    config: input.config,
-    price: input.price as unknown as Record<string, unknown>,
-    changedBy: input.source === "manual" ? "admin" : "customer",
+    // Paired email offers share one alternative's stock until the customer chooses.
+    const pairedPurchase = config.modus === "kauf" && isForwardedEmailReference(input.externalRef)
+    const hold = pairedPurchase ? { success: true, bookingId: undefined, error: undefined } :
+      await createQuoteHoldBooking(id, config, lead?.email, query, { leadId: input.leadId })
+    if (!hold.success) {
+      await query(`UPDATE quote_requests
+        SET notes = concat_ws(chr(10), notes, $2::text), updated_at = NOW() WHERE id = $1`,
+      [id, `[System] Hold bei Anfrage: ${hold.error || "Hold fehlgeschlagen"}`])
+    } else if (hold.bookingId) {
+      await query(`UPDATE quote_requests SET booking_id = $2,
+        reservation_expires_at = NOW() + INTERVAL '48 hours', updated_at = NOW() WHERE id = $1`, [id, hold.bookingId])
+    }
+    return id
   })
-
-  // Hold-Fehler blockiert die Anfrage nicht (Soft-Submit): Quote bleibt submitted,
-  // Team sieht den Hinweis in notes und prüft manuell.
-  const hold = await reserveQuoteStock(quoteId)
-  if (!hold.success) {
-    const holdWarning = hold.error || "Hold fehlgeschlagen"
-    await sql`
-      UPDATE quote_requests SET
-        notes = COALESCE(notes || E'\n', '') || ${`[System] Hold bei Anfrage: ${holdWarning}`},
-        updated_at = NOW()
-      WHERE id = ${quoteId}
-    `
-  }
-
+  revalidateBookingPaths()
   if (input.source === "konfigurator") await scheduleConfiguratorDraft(quoteId, 1)
 
   const notificationTasks: Array<{ name: string; task: Promise<unknown> }> = []
@@ -334,7 +338,7 @@ export async function createQuoteWithHold(input: {
     }
     notificationTasks.push({
       name: "team-notifications",
-      task: notifyTeamAboutQuote(quoteId, lead.email, input.config, priceNotify, input.source),
+      task: notifyTeamAboutQuote(quoteId, lead.email, config, priceNotify, input.source),
     })
   }
 
@@ -368,32 +372,29 @@ export async function createExternalQuoteRequest(
     return { success: false, error: `Ungültige Konfiguration: ${formatZodError(configResult.error)}` }
   }
 
-  if (input.price_snapshot !== undefined) {
-    const priceSnapshotResult = priceSnapshotSchema.safeParse(input.price_snapshot)
-    if (!priceSnapshotResult.success) {
-      return {
-        success: false,
-        error: `Ungültiger price_snapshot: ${formatZodError(priceSnapshotResult.error)}`,
-      }
-    }
+  const config = configResult.data as QuoteConfig
+  const computed = rechnePreis(config)
+  if (!computed.gueltig) return { success: false, error: computed.fehler.join("; ") }
+  if (config.modus === "miete" && !config.von) {
+    return { success: false, error: "Mietzeitraum (von) ist erforderlich" }
+  }
+  if (config.bis && (!config.von || config.bis < config.von)) {
+    return { success: false, error: "Das Eventende liegt vor dem Beginn oder der Beginn fehlt." }
   }
 
+  const supplied = priceSnapshotSchema.safeParse(input.price_snapshot ?? {})
+  if (!supplied.success) return { success: false, error: `Ungültiger price_snapshot: ${formatZodError(supplied.error)}` }
+  const price = { ...computed, ...supplied.data, gueltig: true as const }
+  if (![price.gesamt_netto, price.gesamt_brutto].every((amount) => Number.isFinite(amount) && amount >= 0)) {
+    return { success: false, error: "Netto- und Bruttosumme müssen gültig sein." }
+  }
+
+  if (usesArmbandLager(config.produkt)) config.kanalanzahl = await resolveKanalanzahlForConfig(config)
   const lead = await getOrCreateVerifiedLeadForEmail(input.email)
-  const price = input.price_snapshot
-    ? { ...input.price_snapshot, gueltig: true }
-    : rechnePreis(input.config)
-
-  if (!input.price_snapshot) {
-    const computed = price as ReturnType<typeof rechnePreis>
-    if (!computed.gueltig) {
-      return { success: false, error: computed.fehler.join("; ") }
-    }
-  }
-
   return createQuoteWithHold({
     leadId: lead.id,
-    config: input.config,
-    price: price as ReturnType<typeof rechnePreis>,
+    config,
+    price,
     source: "n8n_email",
     externalRef: input.external_ref,
     notes: input.notes,
@@ -410,6 +411,7 @@ export async function getQuoteByIdInternal(id: number, lockQuery?: TxQuery): Pro
       qr.stripe_event_id, qr.rejection_reason, qr.external_ref, qr.notes, qr.submitted_at, qr.approved_at,
       qr.offer_payment_mode, qr.accepted_at, qr.accepted_ip, qr.paid_at, qr.expires_at, qr.cancelled_at,
       qr.payment_received_at, qr.payment_booking_error, qr.stripe_uses_sevdesk_invoice,
+      qr.reservation_expires_at, qr.payment_follow_up_at,
       qr.fulfillment_status, qr.tracking_number, qr.versand_dienstleister, qr.payment_method, qr.payment_note,
       qr.return_booking_id, qr.offer_pdf_filename, qr.sevdesk_order_id, qr.sevdesk_order_number,
       qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at, qr.offer_pdf_changed_at,
@@ -425,6 +427,7 @@ export async function getQuoteByIdInternal(id: number, lockQuery?: TxQuery): Pro
 
 export async function updateQuoteByPublicToken(input: {
   publicToken: string
+  expectedUpdatedAt?: string | null
   incomingConfig: QuoteConfig
   availabilityLevel: AvailabilityStressLevel
   availabilityLabel?: string | null
@@ -455,6 +458,7 @@ export async function updateQuoteByPublicToken(input: {
       await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`configurator-offer:${quote.id}`])
       const current = await getQuoteByIdInternal(quote.id, query)
       if (!current || !canCustomerEditQuote(current) ||
+          (input.expectedUpdatedAt !== undefined && current.updated_at !== input.expectedUpdatedAt) ||
           current.stripe_checkout_session_id !== quote.stripe_checkout_session_id ||
           JSON.stringify(current.config_json) !== JSON.stringify(previous)) return null
 
@@ -474,27 +478,30 @@ export async function updateQuoteByPublicToken(input: {
         changedBy: "customer", changeSummary,
       }, query)
 
+      await releaseQuoteBooking(current.booking_id, query)
       await query(`
         UPDATE quote_requests SET config_json = $2, price_snapshot_json = $3, status = 'submitted',
           approved_at = NULL, offer_payment_mode = NULL, accepted_at = NULL, accepted_ip = NULL, expires_at = NULL,
+          reservation_expires_at = NULL, payment_follow_up_at = NULL,
           offer_email_sent_at = NULL, email_dispatch_key = NULL, email_dispatch_started_at = NULL, email_dispatch_message = NULL,
           stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL, sevdesk_order_id = NULL,
           sevdesk_order_number = NULL, sevdesk_create_started_at = NULL, offer_pdf_filename = NULL,
-          offer_pdf_data = NULL, offer_pdf_mime_type = NULL, booking_id = NULL, updated_at = NOW()
+          offer_pdf_data = NULL, offer_pdf_mime_type = NULL, booking_id = NULL, updated_at = NOW(),
+          sevdesk_sent_at = NULL, offer_draft_rejected_at = NULL, offer_pdf_changed_at = NULL
         WHERE id = $1
       `, [quote.id, JSON.stringify(merged), JSON.stringify(price)])
-      if (current.booking_id) {
-        await query("UPDATE bookings SET status = 'STORNIERT' WHERE id = $1 AND status = 'ANFRAGE'", [current.booking_id])
+      if (!(merged.modus === "kauf" && isForwardedEmailReference(current.external_ref))) {
+        const hold = await reserveQuoteStock(quote.id, undefined, query)
+        if (!hold.success) {
+          await query("UPDATE quote_requests SET notes = concat_ws(chr(10), notes, $2::text) WHERE id = $1",
+            [quote.id, `[System] Reservierung nach Kundenänderung: ${hold.error || "nicht möglich"}`])
+        }
       }
       return { versionNumber, changeSummary }
     })
     if (!revision) return { success: false, error: "Die Anfrage wurde inzwischen geändert oder der Status lässt keine Änderung zu." }
     const { versionNumber, changeSummary } = revision
-    const hold = await reserveQuoteStock(quote.id)
-    if (!hold.success) {
-      await sql`UPDATE quote_requests SET notes = COALESCE(notes || E'\n', '') ||
-        ${`[System] Reservierung nach Kundenänderung: ${hold.error || "nicht möglich"}`} WHERE id = ${quote.id}`
-    }
+    revalidateBookingPaths()
     if (quote.source === "konfigurator") await scheduleConfiguratorDraft(quote.id, versionNumber)
 
     if (quote.lead_email && isTelegramConfigured()) {
@@ -558,9 +565,49 @@ function scheduleN8nApprovedOfferEmail(params: { quoteId: number; email: string;
   })
 }
 
-export async function revalidateAvailability(quote: QuoteRequest): Promise<string | null> {
-  const hold = await reserveQuoteStock(quote.id)
-  return hold.success && hold.bookingId ? null : hold.error || "Bitte zuerst die Bänder reservieren."
+export async function revalidateAvailability(quote: QuoteRequest, query?: TxQuery): Promise<string | null> {
+  const capacity = await checkQuoteBandCapacity(quote.config_json, {
+    query, excludeBookingId: quote.booking_id ?? undefined,
+  })
+  if (capacity.available) return ensureQuoteStations(quote.config_json, query, { bookingId: quote.booking_id ?? undefined })
+  return quote.config_json.modus.toLowerCase() === "kauf"
+    ? `Beschaffungsfall: Nur ${capacity.free} verkaufbare Stück in passenden Chargen. Bitte Bestand oder Beschaffung klären.`
+    : `Nicht mehr verfügbar. Frei: ${capacity.free}`
+}
+
+export async function ensureQuoteReservation(
+  quoteId: number,
+  query: TxQuery,
+  options?: { alternativeBookingId?: number },
+): Promise<{ success: boolean; bookingId?: number; error?: string }> {
+  const quote = await getQuoteByIdInternal(quoteId, query)
+  if (!quote || quote.archived_at || quote.payment_received_at ||
+      !["submitted", "approved", "payment_pending"].includes(quote.status)) {
+    return { success: false, error: "Für diesen Auftrag kann keine Reservierung erstellt werden." }
+  }
+  if (quote.config_json.modus.toLowerCase() === "miete") {
+    const result = await ensureQuoteRentalBooking(quote, query)
+    if (result.bookingId && quote.status === "submitted") {
+      await query(`UPDATE quote_requests SET reservation_expires_at = CASE WHEN $2::boolean THEN
+        COALESCE(reservation_expires_at, NOW() + INTERVAL '48 hours')
+        ELSE NOW() + INTERVAL '48 hours' END WHERE id = $1`, [quoteId, quote.booking_id === result.bookingId])
+    }
+    return result
+  }
+
+  if (options?.alternativeBookingId) {
+    const error = await revalidateAvailability({ ...quote, booking_id: options.alternativeBookingId }, query)
+    return error ? { success: false, error } : { success: true }
+  }
+  if (quote.booking_id) {
+    const valid = await validateSaleReservation(quote, query)
+    if (valid.success || !valid.stockUnavailable) return valid
+  }
+  const error = await revalidateAvailability(quote, query)
+  if (error) return { success: false, error }
+  const created = await reserveQuoteStock(quoteId, undefined, query)
+  if (!created.success || !created.bookingId) return created
+  return validateSaleReservation({ ...quote, booking_id: created.bookingId }, query)
 }
 
 async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, paymentMode: OfferPaymentMode, message?: OrderEmailMessage) {
@@ -572,9 +619,15 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
   const expiresAt = computeOfferExpiry().toISOString()
   try {
     const approved = await withInteractiveTransaction(async (query) => {
+      const current = await getQuoteByIdInternal(quote.id, query)
+      if (!current || current.status !== "submitted" || current.archived_at || current.updated_at !== quote.updated_at) {
+        return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
+      }
+      const reservation = await ensureQuoteReservation(quote.id, query)
+      if (!reservation.success) return reservation
       const [updated] = await query(`
         UPDATE quote_requests SET status = 'approved', approved_at = NOW(), offer_payment_mode = $2,
-          expires_at = $3, updated_at = NOW()
+          expires_at = $3, reservation_expires_at = NULL, updated_at = NOW()
         WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
           AND sevdesk_order_id = $4 AND offer_pdf_filename = $5 AND offer_pdf_data IS NOT NULL
           AND email_dispatch_key IS NULL AND offer_payment_mode IS NOT DISTINCT FROM $6
@@ -582,7 +635,7 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
         RETURNING id
       `, [quote.id, paymentMode, expiresAt, orderId, quote.offer_pdf_filename, quote.offer_payment_mode,
         JSON.stringify(quote.price_snapshot_json)])
-      if (!updated) return false
+      if (!updated) return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
 
       const mail = await sendApprovalCustomerEmail({
         quoteId: quote.id, email, paymentMode,
@@ -592,9 +645,10 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
       })
       if (!mail.success) throw new Error("Angebotsmail konnte nicht versendet werden.")
       await query("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1", [quote.id, message ? JSON.stringify(message) : null])
-      return true
+      return { success: true }
     })
-    if (!approved) return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
+    if (!approved.success) return approved
+    revalidateBookingPaths()
   } catch (error) {
     return { success: false, error: toSafeErrorMessage(error, "approveForwardedEmailOffer") }
   }
@@ -636,36 +690,14 @@ export async function approveQuoteRequest(
       if (paymentError) return { success: false, error: paymentError }
     }
 
-    const availError = await revalidateAvailability(quote)
-    if (availError) return { success: false, error: availError }
-
     const lead = await getLeadById(quote.lead_id)
     if (!lead) return { success: false, error: "Lead nicht gefunden" }
-
-    const sql = getDb()
 
     if (quote.source === "n8n_email" && isForwardedEmailReference(quote.external_ref)) {
       return approveForwardedEmailOffer(quote, lead.email, paymentMode, options?.message)
     }
 
-    if (quote.source === "n8n_email") {
-      await sql`
-        UPDATE quote_requests SET
-          status = 'approved',
-          approved_at = NOW(),
-          updated_at = NOW()
-        WHERE id = ${quoteId}
-      `
-
-      if (quote.notes) {
-        scheduleN8nApprovedOfferEmail({ quoteId, email: lead.email, offerText: quote.notes })
-      }
-
-      revalidatePath("/warenverwaltung/auftraege")
-      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-      return { success: true }
-    }
-
+    const legacy = quote.source === "n8n_email"
     const expiresAt = options?.offerExpiresAt ?? computeOfferExpiry().toISOString()
 
     if (!options?.deferCustomerEmail && quote.source === "konfigurator" && (!quote.offer_pdf_filename || !quote.sevdesk_order_id)) {
@@ -675,19 +707,24 @@ export async function approveQuoteRequest(
     const approved = await withInteractiveTransaction(async (query) => {
       await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`configurator-offer:${quoteId}`])
       const current = await getQuoteByIdInternal(quoteId, query)
-      if (!current || current.status !== "submitted" || current.archived_at || current.booking_id == null ||
+      if (!current || current.status !== "submitted" || current.archived_at || current.updated_at !== quote.updated_at ||
           current.offer_pdf_filename !== quote.offer_pdf_filename || current.sevdesk_order_id !== quote.sevdesk_order_id ||
           current.offer_payment_mode !== quote.offer_payment_mode ||
-          JSON.stringify(current.price_snapshot_json) !== JSON.stringify(quote.price_snapshot_json)) return false
+          JSON.stringify(current.price_snapshot_json) !== JSON.stringify(quote.price_snapshot_json)) {
+        return { success: false, error: "Der Auftrag oder das PDF wurde inzwischen geändert." }
+      }
+      const reservation = await ensureQuoteReservation(quoteId, query)
+      if (!reservation.success) return reservation
       await query(`
         UPDATE quote_requests SET status = 'approved', approved_at = NOW(), offer_payment_mode = $2,
-          accepted_at = NULL, accepted_ip = NULL, expires_at = $3, stripe_checkout_session_id = NULL,
-          stripe_payment_link_url = NULL, updated_at = NOW() WHERE id = $1
-      `, [quoteId, paymentMode, expiresAt])
+          accepted_at = NULL, accepted_ip = NULL, expires_at = $3, reservation_expires_at = NULL,
+          stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL, updated_at = NOW() WHERE id = $1
+      `, [quoteId, legacy ? null : paymentMode, expiresAt])
 
-      if (!options?.deferCustomerEmail) {
+      if (!legacy && !options?.deferCustomerEmail) {
         const mail = await sendApprovalCustomerEmail({
-          quoteId, email: lead.email, quote: { ...current, status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
+          quoteId, email: lead.email, quote: { ...current, booking_id: reservation.bookingId ?? current.booking_id,
+            status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
           paymentMode, message: options?.message,
           idempotencyKey: current.sevdesk_order_id ? `braceled-configurator-offer/${quoteId}/${current.sevdesk_order_id}` : undefined,
         })
@@ -695,11 +732,11 @@ export async function approveQuoteRequest(
         await query("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1",
           [quoteId, options?.message ? JSON.stringify(options.message) : null])
       }
-      return true
+      return { success: true }
     })
-    if (!approved) return { success: false, error: "Der Auftrag oder das PDF wurde inzwischen geändert." }
-
-    revalidatePath("/warenverwaltung/auftraege")
+    if (!approved.success) return approved
+    if (legacy && quote.notes) scheduleN8nApprovedOfferEmail({ quoteId, email: lead.email, offerText: quote.notes })
+    revalidateBookingPaths()
     revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
     return { success: true }
   } catch (e) {
@@ -742,52 +779,77 @@ function scheduleOfferAcceptedNotifications(params: {
   })
 }
 
+class OfferAcceptanceConflict extends Error {}
+
 async function acceptOffer(quoteId: number, decision: { ip: string | null; acceptedGrossCents?: number }) {
-  return withInteractiveTransaction(async (query) => {
-    const [identifier] = await query("SELECT email_dispatch_key FROM quote_requests WHERE id = $1", [quoteId])
-    const dispatchKey: string | null = identifier?.email_dispatch_key ?? null
-    if (dispatchKey) await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [dispatchKey])
-    const quote = await getQuoteByIdInternal(quoteId, query)
-    if (!quote || quote.archived_at) return null
-    const eligible = decision.acceptedGrossCents === undefined
-      ? isOfferAwaitingAcceptance(quote)
-      : canRecordStaffOfferDecision(quote) && !isOfferExpired(quote)
-    if (!eligible) return null
-    const paymentMode = quote.offer_payment_mode
-    if (paymentMode === "stripe" && decision.acceptedGrossCents !== undefined && decision.acceptedGrossCents < 50) return null
-    const expiresAt = paymentMode === "stripe" ? computeOfferExpiry().toISOString() : null
-    const [current] = await query(`
-      UPDATE quote_requests SET status = 'payment_pending', accepted_at = NOW(), accepted_ip = $2,
-        expires_at = $3, updated_at = NOW(),
+  try {
+    return await withInteractiveTransaction(async (query) => {
+      const [identifier] = await query("SELECT email_dispatch_key, external_ref FROM quote_requests WHERE id = $1", [quoteId])
+      const dispatchKey: string | null = identifier?.email_dispatch_key ?? null
+      const reference: string | null = identifier?.external_ref ?? null
+      const paired = dispatchKey && isForwardedEmailReference(reference)
+      if (paired) await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [reference])
+
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.archived_at || quote.payment_received_at || isOfferExpired(quote)) return null
+      const [dispatch] = await query("SELECT email_dispatch_key, external_ref, offer_email_sent_at FROM quote_requests WHERE id = $1", [quoteId])
+      if (dispatch.email_dispatch_key !== dispatchKey || dispatch.external_ref !== reference ||
+          (dispatchKey && !dispatch.offer_email_sent_at)) return null
+      const eligible = decision.acceptedGrossCents === undefined
+        ? isOfferAwaitingAcceptance(quote) : canRecordStaffOfferDecision(quote)
+      if (!eligible) return null
+      const paymentMode = quote.offer_payment_mode
+      if (paymentMode === "stripe" && decision.acceptedGrossCents !== undefined && decision.acceptedGrossCents < 50) return null
+
+      const alternatives = paired ? await query(`SELECT id, booking_id, status, accepted_at, payment_received_at, public_token
+        FROM quote_requests WHERE external_ref = $1 AND email_dispatch_key = $2 AND id <> $3
+        ORDER BY id FOR UPDATE`, [reference, dispatchKey, quoteId]) : []
+      if (alternatives.some((alternative) => alternative.accepted_at || alternative.payment_received_at || alternative.status === "paid")) {
+        throw new OfferAcceptanceConflict("Die andere Variante dieses Angebots wurde bereits angenommen.")
+      }
+      const activeAlternatives = alternatives.filter((alternative) => alternative.status === "approved")
+      for (const alternative of activeAlternatives) {
+        if (alternative.booking_id !== quote.booking_id) await releaseQuoteBooking(alternative.booking_id, query)
+      }
+
+      const reservation = await ensureQuoteReservation(quoteId, query)
+      if (!reservation.success) throw new OfferAcceptanceConflict(reservation.error || "Die Warenreservierung konnte nicht bestätigt werden.")
+
+      const expiresAt = paymentMode === "stripe" ? computeOfferExpiry().toISOString() : null
+      const [current] = await query(`UPDATE quote_requests SET status = 'payment_pending', accepted_at = NOW(), accepted_ip = $2,
+        expires_at = $3, reservation_expires_at = NULL,
+        payment_follow_up_at = CASE WHEN $6 = 'manual' THEN NOW() + INTERVAL '14 days' ELSE NULL END,
+        updated_at = NOW(),
         price_snapshot_json = CASE WHEN $4::int IS NULL THEN price_snapshot_json
           ELSE price_snapshot_json || jsonb_build_object('accepted_gross_cents', $4::int) END
-      WHERE id = $1 AND status = 'approved' AND accepted_at IS NULL
-        AND payment_received_at IS NULL AND archived_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-        AND email_dispatch_key IS NOT DISTINCT FROM $5::text
-        AND (email_dispatch_key IS NULL OR offer_email_sent_at IS NOT NULL)
-      RETURNING accepted_at, booking_id
-    `, [quoteId, decision.ip, expiresAt, decision.acceptedGrossCents ?? null, dispatchKey])
-    if (!current) return null
+        WHERE id = $1 AND status = 'approved' AND accepted_at IS NULL
+          AND payment_received_at IS NULL AND archived_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
+          AND email_dispatch_key IS NOT DISTINCT FROM $5::text
+          AND (email_dispatch_key IS NULL OR offer_email_sent_at IS NOT NULL)
+        RETURNING accepted_at, booking_id, payment_follow_up_at, price_snapshot_json`,
+      [quoteId, decision.ip, expiresAt, decision.acceptedGrossCents ?? null, dispatchKey, paymentMode])
+      if (!current) throw new OfferAcceptanceConflict("Das Angebot hat sich zwischenzeitlich geändert.")
 
-    const alternativeIds: number[] = []
-    if (dispatchKey) {
-      const alternatives = await query(`
-        UPDATE quote_requests SET status = 'cancelled', cancelled_at = NOW(), expires_at = NULL, updated_at = NOW()
-        WHERE email_dispatch_key = $1 AND id <> $2 AND status = 'approved' AND accepted_at IS NULL
-        RETURNING id, booking_id
-      `, [dispatchKey, quoteId])
-      const releases = alternatives.map((row) => row.booking_id).filter((id) => id && id !== current.booking_id)
-      if (releases.length) await query("UPDATE bookings SET status = 'STORNIERT' WHERE id = ANY($1::int[]) AND status = 'ANFRAGE'", [releases])
-      alternativeIds.push(...alternatives.map((row) => Number(row.id)))
-    }
-    const acceptedQuote: QuoteRequest = {
-      ...quote,
-      status: "payment_pending",
-      accepted_at: asIsoString(current.accepted_at),
-      expires_at: expiresAt,
-    }
-    return { quote: acceptedQuote, paymentMode, alternativeIds }
-  })
+      for (const alternative of activeAlternatives) {
+        await query(`UPDATE quote_requests SET status = 'cancelled', booking_id = NULL, reservation_expires_at = NULL,
+          cancelled_at = NOW(), expires_at = NULL, rejection_reason = 'Andere Angebotsvariante angenommen',
+          updated_at = NOW() WHERE id = $1`, [alternative.id])
+      }
+      const acceptedQuote: QuoteRequest = {
+        ...quote,
+        status: "payment_pending",
+        booking_id: current.booking_id,
+        accepted_at: asIsoString(current.accepted_at),
+        payment_follow_up_at: asIsoString(current.payment_follow_up_at),
+        price_snapshot_json: current.price_snapshot_json,
+        expires_at: expiresAt,
+      }
+      return { quote: acceptedQuote, paymentMode, alternativeIds: activeAlternatives.map((alternative) => Number(alternative.id)) }
+    })
+  } catch (error) {
+    if (error instanceof OfferAcceptanceConflict) return { error: error.message }
+    throw error
+  }
 }
 
 function refreshAcceptedOffer(quote: Pick<QuoteRequest, "id" | "public_token">, alternativeIds: number[]) {
@@ -804,7 +866,7 @@ export async function recordStaffOfferAcceptance(quoteId: number, acceptedGrossC
       return { success: false, error: "Für Stripe beträgt der Mindestbetrag 0,50 €." }
     }
     const result = await acceptOffer(quoteId, { ip: null, acceptedGrossCents })
-    if (!result) return { success: false, error: "Das Angebot ist nicht mehr zur Annahme offen." }
+    if (!result || "error" in result) return { success: false, error: result?.error ?? "Das Angebot ist nicht mehr zur Annahme offen." }
     refreshAcceptedOffer(result.quote, result.alternativeIds)
     return { success: true }
   } catch (error) {
@@ -836,7 +898,7 @@ export async function acceptQuoteByPublicToken(input: {
     }
 
     const result = await acceptOffer(quote.id, { ip: input.ip })
-    if (!result) return { success: false, error: "Dieses Angebot kann nicht (mehr) angenommen werden." }
+    if (!result || "error" in result) return { success: false, error: result?.error ?? "Dieses Angebot kann nicht (mehr) angenommen werden." }
 
     if (result.quote.lead_email && result.paymentMode) {
       scheduleOfferAcceptedNotifications({ quote: result.quote, email: result.quote.lead_email, paymentMode: result.paymentMode })
@@ -916,12 +978,11 @@ async function closeQuoteAndReleaseHold(
         quote.stripe_checkout_session_id !== before.stripe_checkout_session_id) return false
     await query(`
       UPDATE quote_requests SET status = $2::varchar, rejection_reason = $3, booking_id = NULL,
+        reservation_expires_at = NULL, payment_follow_up_at = NULL,
         cancelled_at = CASE WHEN $2::varchar = 'cancelled' THEN NOW() ELSE cancelled_at END,
         updated_at = NOW() WHERE id = $1
     `, [id, status, reason])
-    if (quote.booking_id) {
-      await query("UPDATE bookings SET status = 'STORNIERT' WHERE id = $1 AND status = 'ANFRAGE'", [quote.booking_id])
-    }
+    await releaseQuoteBooking(quote.booking_id, query)
     return true
   })
   if (closed) revalidateBookingPaths()
@@ -1039,19 +1100,30 @@ export async function processPaidQuote(
 
   const receipt = await withInteractiveTransaction(async (query) => {
     const quote = await getQuoteByIdInternal(quoteId, query)
+    let reviewReason: string | null = null
     if (!quote || !matchesStripeCheckoutPayment(quote, stripePayment)) {
-      return { success: false, error: "Stripe-Checkout, Betrag oder Währung passen nicht zum Auftrag." } as const
-    }
-    if (quote.payment_received_at || quote.status === "paid") {
+      reviewReason = "Stripe-Checkout, Betrag oder Währung passen nicht zum Auftrag."
+    } else if (quote.payment_received_at || quote.status === "paid") {
       const [registered] = await query("SELECT stripe_payment_intent_id FROM quote_requests WHERE id = $1", [quoteId])
       if (quote.payment_method !== "stripe" || (registered?.stripe_payment_intent_id &&
           registered.stripe_payment_intent_id !== stripePayment.paymentIntentId)) {
-        return { success: false, error: "Dem Auftrag ist bereits eine andere Zahlung zugeordnet." } as const
+        reviewReason = "Dem Auftrag ist bereits eine andere Zahlung zugeordnet."
+      } else {
+        return { recorded: true } as const
       }
-      return { success: true } as const
+    } else if (quote.archived_at || !["approved", "payment_pending"].includes(quote.status)) {
+      reviewReason = "Die Stripe-Zahlung muss dem Auftrag manuell zugeordnet werden."
     }
-    if (quote.archived_at || !["approved", "payment_pending"].includes(quote.status)) {
-      return { success: false, error: "Die Stripe-Zahlung muss dem Auftrag manuell zugeordnet werden." } as const
+
+    if (reviewReason) {
+      await query(`INSERT INTO quote_stripe_payment_reviews (event_id, quote_id, session_id, amount_cents, currency, reason)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (event_id) DO NOTHING`,
+      [stripeEventId, quote?.id ?? null, stripePayment.sessionId, stripePayment.amountCents, stripePayment.currency, reviewReason])
+      if (quote && !quote.payment_received_at && quote.status !== "paid") {
+        await query("UPDATE quote_requests SET payment_booking_error = $2, updated_at = NOW() WHERE id = $1", [quoteId, reviewReason])
+      }
+      await query("INSERT INTO stripe_webhook_events (event_id) VALUES ($1) ON CONFLICT (event_id) DO NOTHING", [stripeEventId])
+      return { recorded: false } as const
     }
     await query(`
       UPDATE quote_requests SET payment_received_at = $2, payment_method = 'stripe',
@@ -1062,9 +1134,12 @@ export async function processPaidQuote(
       quoteId, stripePayment.receivedAt, stripeEventId, stripePayment.paymentIntentId, stripePayment.amountCents,
       stripePayment.invoiceId, stripePayment.usesSevdeskInvoice,
     ])
-    return { success: true } as const
+    return { recorded: true } as const
   })
-  if (!receipt.success) return receipt
+  if (!receipt.recorded) {
+    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+    return { success: true }
+  }
 
   const result = await retryStripeWarehouse(quoteId)
   if (!result.success) {
@@ -1150,6 +1225,7 @@ export async function finalizeQuoteAsPaid(
       paid_at: quote.payment_received_at ?? new Date().toISOString(),
       fulfillment_status: "angenommen",
     }, {
+      leadId: quote.lead_id,
       leadEmail: lead?.email,
       leadName: lead?.name,
       leadFirma: lead?.firma,
@@ -1177,6 +1253,8 @@ export async function finalizeQuoteAsPaid(
     await query(`
       UPDATE quote_requests SET
         status = 'paid', paid_at = COALESCE(payment_received_at, NOW()), payment_method = $2, payment_note = $3,
+        payment_received_at = COALESCE(payment_received_at, NOW()),
+        reservation_expires_at = NULL, payment_follow_up_at = NULL,
         payment_booking_error = NULL, fulfillment_status = $4::text, updated_at = NOW(),
         notes = CASE WHEN $4::text IS NULL THEN COALESCE(notes || E'\n', '') || 'Geldeingang bestätigt, Verkaufsbuchung offen.' ELSE notes END
       WHERE id = $1
@@ -1252,7 +1330,7 @@ export async function finalizeOutstandingSaleBooking(quoteId: number) {
     if (quote.booking_id) return { success: true }
     const lead = await getLeadById(quote.lead_id)
     const booking = await finalizeQuoteBookingOnPayment(quoteId, { ...quote, fulfillment_status: "angenommen" }, {
-      query, leadEmail: lead?.email, leadName: lead?.name, leadFirma: lead?.firma,
+      query, leadId: quote.lead_id, leadEmail: lead?.email, leadName: lead?.name, leadFirma: lead?.firma,
     })
     if (!booking.success || !booking.bookingId) return { success: false, error: booking.error ?? "Verkaufsbuchung fehlgeschlagen." }
     await query("UPDATE quote_requests SET fulfillment_status = 'angenommen', updated_at = NOW() WHERE id = $1", [quoteId])

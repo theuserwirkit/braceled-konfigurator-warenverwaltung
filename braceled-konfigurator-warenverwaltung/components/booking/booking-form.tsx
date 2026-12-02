@@ -11,13 +11,11 @@ import {
   createBooking,
   getAvailabilityForGroup,
   getBaseAvailability,
-  getRentalReturnProgress,
   getBasesByBatch,
   getAvailabilityForGroupByDateRange,
   getBaseAvailabilityByDateRange,
 } from "@/lib/actions/bookings"
-import type { BaseRow, BookingType, BookingWithRelations, BookingStatus } from "@/lib/types"
-import { rentalStockKey } from "@/lib/rental-stock"
+import type { BaseRow, BookingType, BookingStatus } from "@/lib/types"
 import { formatGroupDisplayLabel } from "@/lib/konfigurator/leuchtgruppen"
 import { Loader2, Plus, Trash2, Package } from "lucide-react"
 import { Card } from "@/components/ui/card"
@@ -30,7 +28,6 @@ interface BookingFormProps {
   bases: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
   onSuccess: () => void
   onBookingCreated?: (bookingId: number) => void
-  prefilledBooking?: BookingWithRelations | null
   prefilledBookingType?: BookingType | null
 }
 
@@ -41,13 +38,12 @@ export function BookingForm({
   bases,
   onSuccess,
   onBookingCreated,
-  prefilledBooking,
   prefilledBookingType,
 }: BookingFormProps) {
   const { toast } = useToast()
   const [loading, setLoading] = useState(false)
 
-  const [bookingType, setBookingType] = useState<BookingType>(prefilledBooking ? "MIETE_RUECKGABE" : prefilledBookingType || "ZUGANG")
+  const [bookingType, setBookingType] = useState<BookingType>(prefilledBookingType || "ZUGANG")
   const [batchId, setBatchId] = useState<number | "">("")
   const [customerName, setCustomerName] = useState<string>("")
   const [datumAusgabe, setDatumAusgabe] = useState<string>("")
@@ -55,14 +51,14 @@ export function BookingForm({
   const [bemerkung, setBemerkung] = useState<string>("")
   const [bookingStatus, setBookingStatus] = useState<BookingStatus>("BESTAETIGT")
 
-  const [bookingItems, setBookingItems] = useState<BookingItemInput[]>(() => prefilledBooking ? [] : [
-    { id: crypto.randomUUID(), groupId: "", anzahl: 1, anzahlFehlt: 0, availability: null },
+  const [bookingItems, setBookingItems] = useState<BookingItemInput[]>([
+    { id: crypto.randomUUID(), groupId: "", anzahl: 1, availability: null },
   ])
 
   const [baseItems, setBaseItems] = useState<BaseItemInput[]>([])
 
   const addBaseItem = () => {
-    setBaseItems([...baseItems, { id: crypto.randomUUID(), baseId: "", anzahl: 1, anzahlFehlt: 0, availability: null }])
+    setBaseItems([...baseItems, { id: crypto.randomUUID(), baseId: "", anzahl: 1, availability: null }])
   }
 
   const removeBaseItem = (id: string) => {
@@ -86,11 +82,6 @@ export function BookingForm({
     }
   }
 
-  const prefilledCustomerName = prefilledBooking?.customer?.name ?? ""
-  const isPrefilledReturn = Boolean(prefilledBooking)
-  const [returnLoading, setReturnLoading] = useState(isPrefilledReturn)
-  const [returnError, setReturnError] = useState("")
-  const [returnBookingIds, setReturnBookingIds] = useState<number[]>([])
   const [filteredBases, setFilteredBases] = useState(bases)
 
   useEffect(() => {
@@ -102,30 +93,8 @@ export function BookingForm({
   }, [batchId, bases])
 
   useEffect(() => {
-    if (!prefilledBooking) return
-    let cancelled = false
-    setReturnLoading(true)
-    setReturnError("")
-    getRentalReturnProgress(prefilledBooking.id).then(({ positions, returnBookingIds }) => {
-      if (cancelled) return
-      setReturnBookingIds(returnBookingIds)
-      const open = positions.filter((position) => position.open > 0)
-      setBookingItems(open.flatMap((position) => position.groupId == null ? [] : [{
-        id: rentalStockKey(position), groupId: position.groupId, batchId: position.batchId,
-        anzahl: 0, anzahlFehlt: 0, maxRentedAmount: position.open,
-      }]))
-      setBaseItems(open.flatMap((position) => position.baseId == null ? [] : [{
-        id: rentalStockKey(position), baseId: position.baseId, anzahl: 0, anzahlFehlt: 0,
-        maxRentedAmount: position.open, isPrefilledReturn: true,
-      }]))
-      if (!open.length) setReturnError("Für diese Buchung ist keine Rückgabe mehr offen.")
-    }).catch(() => {
-      if (!cancelled) setReturnError("Offene Rückgabe konnte nicht geladen werden. Bitte erneut öffnen.")
-    }).finally(() => {
-      if (!cancelled) setReturnLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [prefilledBooking])
+    if (prefilledBookingType) setBookingType(prefilledBookingType)
+  }, [prefilledBookingType])
 
   useEffect(() => {
     const fetchAvailability = async () => {
@@ -194,7 +163,7 @@ export function BookingForm({
   const addBookingItem = () => {
     setBookingItems([
       ...bookingItems,
-      { id: crypto.randomUUID(), groupId: "", anzahl: 1, anzahlFehlt: 0, availability: null },
+      { id: crypto.randomUUID(), groupId: "", anzahl: 1, availability: null },
     ])
   }
 
@@ -230,9 +199,9 @@ export function BookingForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (loading || !isFormValid()) return
+    if (loading) return
 
-    const invalidItems = bookingItems.filter((item) => item.groupId && bookingType !== "MIETE_RUECKGABE" && item.anzahl < 1)
+    const invalidItems = bookingItems.filter((item) => item.groupId && item.anzahl < 1)
     if (invalidItems.length > 0) {
       toast({
         title: "Fehler",
@@ -253,20 +222,6 @@ export function BookingForm({
       return
     }
 
-    if (bookingType === "MIETE_RUECKGABE") {
-      const invalidReturns = bookingItems.filter(
-        (item) => item.maxRentedAmount !== undefined && item.anzahl + item.anzahlFehlt > item.maxRentedAmount,
-      )
-      if (invalidReturns.length > 0) {
-        toast({
-          title: "Fehler",
-          description: "Die Summe aus funktionierenden und defekten Bändern überschreitet die vermietete Menge.",
-          variant: "destructive",
-        })
-        return
-      }
-    }
-
     if (bookingType === "VERKAUF" || bookingType === "MIETE_AUSGABE") {
       const invalidAvailability = bookingItems.filter(
         (item) => item.availability && item.availability.verfuegbar < item.anzahl,
@@ -281,9 +236,6 @@ export function BookingForm({
       }
     }
 
-    const customerNameToUse =
-      bookingType === "MIETE_RUECKGABE" && prefilledCustomerName ? prefilledCustomerName : customerName
-
     const effectiveBatchId = batchId
 
     setLoading(true)
@@ -294,28 +246,23 @@ export function BookingForm({
         status: bookingType === "MIETE_AUSGABE" ? bookingStatus : "BESTAETIGT",
         items: bookingItems.filter((item) => item.groupId).map((item) => ({
           groupId: item.groupId as number,
-          batchId: isPrefilledReturn ? item.batchId ?? undefined : effectiveBatchId || undefined,
+          batchId: effectiveBatchId as number,
           anzahl: item.anzahl,
-          anzahlFehlt: item.anzahlFehlt,
-        })),
+            })),
         baseItems: baseItems.filter((item) => item.baseId).map((item) => ({
           baseId: item.baseId as number,
           anzahl: item.anzahl,
-          anzahlFehlt: item.anzahlFehlt,
-        })),
-        customerName: customerNameToUse || undefined,
+            })),
+        customerName: customerName || undefined,
         datumAusgabe: datumAusgabe ? new Date(datumAusgabe) : undefined,
         datumRueckgabeGeplant: datumRueckgabeGeplant ? new Date(datumRueckgabeGeplant) : undefined,
-        datumRueckgabeIst: bookingType === "MIETE_RUECKGABE" ? new Date() : undefined,
         bemerkung: bemerkung || undefined,
-        referenceRentalId: prefilledBooking?.id,
-        expectedReturnBookingIds: prefilledBooking ? returnBookingIds : undefined,
       })
 
       if (result.success) {
         toast({
           title: "Buchung erfolgreich",
-          description: isPrefilledReturn ? "Rückgabe und Bestand wurden aktualisiert." : undefined,
+          description: `${bookingItems.length} Leuchtgruppe(n) wurden gebucht.`,
         })
 
         if (bookingType === "MIETE_AUSGABE" && result.success && "data" in result && result.data) {
@@ -355,24 +302,10 @@ export function BookingForm({
     if (!hasGroups && !hasBases) return false
 
     // Validate group items that are filled
-    if (hasGroups && bookingItems.some((item) => item.groupId && bookingType !== "MIETE_RUECKGABE" && item.anzahl < 1)) return false
+    if (hasGroups && bookingItems.some((item) => item.groupId && item.anzahl < 1)) return false
 
     if (bookingType === "ZUGANG" && !effectiveBatchId) return false
     if ((bookingType === "VERKAUF" || bookingType === "MIETE_AUSGABE") && !effectiveBatchId) return false
-
-    if (bookingType === "MIETE_RUECKGABE") {
-      if (!prefilledBooking || returnLoading || returnError) return false
-      if (![...bookingItems, ...baseItems].some((item) => item.anzahl + item.anzahlFehlt > 0)) return false
-      for (const item of bookingItems) {
-        if (item.maxRentedAmount !== undefined && item.anzahl + item.anzahlFehlt > item.maxRentedAmount) return false
-      }
-      // Validate prefilled base returns
-      for (const item of baseItems) {
-        if (item.isPrefilledReturn && item.maxRentedAmount !== undefined) {
-          if (item.anzahl + item.anzahlFehlt > item.maxRentedAmount) return false
-        }
-      }
-    }
 
     if (bookingType === "VERKAUF" || bookingType === "MIETE_AUSGABE") {
       for (const item of bookingItems) {
@@ -385,7 +318,7 @@ export function BookingForm({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-6 py-4">
-      {!prefilledBookingType && !prefilledBooking && (
+      {!prefilledBookingType && (
         <div className="flex flex-col gap-2.5">
           <Label htmlFor="bookingType" className="text-sm font-semibold text-foreground">
             Buchungsart *
@@ -412,12 +345,10 @@ export function BookingForm({
               Liefercharge (Funktionsumfang) *
             </Label>
             <Select
-              value={batchId ? batchId.toString() : ""}
+              value={batchId.toString()}
               onValueChange={(value) => {
-                if (isPrefilledReturn) return
                 setBatchId(value ? Number.parseInt(value) : "")
               }}
-              disabled={isPrefilledReturn}
             >
               <SelectTrigger id="batchId" className="h-12 border-2 hover:border-wristlink-cyan/50 transition-colors">
                 <SelectValue placeholder="Bitte wählen" />
@@ -519,19 +450,10 @@ export function BookingForm({
           </>
         )}
 
-        {bookingType === "MIETE_RUECKGABE" && prefilledCustomerName && (
-          <div className="flex flex-col gap-2.5">
-            <Label className="text-sm font-semibold text-foreground">Kunde</Label>
-            <div className="h-12 px-3 py-2 border-2 rounded-md bg-muted text-muted-foreground flex items-center">
-              {prefilledCustomerName}
-            </div>
-          </div>
-        )}
+
       </div>
 
-      {returnLoading && <p role="status" className="text-sm text-muted-foreground">Offene Rückgabe wird geladen …</p>}
-      {returnError && <p role="status" className="text-sm text-muted-foreground">{returnError}</p>}
-      {(!isPrefilledReturn || bookingItems.length > 0) && <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <Label className="text-sm font-semibold text-foreground flex items-center gap-2">
               <Package className="h-5 w-5 text-wristlink-cyan" />
@@ -541,7 +463,7 @@ export function BookingForm({
                 : <span className="text-destructive">*</span>
               }
             </Label>
-          {!isPrefilledReturn && <Button
+          <Button
             type="button"
             variant="outline"
             size="sm"
@@ -550,21 +472,13 @@ export function BookingForm({
           >
             <Plus className="h-4 w-4" />
             Gruppe hinzufügen
-          </Button>}
+          </Button>
         </div>
 
         <div className="flex flex-col gap-3">
           {bookingItems.map((item, index) => {
             const showAvailability =
               (bookingType === "VERKAUF" || bookingType === "MIETE_AUSGABE") && item.availability !== null
-            const showRentedAmount = bookingType === "MIETE_RUECKGABE" && item.maxRentedAmount !== undefined
-            const original = prefilledBooking?.items.find((position) =>
-              position.group_id === item.groupId && position.batch_id === item.batchId,
-            )
-            const returnLabel = [
-              original?.group?.name ? formatGroupDisplayLabel(original.group.name) : `Gruppe ${item.groupId}`,
-              original?.batch?.code ? `Charge ${original.batch.code}` : null,
-            ].filter(Boolean).join(" · ")
 
             return (
               <Card
@@ -578,11 +492,7 @@ export function BookingForm({
                         <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                           Leuchtgruppe {index + 1}
                         </Label>
-                        {isPrefilledReturn ? (
-                          <p className="text-sm font-medium">
-                            {returnLabel}
-                          </p>
-                        ) : <Select
+                        <Select
                           value={item.groupId.toString()}
                           onValueChange={(value) => updateBookingItem(item.id, "groupId", Number.parseInt(value))}
                         >
@@ -596,51 +506,9 @@ export function BookingForm({
                               </SelectItem>
                             ))}
                           </SelectContent>
-                        </Select>}
+                        </Select>
                       </div>
 
-                      {bookingType === "MIETE_RUECKGABE" ? (
-                        <div className="grid grid-cols-2 gap-3">
-                          <div className="flex flex-col gap-2">
-                            <Label htmlFor={`${item.id}-intakt`} className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                              Intakt
-                            </Label>
-                            <Input
-                              id={`${item.id}-intakt`}
-                              aria-label={`Intakt · ${returnLabel}`}
-                              type="number"
-                              min={0}
-                              max={item.maxRentedAmount}
-                              value={item.anzahl}
-                              onChange={(e) => {
-                                const value = e.target.value === "" ? 0 : Number(e.target.value)
-                                updateBookingItem(item.id, "anzahl", isNaN(value) ? 0 : value)
-                              }}
-                              className="h-11 border-2 hover:border-wristlink-cyan/50 transition-colors"
-                              placeholder="75"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-2">
-                            <Label htmlFor={`${item.id}-defekt`} className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                              Defekt / als Verlust buchen
-                            </Label>
-                            <Input
-                              id={`${item.id}-defekt`}
-                              aria-label={`Defekt / als Verlust buchen · ${returnLabel}`}
-                              type="number"
-                              min={0}
-                              max={item.maxRentedAmount}
-                              value={item.anzahlFehlt}
-                              onChange={(e) => {
-                                const value = e.target.value === "" ? 0 : Number(e.target.value)
-                                updateBookingItem(item.id, "anzahlFehlt", isNaN(value) ? 0 : value)
-                              }}
-                              className="h-11 border-2 hover:border-wristlink-cyan/50 transition-colors"
-                              placeholder="25"
-                            />
-                          </div>
-                        </div>
-                      ) : (
                         <div className="flex flex-col gap-2">
                           <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                             Anzahl Bänder
@@ -656,7 +524,6 @@ export function BookingForm({
                             className="h-11 border-2 hover:border-wristlink-cyan/50 transition-colors"
                           />
                         </div>
-                      )}
                     </div>
 
                     <div className="flex flex-col gap-3">
@@ -695,31 +562,10 @@ export function BookingForm({
                           </div>
                         </div>
                       )}
-                      {showRentedAmount && (
-                        <div className="p-4 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
-                          <div className="space-y-2.5">
-                            <div className="flex items-center justify-between">
-                              <span className="text-sm font-medium text-blue-700 dark:text-blue-400">
-                                Offen
-                              </span>
-                              <span className="text-sm font-semibold text-blue-900 dark:text-blue-300">
-                                {item.maxRentedAmount} Stück
-                              </span>
-                            </div>
-                            {item.anzahl + item.anzahlFehlt > item.maxRentedAmount! && (
-                              <div className="pt-2 border-t border-red-200 dark:border-red-800">
-                                <p className="text-sm text-red-600 dark:text-red-500 font-medium">
-                                  ⚠️ Überschreitet Menge!
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   </div>
 
-                  {!isPrefilledReturn && (bookingItems.length > 1 || bookingType === "ZUGANG") && (
+                  {(bookingItems.length > 1 || bookingType === "ZUGANG") && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -735,21 +581,16 @@ export function BookingForm({
             )
           })}
         </div>
-      </div>}
+      </div>
 
       {/* Basen Section */}
-      {(isPrefilledReturn ? baseItems.length > 0 : bases.length > 0 || filteredBases.length > 0) && (
+      {(bases.length > 0 || filteredBases.length > 0) && (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <Label className="text-sm font-semibold text-foreground flex items-center gap-2">
               <Package className="h-5 w-5 text-wristlink-purple" />
-              Basen{" "}
-              {isPrefilledReturn && baseItems.some((b) => b.isPrefilledReturn)
-                ? <span className="text-destructive font-normal">*</span>
-                : <span className="text-muted-foreground font-normal">(optional)</span>
-              }
+              Basisstationen
             </Label>
-            {!isPrefilledReturn && (
               <Button
                 type="button"
                 variant="outline"
@@ -760,16 +601,12 @@ export function BookingForm({
                 <Plus className="h-4 w-4" />
                 Basis hinzufügen
               </Button>
-            )}
           </div>
 
           {baseItems.length > 0 && (
             <div className="flex flex-col gap-3">
               {baseItems.map((item, index) => {
                 const showBaseAvailability = !!item.baseId && item.availability !== undefined && item.availability !== null
-                const showBaseRented = bookingType === "MIETE_RUECKGABE" && item.maxRentedAmount !== undefined
-                const originalBase = prefilledBooking?.items.find((position) => position.base_id === item.baseId)?.base
-                const returnLabel = [originalBase?.bezeichnung ?? `Basis ${item.baseId}`, originalBase?.seriennummer].filter(Boolean).join(" · ")
 
                 return (
                   <Card key={item.id} className="p-5 border-2 border-wristlink-purple/20 hover:border-wristlink-purple/30 transition-all shadow-sm hover:shadow-md">
@@ -780,12 +617,9 @@ export function BookingForm({
                             <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                               Basis {index + 1}
                             </Label>
-                            {isPrefilledReturn ? <p className="text-sm font-medium">
-                              {returnLabel}
-                            </p> : <Select
+                            <Select
                               value={item.baseId.toString()}
                               onValueChange={(value) => updateBaseItem(item.id, "baseId", Number.parseInt(value))}
-                              disabled={item.isPrefilledReturn}
                             >
                               <SelectTrigger className="h-11 border-2 hover:border-wristlink-purple/50 transition-colors">
                                 <SelectValue placeholder="Basis waehlen" />
@@ -797,49 +631,9 @@ export function BookingForm({
                                   </SelectItem>
                                 ))}
                               </SelectContent>
-                            </Select>}
+                            </Select>
                           </div>
 
-                          {bookingType === "MIETE_RUECKGABE" ? (
-                            <div className="grid grid-cols-2 gap-3">
-                              <div className="flex flex-col gap-2">
-                                <Label htmlFor={`${item.id}-intakt`} className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                                  Intakt
-                                </Label>
-                                <Input
-                                  id={`${item.id}-intakt`}
-                                  aria-label={`Intakt · ${returnLabel}`}
-                                  type="number"
-                                  min={0}
-                                  max={item.maxRentedAmount}
-                                  value={item.anzahl}
-                                  onChange={(e) => {
-                                    const value = e.target.value === "" ? 0 : Number(e.target.value)
-                                    updateBaseItem(item.id, "anzahl", isNaN(value) ? 0 : value)
-                                  }}
-                                  className="h-11 border-2 hover:border-wristlink-purple/50 transition-colors"
-                                />
-                              </div>
-                              <div className="flex flex-col gap-2">
-                                <Label htmlFor={`${item.id}-defekt`} className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                                  Defekt / als Verlust buchen
-                                </Label>
-                                <Input
-                                  id={`${item.id}-defekt`}
-                                  aria-label={`Defekt / als Verlust buchen · ${returnLabel}`}
-                                  type="number"
-                                  min={0}
-                                  max={item.maxRentedAmount}
-                                  value={item.anzahlFehlt}
-                                  onChange={(e) => {
-                                    const value = e.target.value === "" ? 0 : Number(e.target.value)
-                                    updateBaseItem(item.id, "anzahlFehlt", isNaN(value) ? 0 : value)
-                                  }}
-                                  className="h-11 border-2 hover:border-wristlink-purple/50 transition-colors"
-                                />
-                              </div>
-                            </div>
-                          ) : (
                             <div className="flex flex-col gap-2">
                               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                                 Anzahl Basen
@@ -855,7 +649,6 @@ export function BookingForm({
                                 className="h-11 border-2 hover:border-wristlink-purple/50 transition-colors"
                               />
                             </div>
-                          )}
                         </div>
 
                         <div className="flex flex-col gap-3">
@@ -890,25 +683,9 @@ export function BookingForm({
                               </div>
                             </div>
                           )}
-                          {showBaseRented && (
-                            <div className="p-4 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-sm font-medium text-blue-700 dark:text-blue-400">Offen</span>
-                                  <span className="text-sm font-semibold text-blue-900 dark:text-blue-300">{item.maxRentedAmount} Stück</span>
-                                </div>
-                                {item.anzahl + item.anzahlFehlt > item.maxRentedAmount! && (
-                                  <div className="pt-2 border-t border-red-200 dark:border-red-800">
-                                    <p className="text-sm text-red-600 dark:text-red-500 font-medium">Überschreitet Menge!</p>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          )}
                         </div>
                       </div>
 
-                      {!item.isPrefilledReturn && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -918,7 +695,6 @@ export function BookingForm({
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
-                      )}
                     </div>
                   </Card>
                 )
@@ -952,7 +728,7 @@ export function BookingForm({
           className="min-w-[200px] h-12 bg-gradient-to-r from-wristlink-cyan to-wristlink-purple hover:from-wristlink-cyan/90 hover:to-wristlink-purple/90 text-white font-semibold shadow-lg hover:shadow-xl transition-all"
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {loading ? "Wird gespeichert …" : isPrefilledReturn ? "Rückgabe buchen" : "Buchung erstellen"}
+          {loading ? "Wird erstellt..." : "Buchung erstellen"}
         </Button>
       </div>
     </form>
@@ -962,19 +738,13 @@ export function BookingForm({
 interface BookingItemInput {
   id: string
   groupId: number | ""
-  batchId?: number | null
   anzahl: number
-  anzahlFehlt: number
   availability?: { verfuegbar: number; inVermietung: number; gesamtsumme: number } | null
-  maxRentedAmount?: number
 }
 
 interface BaseItemInput {
   id: string
   baseId: number | ""
   anzahl: number
-  anzahlFehlt: number
   availability?: { verfuegbar: number; inVermietung: number; gesamtsumme: number } | null
-  maxRentedAmount?: number
-  isPrefilledReturn?: boolean
 }

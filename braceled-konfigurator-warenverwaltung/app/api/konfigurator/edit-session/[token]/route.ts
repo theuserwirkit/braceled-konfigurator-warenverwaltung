@@ -1,21 +1,14 @@
-import { getQuoteByPublicToken } from "@/lib/actions/quotes"
-import { hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { canCustomerEditQuote } from "@/lib/konfigurator/quote-status"
+import { getCustomerEditAccess } from "@/lib/konfigurator/customer-edit-access"
 
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ token: string }> },
 ) {
   const { token } = await params
-  const allowed = await hasAngebotAccess(token)
-  if (!allowed) {
-    return Response.json({ error: "Zugang erforderlich" }, { status: 401 })
-  }
-  const quote = await getQuoteByPublicToken(token)
-  if (!quote) return Response.json({ error: "Nicht gefunden" }, { status: 404 })
-  if (!canCustomerEditQuote(quote)) {
-    return Response.json({ error: "Nicht editierbar" }, { status: 409 })
-  }
+  const access = await getCustomerEditAccess(token)
+  if (!access.quote) return Response.json({ error: access.error }, { status: access.status })
+
+  const { quote } = access
   return Response.json({
     quoteId: quote.id,
     publicToken: quote.public_token,

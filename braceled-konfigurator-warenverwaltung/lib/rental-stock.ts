@@ -1,25 +1,28 @@
 import { addDays, addWorkdays } from '@/lib/utils/date'
 import { resolveMieteBookingWindow } from '@/lib/utils/booking'
 
-export type RentalStockPosition = {
+export type StockPosition = {
   groupId: number | null
   batchId: number | null
   baseId: number | null
 }
 
-export type RentalStockMovement = RentalStockPosition & {
+type RentalItem = StockPosition & {
+  itemId: number
   bookingId: number
   quantity: number
-  damaged?: number
 }
 
-export type RentalReturnMovement = RentalStockMovement & {
+type ReturnItem = StockPosition & {
+  bookingId: number
   returnBookingId: number
+  rentalItemId: number | null
+  quantity: number
+  damaged: number
   returnedAt: string | null
 }
 
-export type RentalReturnPosition = RentalStockPosition & {
-  rented: number
+export type RentalReturnPosition = RentalItem & {
   returned: number
   damaged: number
   open: number
@@ -29,57 +32,58 @@ export type RentalReturnProgress = {
   positions: RentalReturnPosition[]
   returnBookingIds: number[]
   returnedAt: string | null
+  unresolvedReturns: number
 }
 
 type RentalPeriod = { from: Date; to: Date; quantity: number }
 type BookingBuffer = { departureBufferDays: number; returnBufferDays: number }
 
-export function rentalStockKey(position: RentalStockPosition) {
-  return position.baseId == null
-    ? `band:${position.groupId}:${position.batchId}`
-    : `base:${position.baseId}`
+export function stockPositionKey({ groupId, batchId, baseId }: StockPosition) {
+  return baseId == null ? `band:${groupId}:${batchId}` : `base:${baseId}`
 }
 
 export function summarizeRentalReturns(
-  rentalItems: RentalStockMovement[],
-  returns: RentalReturnMovement[],
+  items: RentalItem[],
+  returns: ReturnItem[],
 ): Map<number, RentalReturnProgress> {
-  const rentals = new Map<number, RentalReturnProgress>()
-  const positionsByRental = new Map<number, Map<string, RentalReturnPosition>>()
-  for (const { bookingId, quantity, groupId, batchId, baseId } of rentalItems) {
-    if (!rentals.has(bookingId)) {
-      rentals.set(bookingId, { positions: [], returnBookingIds: [], returnedAt: null })
-      positionsByRental.set(bookingId, new Map())
+  const summaries = new Map<number, RentalReturnProgress>()
+  for (const item of items) {
+    const summary = summaries.get(item.bookingId) ?? {
+      positions: [], returnBookingIds: [], returnedAt: null, unresolvedReturns: 0,
     }
-    const positions = positionsByRental.get(bookingId)!
-    const key = rentalStockKey({ groupId, batchId, baseId })
-    const position = positions.get(key)
-    if (position) {
-      position.rented += quantity
-      position.open += quantity
-    } else {
-      positions.set(key, { groupId, batchId, baseId, rented: quantity, returned: 0, damaged: 0, open: quantity })
-    }
+    summary.positions.push({ ...item, returned: 0, damaged: 0, open: item.quantity })
+    summaries.set(item.bookingId, summary)
   }
-  const returnIdsByRental = new Map<number, Set<number>>()
-  for (const movement of returns) {
-    const progress = rentals.get(movement.bookingId)
-    const position = positionsByRental.get(movement.bookingId)?.get(rentalStockKey(movement))
-    if (!progress || !position) continue
-    if (!returnIdsByRental.has(movement.bookingId)) returnIdsByRental.set(movement.bookingId, new Set())
-    returnIdsByRental.get(movement.bookingId)!.add(movement.returnBookingId)
+  // An old dialog used the first charge for every line. A historical movement
+  // can only be credited if there was exactly one original position for that
+  // group/device and the stored charge agrees with it.
+  const sorted = [...returns].sort((a, b) => Number(a.rentalItemId == null) - Number(b.rentalItemId == null))
+  for (const movement of sorted) {
+    const summary = summaries.get(movement.bookingId)
+    if (!summary) continue
+    if (!summary.returnBookingIds.includes(movement.returnBookingId)) summary.returnBookingIds.push(movement.returnBookingId)
+    const candidates = summary.positions.filter((position) => {
+      if (movement.rentalItemId != null) return position.itemId === movement.rentalItemId
+      return movement.baseId == null
+        ? position.baseId == null && movement.groupId === position.groupId
+        : movement.baseId === position.baseId
+    })
+    const [position] = candidates
+    const quantity = movement.quantity + movement.damaged
+    if (quantity === 0) continue
+    if (candidates.length !== 1 || stockPositionKey(position) !== stockPositionKey(movement) ||
+      quantity > position.open || movement.quantity < 0 || movement.damaged < 0) {
+      summary.unresolvedReturns++
+      continue
+    }
+    position.open -= quantity
     position.returned += movement.quantity
-    position.damaged += movement.damaged ?? 0
-    position.open = Math.max(0, position.rented - position.returned - position.damaged)
-    if (movement.returnedAt && (!progress.returnedAt || movement.returnedAt > progress.returnedAt)) {
-      progress.returnedAt = movement.returnedAt
+    position.damaged += movement.damaged
+    if (movement.returnedAt && (!summary.returnedAt || movement.returnedAt > summary.returnedAt)) {
+      summary.returnedAt = movement.returnedAt
     }
   }
-  for (const [bookingId, progress] of rentals) {
-    progress.positions = [...positionsByRental.get(bookingId)!.values()]
-    progress.returnBookingIds = Array.from(returnIdsByRental.get(bookingId) ?? []).sort((a, b) => b - a)
-  }
-  return rentals
+  return summaries
 }
 
 export function bufferedRentalPeriod(
@@ -87,18 +91,17 @@ export function bufferedRentalPeriod(
   plannedReturn: Date | null,
   buffer: BookingBuffer,
   keepOverdueOpen = false,
-  today = new Date(),
+  now = new Date(),
 ) {
   const window = resolveMieteBookingWindow({ datumAusgabe: departure, datumRueckgabeGeplant: plannedReturn })
-  if (!window.ok || !Number.isFinite(window.ausgabe.getTime()) || !Number.isFinite(window.rueckgabe.getTime()) || window.rueckgabe < window.ausgabe) return null
+  if (!window.ok) return null
   const from = addWorkdays(window.ausgabe, -buffer.departureBufferDays)
   const until = addDays(window.rueckgabe, buffer.returnBufferDays)
-  const to = keepOverdueOpen && until < today ? new Date("9999-12-31T12:00:00Z") : until
+  const to = keepOverdueOpen && until < now ? new Date('9999-12-31T23:59:59Z') : until
   return { from, to }
 }
 
-/** Intervals include both boundary days. Arrivals on the last occupied day share that day's stock. */
-export function peakRentalQuantity(periods: RentalPeriod[], from: Date, to: Date): number {
+export function peakRentalQuantity(periods: RentalPeriod[], from: Date, to: Date) {
   const events: Array<{ time: number; delta: number }> = []
   for (const period of periods) {
     if (period.quantity <= 0 || period.to < from || period.from > to) continue

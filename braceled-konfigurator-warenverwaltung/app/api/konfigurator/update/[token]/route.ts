@@ -2,15 +2,12 @@ import { NextRequest } from "next/server"
 import { z } from "zod"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import { updateQuoteByPublicToken } from "@/lib/quotes-internal"
-import { getQuoteByPublicToken } from "@/lib/actions/quotes"
-import { hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { canCustomerEditQuote } from "@/lib/konfigurator/quote-status"
+import { getCustomerEditAccess } from "@/lib/konfigurator/customer-edit-access"
+import { getLogoForQuote } from "@/lib/konfigurator/logo-storage"
 import { mergeCustomerEditConfig } from "@/lib/konfigurator/quote-customer-edit"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
-import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanzahl"
 import { showStationProblem } from "@/lib/konfigurator/show-design"
-import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 import { checkSubmitRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 
@@ -27,21 +24,9 @@ export async function POST(
     return rateLimitResponse(rateLimit)
   }
 
-  const allowed = await hasAngebotAccess(token)
-  if (!allowed) {
-    return Response.json({ error: "Zugang erforderlich" }, { status: 401 })
-  }
-
-  const quote = await getQuoteByPublicToken(token)
-  if (!quote) {
-    return Response.json({ error: "Anfrage nicht gefunden" }, { status: 404 })
-  }
-  if (!canCustomerEditQuote(quote)) {
-    return Response.json(
-      { error: "Änderung in diesem Status nicht möglich" },
-      { status: 409 },
-    )
-  }
+  const access = await getCustomerEditAccess(token)
+  if (!access.quote) return Response.json({ error: access.error }, { status: access.status })
+  const { quote } = access
 
   let rawBody: unknown
   try {
@@ -58,20 +43,11 @@ export async function POST(
     )
   }
 
-  const rawConfig = parsed.data.config as QuoteConfig
-
-  // Server resolve für neue Armband-Configs; bei Kunden-Edit überschreibt
-  // mergeCustomerEditConfig locked kanalanzahl aus dem bestehenden Quote.
-  const kanalanzahl = usesArmbandLager(rawConfig.produkt)
-    ? await resolveKanalanzahlForConfig(rawConfig)
-    : undefined
-  const config: QuoteConfig =
-    kanalanzahl != null ? { ...rawConfig, kanalanzahl } : rawConfig
-
-  // Ampel muss auf dem server-gemergten Config berechnet werden: von/bis/produkt/modus/
-  // kanalanzahl sind Locked-Felder und dürfen nicht aus dem (potenziell manipulierten)
-  // Client-Body kommen (Spec: Verfügbarkeitsprüfung darf nicht auf ungeprüften Werten laufen).
+  const config = parsed.data.config as QuoteConfig
   const merged = mergeCustomerEditConfig(quote.config_json, config)
+  if (merged.logoId && !(await getLogoForQuote(merged.logoId, quote, true))) {
+    return Response.json({ error: "Das Logo gehört nicht zu diesem Auftrag. Bitte lade es erneut hoch." }, { status: 400 })
+  }
   const stationProblem = showStationProblem(merged.showDesign, merged.station, merged.gruppen)
   if (stationProblem) return Response.json({ error: stationProblem }, { status: 400 })
 
@@ -98,13 +74,14 @@ export async function POST(
   const result = await updateQuoteByPublicToken({
     publicToken: token,
     incomingConfig: config,
+    expectedUpdatedAt: quote.updated_at ?? null,
     availabilityLevel,
     availabilityLabel,
   })
 
   if (!result.success) {
     const error = result.error || "Änderung fehlgeschlagen"
-    const status = error.includes("Status")
+    const status = /status|inzwischen geändert|bereits verarbeitet/i.test(error)
       ? 409
       : error.includes("nicht gefunden")
         ? 404

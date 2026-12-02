@@ -549,14 +549,17 @@ export async function renderSevdeskDraftPdf(orderId: string, quoteId: number) {
   return { filename: `${draft.orderNumber}.pdf`, pdfBuffer }
 }
 
-export async function readSevdeskOfferTotals(orderId: string) {
-  type OrderWithTotals = SevdeskOrderRef & {
-    orderType: string
-    currency: string
-    sumNet: string
-    sumTax: string
-    sumGross: string
-  }
+type OrderWithTotals = SevdeskOrderRef & {
+  orderType: string
+  currency: string
+  header?: string
+  headText?: string
+  sumNet: string
+  sumTax: string
+  sumGross: string
+}
+
+async function readSevdeskOfferDocument(orderId: string): Promise<OrderWithTotals> {
   const { objects } = await sevdeskJson<{ objects: OrderWithTotals | OrderWithTotals[] }>(
     `Order/${encodeURIComponent(orderId)}`, { cache: "no-store" },
   )
@@ -565,8 +568,13 @@ export async function readSevdeskOfferTotals(orderId: string) {
       order.currency !== "EUR" || !order.orderNumber) {
     throw new Error("Das verknüpfte sevdesk-Angebot konnte nicht gelesen werden.")
   }
+  return order
+}
+
+function offerTotals(order: OrderWithTotals) {
   const amounts = [order.sumNet, order.sumTax, order.sumGross]
-  if (amounts.some((amount) => amount == null || !String(amount).trim() || !Number.isFinite(Number(amount)))) {
+  if (amounts.some((amount) => amount == null || !String(amount).trim() || !Number.isFinite(Number(amount))) ||
+      Number(order.sumGross) < 0) {
     throw new Error("Die Angebotssummen in sevdesk sind unvollständig.")
   }
   return {
@@ -574,6 +582,84 @@ export async function readSevdeskOfferTotals(orderId: string) {
     gesamt_netto: Number(order.sumNet),
     mwst_19: Number(order.sumTax),
     gesamt_brutto: Number(order.sumGross),
+  }
+}
+
+export async function readSevdeskOfferTotals(orderId: string) {
+  return offerTotals(await readSevdeskOfferDocument(orderId))
+}
+
+const protectedOfferLabels = /^(Ansprechpartner|Firma|E-Mail|Adresse|Zeitraum|Veranstaltungsort|Geplante Anlieferung|Rückgabe spätestens bis|Produkt|Menge|Variante|Kanalanzahl|Bedruckung|Probedruck|Gruppenprogrammierung|Basis-Station|Lieferpaket|Flex-Rückgabe):/
+
+function offerMaterialLines(html: string) {
+  return html.replace(/<\/(?:li|div|p)>|<br\s*\/?\s*>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(?:nbsp|#160);/gi, " ")
+    .replace(/&(?:ndash|#8211);/gi, "–")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .split(/\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => protectedOfferLabels.test(line))
+    .sort()
+}
+
+export async function readSevdeskOfferRevision(quote: QuoteRequest) {
+  const orderId = quote.sevdesk_order_id
+  if (!orderId) throw new Error("Das sevDesk-Angebot fehlt.")
+  const [order, actual] = await Promise.all([
+    readSevdeskOfferDocument(orderId),
+    loadSevdeskOrderPositions(orderId),
+  ])
+  const config = quote.config_json
+  const calculated = rechnePreis(config)
+  if (!calculated.gueltig) return { success: false as const, error: "Die aktuelle Auftragskonfiguration ist nicht kalkulierbar." }
+  const expected = mapPricePositions(calculated.positionen, config)
+  if (config.druckOptional && config.modus === "kauf" && !config.druck) {
+    const printConfig: QuoteConfig = { ...config, druck: true, druckArt: "logo", probedruckOption: "none" }
+    const printPrice = rechnePreis(printConfig)
+    if (!printPrice.gueltig) return { success: false as const, error: "Der optionale Druck konnte nicht kalkuliert werden." }
+    const print = printPrice.positionen.filter((position) => position.pos.startsWith("Druck –"))
+    expected.push(...mapPricePositions(print, printConfig).map((position) => ({
+      ...position, name: `Optional: ${position.name}`, optional: true,
+    })))
+  }
+  const materialKey = (name: string, quantity: number, optional: boolean) => JSON.stringify([name.trim(), quantity, optional])
+  const isOptional = (entry: SavedOrderPosition) => entry.optional === true || String(entry.optional) === "1"
+  const expectedKeys = expected.map((entry) => materialKey(entry.name, entry.quantity, Boolean(entry.optional))).sort()
+  const actualKeys = actual.filter(({ name }) => name !== STRIPE_OFFER_FEE_LABEL)
+    .map((entry) => materialKey(entry.name, Number(entry.quantity), isOptional(entry))).sort()
+  if (order.customerInternalNote !== `Wristlink Auftrag #${quote.id}` ||
+      order.header?.trim() !== buildOfferHeader(config) ||
+      JSON.stringify(offerMaterialLines(order.headText ?? "")) !== JSON.stringify(offerMaterialLines(buildHeadText(quote))) ||
+      !expected.length || JSON.stringify(expectedKeys) !== JSON.stringify(actualKeys)) {
+    return { success: false as const, error: "Menge, Produkt, Zeitraum, Kundendaten oder Leistungen weichen vom BraceLED-Auftrag ab. Korrigiere den Auftrag in BraceLED oder gleiche die Angaben im sevDesk-Entwurf an." }
+  }
+  const totals = offerTotals(order)
+  const fees = actual.filter(({ name }) => name === STRIPE_OFFER_FEE_LABEL)
+  const [fee] = fees
+  const feeNet = fee ? Math.round(Number(fee.priceNet ?? fee.price) * 100) : 0
+  if (fees.length > 1 || (fee && (!Number.isSafeInteger(feeNet) || feeNet <= 0 ||
+      Number(fee.quantity) !== 1 || isOptional(fee) || Number(fee.taxRate) !== STRIPE_OFFER_FEE_TAX_RATE ||
+      Number(fee.discount ?? 0) !== 0))) {
+    return { success: false as const, error: "Bitte die Zahlungsabwicklung im sevDesk-Entwurf prüfen." }
+  }
+  const baseNet = Math.round(totals.gesamt_netto * 100) - feeNet
+  if (baseNet <= 0) return { success: false as const, error: "Der Nettobetrag des Angebots muss positiv sein." }
+  const desiredFee = quote.offer_payment_mode === "stripe" ? getStripeOfferFeeNetCents(baseNet / 100) : 0
+  const positionen = actual.filter((entry) => !isOptional(entry)).map((entry) => {
+    const einzel = Number(entry.priceNet ?? entry.price)
+    const menge = Number(entry.quantity)
+    if (!Number.isFinite(einzel)) throw new Error("Eine sevDesk-Preisposition ist unvollständig.")
+    return { pos: entry.name, menge, einzel, summe: Math.round(einzel * menge * 100) / 100 }
+  })
+  return {
+    success: true as const, ...totals, positionen,
+    stripe_offer_fee_net_cents: feeNet || null,
+    stripe_offer_fee_needs_sync: feeNet !== desiredFee,
   }
 }
 
@@ -585,7 +671,7 @@ export async function markSevdeskOfferAsEmailed(orderId: string) {
 }
 
 async function loadSevdeskOrderPositions(orderId: string): Promise<SavedOrderPosition[]> {
-  const { objects } = await sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${orderId}/getPositions?limit=1000`)
+  const { objects } = await sevdeskJson<{ objects: SavedOrderPosition[] }>(`Order/${encodeURIComponent(orderId)}/getPositions?limit=1000`, { cache: "no-store" })
   return [...(objects ?? [])].sort((a, b) => Number(a.positionNumber) - Number(b.positionNumber))
 }
 

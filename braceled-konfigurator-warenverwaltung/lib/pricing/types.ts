@@ -1,3 +1,5 @@
+import type { ShowDesign } from "@/lib/konfigurator/show-design"
+
 export type WristlinkProdukt = "armband" | "textilband" | "zauberstab" | "licht"
 export type WristlinkModus = "kauf" | "miete"
 export type WristlinkStation = "keine" | "eco" | "pro"
@@ -28,6 +30,7 @@ export type PreisEngineInput = {
   technikerKm?: number
   technikerSteuerpult?: "mitbuchen" | "vorhanden"
   vorprogrammiertZusenden?: boolean
+  showDesign?: Pick<ShowDesign, "scenes">
   repeaterBasisstation?: boolean
 }
 

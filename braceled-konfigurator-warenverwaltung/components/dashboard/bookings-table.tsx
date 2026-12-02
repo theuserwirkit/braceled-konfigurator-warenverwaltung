@@ -49,6 +49,10 @@ const TYPE_FILTER_LABELS: Record<TypeFilter, string> = {
   rueckgabe: "Rückgabe",
 }
 
+function hasOpenReturn(booking: BookingWithRelations) {
+  return booking.rental_return_allowed && (booking.rental_open_quantity ?? 0) > 0
+}
+
 export function BookingsTable(props: BookingsTableProps) {
   return (
     <Suspense fallback={<BookingsTableContent {...props} />}>
@@ -98,7 +102,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
     startTransition(() => { updateBookingStatus(bookingId, status) })
   }
 
-  const activeRentalCount = useMemo(() => bookings.filter((booking) => booking.rental_return_open).length, [bookings])
+  const activeRentalCount = useMemo(() => bookings.filter(hasOpenReturn).length, [bookings])
 
   const flattenedBookings = useMemo(() => {
     return bookings.flatMap((booking): FlattenedBookingRow[] => {
@@ -114,8 +118,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
 
     // Filter by "aktuell vermietet"
     if (filterMode === "aktuell_vermietet") {
-      filtered = filtered.filter((row) => row.rental_return_open)
-
+      filtered = filtered.filter(hasOpenReturn)
     }
 
     // Filter by booking type
@@ -363,7 +366,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
                   const booking = row
                   const item = booking.item
                   const isRental = booking.booking_type === "MIETE_AUSGABE"
-                  const isActiveRental = Boolean(booking.rental_return_open)
+                  const isActiveRental = hasOpenReturn(booking)
                   const isHighlighted = highlightId != null && booking.id === highlightId
                   const handleClick = isActiveRental && onReturnClick ? () => onReturnClick(booking) : undefined
                   const showWarehouseDocs =
@@ -444,7 +447,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
                         )}
                       </TableCell>
                       <TableCell onClick={(e) => e.stopPropagation()}>
-                        {isRental ? (
+                        {isRental && !booking.quote_id && booking.status !== "STORNIERT" ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button
@@ -468,7 +471,11 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
                             </DropdownMenuContent>
                           </DropdownMenu>
                         ) : (
-                          <span className="text-muted-foreground text-xs">-</span>
+                          booking.status ? (
+                            <span className={`inline-flex rounded-md border px-2 py-1 text-xs font-medium ${STATUS_META[booking.status]?.className ?? ""}`}>
+                              {STATUS_META[booking.status]?.label ?? booking.status}
+                            </span>
+                          ) : <span className="text-muted-foreground text-xs">–</span>
                         )}
                       </TableCell>
                       <TableCell onClick={(e) => e.stopPropagation()}>

@@ -11,6 +11,7 @@ import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 import {
   approveQuoteRequest,
   createQuoteWithHold,
+  ensureQuoteReservation,
   getQuoteByIdInternal,
 } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
@@ -28,14 +29,14 @@ import {
   createSevdeskOrderForQuote,
   downloadSevdeskOfferPdf,
   markSevdeskOfferAsEmailed,
-  readSevdeskOfferTotals,
+  readSevdeskOfferRevision,
   renderSevdeskDraftPdf,
   syncSevdeskOfferPayment,
 } from "./sevdesk-offer"
 import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import { isStripeConfigured } from "./stripe"
 import { getOfferDraftPaymentError, priceWithOfferPayment } from "./stripe-offer-fee"
-import { ensureInitialQuoteVersion, snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
+import { snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
 import type { QuoteConfig, QuoteRequest } from "./types"
 import type { OrderEmailMessage } from "./order-email"
 
@@ -138,54 +139,76 @@ function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["c
 export type ManualOfferAction = "prepare" | "preview" | "send" | "reject" | "reimport" | "sync"
 export type EmailOfferPdfAction = "delete_pdf" | "refresh_pdf"
 
-async function reviseManualOffer(quote: QuoteRequest, action: "reject" | "reimport"): Promise<ManualOfferResult> {
+async function importReviewedSevdeskDraft(quote: QuoteRequest, query: TxQuery): Promise<ManualOfferResult> {
   const { id: quoteId, sevdesk_order_id: orderId } = quote
-  const requiredStatus = action === "reject" ? "draft_ready" : "draft_rejected"
-  if (quote.status !== "submitted" || quote.manual_offer_delivery !== requiredStatus || !orderId) {
-    return { success: false, quoteId, error: "Der Angebotsentwurf hat sich geändert. Bitte lade den Auftrag neu." }
+  if (!orderId) return { success: false, quoteId, error: "Der sevDesk-Entwurf fehlt." }
+
+  const revision = await readSevdeskOfferRevision(quote)
+  if (!revision.success) return { success: false, quoteId, error: revision.error }
+  const pdf = await renderSevdeskDraftPdf(orderId, quoteId)
+  const afterRender = await readSevdeskOfferRevision(quote)
+  if (!afterRender.success || JSON.stringify(afterRender) !== JSON.stringify(revision)) {
+    return { success: false, quoteId, error: "Das Angebot wurde während des PDF-Abrufs geändert. Starte den Import erneut." }
   }
 
-  const sql = getDb()
-  if (action === "reject") {
-    const [rejected] = await sql`
-      UPDATE quote_requests SET offer_draft_rejected_at = NOW(), updated_at = NOW(),
-        offer_pdf_filename = NULL, offer_pdf_data = NULL, offer_pdf_mime_type = NULL, offer_pdf_changed_at = NULL
-      WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL
-        AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND sevdesk_order_id = ${orderId} AND offer_pdf_data IS NOT NULL
-      RETURNING id
-    `
-    return rejected
-      ? { success: true, quoteId }
-      : { success: false, quoteId, error: "Der Angebotsentwurf hat sich geändert." }
+  const {
+    orderNumber, success: _success, stripe_offer_fee_net_cents: fee,
+    stripe_offer_fee_needs_sync: needsSync, ...price
+  } = revision
+  const { stripe_offer_fee_needs_sync: _sync, stripe_offer_fee_net_cents: _previousFee, ...previousPrice } = quote.price_snapshot_json
+  const priceSnapshot = {
+    ...previousPrice, ...price,
+    ...(fee != null ? { stripe_offer_fee_net_cents: fee } : {}),
+    ...(needsSync ? { stripe_offer_fee_needs_sync: true } : {}),
   }
-
-  const { orderNumber, pdf, price: priceSnapshot } = quote.offer_payment_mode === "stripe"
-    ? await syncSevdeskOfferPayment(quote, "stripe")
-    : await Promise.all([readSevdeskOfferTotals(orderId), renderSevdeskDraftPdf(orderId, quoteId)])
-      .then(([{ orderNumber, ...price }, pdf]) => ({
-        orderNumber,
-        pdf,
-        price: {
-          ...quote.price_snapshot_json,
-          ...price,
-          positionen: [{
-            pos: "Leistungen gemäß Angebots-PDF", menge: 1,
-            einzel: price.gesamt_netto, summe: price.gesamt_netto,
-          }],
-        },
-      }))
-  const [imported] = await sql`
-    UPDATE quote_requests SET sevdesk_order_number = ${orderNumber},
-      offer_pdf_filename = ${pdf.filename}, offer_pdf_data = ${pdf.pdfBuffer},
-      offer_pdf_mime_type = 'application/pdf', price_snapshot_json = ${JSON.stringify(priceSnapshot)},
-      updated_at = NOW()
-    WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL
-      AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND sevdesk_order_id = ${orderId}
-      AND offer_draft_rejected_at IS NOT NULL AND offer_pdf_data IS NULL
+  await snapshotOfferPdfOntoLatestVersion(quoteId, query)
+  const [imported] = await query(`
+    WITH revised AS (
+      UPDATE quote_requests SET sevdesk_order_number = $2, price_snapshot_json = $3::jsonb,
+        offer_pdf_filename = $4, offer_pdf_data = $5, offer_pdf_mime_type = 'application/pdf',
+        offer_pdf_changed_at = NOW(), updated_at = NOW()
+      WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
+        AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND sevdesk_order_id = $6
+      RETURNING id, config_json, price_snapshot_json, offer_pdf_filename, offer_pdf_data, offer_pdf_mime_type
+    )
+    INSERT INTO quote_request_versions (
+      quote_request_id, version_number, config_json, price_snapshot_json,
+      availability_level, availability_label, changed_by, change_summary,
+      offer_pdf_filename, offer_pdf_data, offer_pdf_mime_type
+    )
+    SELECT revised.id, COALESCE(previous.version_number, 0) + 1, revised.config_json, revised.price_snapshot_json,
+      COALESCE(previous.availability_level, 'green'), previous.availability_label, 'admin', 'sevDesk-Angebot aktualisiert',
+      revised.offer_pdf_filename, revised.offer_pdf_data, revised.offer_pdf_mime_type
+    FROM revised LEFT JOIN LATERAL (
+      SELECT version_number, availability_level, availability_label FROM quote_request_versions
+      WHERE quote_request_id = revised.id ORDER BY version_number DESC LIMIT 1
+    ) previous ON TRUE
     RETURNING id
-  `
+  `, [quoteId, orderNumber, JSON.stringify(priceSnapshot), pdf.filename, pdf.pdfBuffer, orderId])
   return imported
     ? { success: true, quoteId, orderNumber }
+    : { success: false, quoteId, error: "Der Angebotsentwurf hat sich geändert." }
+}
+
+async function reviseManualOffer(quoteId: number, action: "reject" | "reimport", query: TxQuery): Promise<ManualOfferResult> {
+  const quote = await getQuoteByIdInternal(quoteId, query)
+  const requiredStatus = action === "reject" ? "draft_ready" : "draft_rejected"
+  if (!quote || quote.status !== "submitted" || quote.archived_at ||
+      quote.manual_offer_delivery !== requiredStatus || !quote.sevdesk_order_id) {
+    return { success: false, quoteId, error: "Der Angebotsentwurf hat sich geändert. Bitte lade den Auftrag neu." }
+  }
+  if (action === "reimport") return importReviewedSevdeskDraft(quote, query)
+
+  await snapshotOfferPdfOntoLatestVersion(quoteId, query)
+  const [rejected] = await query(`
+    UPDATE quote_requests SET offer_draft_rejected_at = NOW(), updated_at = NOW(),
+      offer_pdf_filename = NULL, offer_pdf_data = NULL, offer_pdf_mime_type = NULL, offer_pdf_changed_at = NULL
+    WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
+      AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND offer_pdf_data IS NOT NULL
+    RETURNING id
+  `, [quoteId])
+  return rejected
+    ? { success: true, quoteId }
     : { success: false, quoteId, error: "Der Angebotsentwurf hat sich geändert." }
 }
 
@@ -218,13 +241,10 @@ async function renderManualOfferMail(quote: QuoteRequest, recipient: string, job
   }
 }
 
-export async function ensureManualOfferHold(quote: QuoteRequest) {
-  await ensureInitialQuoteVersion({
-    quoteRequestId: quote.id, config: quote.config_json, price: quote.price_snapshot_json, changedBy: "admin",
-  })
+async function ensureManualOfferHold(quote: QuoteRequest) {
   if (quote.status !== "submitted" && quote.status !== "approved") return null
-  const hold = await reserveQuoteStock(quote.id)
-  return hold.success && hold.bookingId ? null : hold.error || "Die Warenreservierung konnte nicht abgeschlossen werden."
+  const hold = await withInteractiveTransaction((query) => ensureQuoteReservation(quote.id, query))
+  return hold.success ? null : hold.error || "Die Warenreservierung konnte nicht abgeschlossen werden."
 }
 
 async function continueManualOffer(
@@ -249,7 +269,7 @@ async function continueManualOffer(
       stage = action === "reject"
         ? "Der Entwurf konnte nicht abgelehnt werden."
         : "Das überarbeitete sevdesk-Angebot konnte nicht importiert werden. Bitte erneut versuchen."
-      return await reviseManualOffer(quote, action)
+      return await reviseManualOffer(quoteId, action, query)
     }
     if (action === "preview" && job.offer_email_sent_at) {
       return { success: false, quoteId, error: "Das Angebot wurde bereits versendet." }
@@ -299,7 +319,10 @@ async function continueManualOffer(
       if (configurationError) return { success: false, quoteId, error: configurationError }
 
       stage = "Die Warenreservierung konnte nicht abgeschlossen werden."
-      const holdError = await ensureManualOfferHold(quote)
+      const preparePairedPurchase = action === "prepare" && quote.config_json.modus === "kauf" &&
+        isForwardedEmailReference(quote.external_ref)
+      const holdError = !preparePairedPurchase && (action === "prepare" || quote.status === "approved")
+        ? await ensureManualOfferHold(quote) : null
       // An internal intake draft can be reviewed while staff clarifies stock.
       // Both individual and combined dispatch still require a valid rental hold.
       if (holdError && action !== "prepare") {
@@ -396,7 +419,7 @@ async function reviseEmailOfferDraft(
     `braceled-manual-offer:${previousRequestId}`,
   ])
   if (!lock?.acquired) return { success: false, quoteId, error: "Der Entwurf wird bereits bearbeitet.", retryable: true }
-  const quote = await getQuoteByIdInternal(quoteId)
+  const quote = await getQuoteByIdInternal(quoteId, query)
   if (!quote || quote.status !== "submitted" || quote.archived_at || quote.lead_email?.toLowerCase() !== email) {
     return { success: false, quoteId, error: "Dieser Entwurf kann nur mit gleichem Empfänger aktualisiert werden." }
   }
@@ -404,27 +427,27 @@ async function reviseEmailOfferDraft(
     return { success: false, quoteId, error: "Der bestehende sevDesk-Entwurf muss zuerst fertiggestellt werden." }
   }
 
-  const stockFields = ["modus", "produkt", "menge", "kanalanzahl", "von", "bis"] as const
+  const stockFields = ["modus", "produkt", "menge", "kanalanzahl", "von", "bis", "station", "stationModus", "repeaterBasisstation"] as const
   const release = stockFields.some((field) => quote.config_json[field] !== config[field])
-  const sql = getDb()
   try {
-    await snapshotOfferPdfOntoLatestVersion(quoteId)
+    await snapshotOfferPdfOntoLatestVersion(quoteId, query)
     await createSevdeskOrderForQuote({ ...quote, config_json: config, price_snapshot_json: price, notes }, quote.sevdesk_order_number, quote.sevdesk_order_id)
     const pdf = await renderSevdeskDraftPdf(quote.sevdesk_order_id, quoteId)
-    const updated = await sql`
+    const updated = await query(`
       WITH revised AS (
         UPDATE quote_requests
-        SET config_json = ${JSON.stringify(config)}, price_snapshot_json = ${JSON.stringify(price)}, notes = ${notes},
-          offer_payment_mode = ${paymentMode}, manual_submission_id = ${requestId}, offer_pdf_filename = ${pdf.filename},
-          offer_pdf_data = ${pdf.pdfBuffer}, offer_pdf_mime_type = 'application/pdf',
-          booking_id = CASE WHEN ${release} THEN NULL ELSE booking_id END,
-          expires_at = CASE WHEN ${release} THEN NULL ELSE expires_at END, updated_at = NOW()
-        WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL AND booking_id IS NOT DISTINCT FROM ${quote.booking_id}::integer
-          AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND manual_submission_id = ${previousRequestId}
+        SET config_json = $2::jsonb, price_snapshot_json = $3::jsonb, notes = $4,
+          offer_payment_mode = $5, manual_submission_id = $6, offer_pdf_filename = $7,
+          offer_pdf_data = $8, offer_pdf_mime_type = 'application/pdf',
+          booking_id = CASE WHEN $9::boolean THEN NULL ELSE booking_id END,
+          reservation_expires_at = CASE WHEN $9::boolean THEN NULL ELSE reservation_expires_at END,
+          expires_at = CASE WHEN $9::boolean THEN NULL ELSE expires_at END, updated_at = NOW()
+        WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL AND booking_id IS NOT DISTINCT FROM $10::integer
+          AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND manual_submission_id = $11
         RETURNING id, config_json, price_snapshot_json, offer_pdf_filename, offer_pdf_data, offer_pdf_mime_type
       ), released AS (
         UPDATE bookings SET status = 'STORNIERT'
-        WHERE ${release} AND id = ${quote.booking_id} AND status = 'ANFRAGE' AND EXISTS (SELECT 1 FROM revised)
+        WHERE $9::boolean AND id = $10::integer AND status = 'ANFRAGE' AND EXISTS (SELECT 1 FROM revised)
       )
       INSERT INTO quote_request_versions (
         quote_request_id, version_number, config_json, price_snapshot_json, availability_level, changed_by,
@@ -434,9 +457,10 @@ async function reviseEmailOfferDraft(
         config_json, price_snapshot_json, CASE WHEN config_json->>'modus' = 'miete' THEN 'red' ELSE 'green' END,
         'admin', 'Entwurf nach Datenabgleich aktualisiert', offer_pdf_filename, offer_pdf_data, offer_pdf_mime_type
       FROM revised RETURNING id
-    `
+    `, [quoteId, JSON.stringify(config), JSON.stringify(price), notes, paymentMode, requestId, pdf.filename,
+      pdf.pdfBuffer, release, quote.booking_id, previousRequestId])
     if (!updated.length) return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
-    if (release || !quote.booking_id) await reserveQuoteStock(quoteId)
+    if (config.modus === "miete" && (release || !quote.booking_id)) await reserveQuoteStock(quoteId, undefined, query)
     return { success: true, quoteId, orderNumber: quote.sevdesk_order_number }
   } catch (error) {
     console.error("Email draft update failed:", quoteId, error)
@@ -671,18 +695,24 @@ export async function processEmailOfferPdf(quoteId: number, action: EmailOfferPd
       if (action === "refresh_pdf" && await emailOfferDraftIsStale(quoteId)) {
         return { success: false, quoteId, error: "Bitte zuerst die akzeptierten Daten in den Entwurf übernehmen." }
       }
-      const stripeQuote = action === "refresh_pdf" && draft.offer_payment_mode === "stripe" ? await getQuoteByIdInternal(quoteId, query) : null
-      const refreshed = stripeQuote ? await syncSevdeskOfferPayment(stripeQuote, "stripe") : null
-      const pdf = action === "refresh_pdf" ? refreshed?.pdf ?? await renderSevdeskDraftPdf(String(draft.sevdesk_order_id), quoteId) : null
-      if (pdf || draft.has_pdf_fields) {
-        await query(`
-          UPDATE quote_requests SET offer_pdf_filename = $2, offer_pdf_data = $3, offer_pdf_mime_type = $4,
-            offer_pdf_changed_at = NOW(), updated_at = NOW(), price_snapshot_json = COALESCE($5::jsonb, price_snapshot_json)
-          WHERE id = $1
-        `, [quoteId, pdf?.filename ?? null, pdf?.pdfBuffer ?? null, pdf ? "application/pdf" : null,
-          refreshed ? JSON.stringify(refreshed.price) : null])
+      if (action === "refresh_pdf") {
+        const quote = await getQuoteByIdInternal(quoteId, query)
+        if (!quote) return { success: false, quoteId, error: "Auftrag nicht gefunden." }
+        if (quote.offer_payment_mode === "stripe") {
+          const checked = await readSevdeskOfferRevision(quote)
+          if (!checked.success) return { success: false, quoteId, error: checked.error }
+          await syncSevdeskOfferPayment(quote, "stripe")
+        }
+        return importReviewedSevdeskDraft(quote, query)
       }
-      if (pdf) await snapshotOfferPdfOntoLatestVersion(quoteId, query)
+      if (draft.has_pdf_fields) {
+        await snapshotOfferPdfOntoLatestVersion(quoteId, query)
+        await query(`
+          UPDATE quote_requests SET offer_pdf_filename = NULL, offer_pdf_data = NULL, offer_pdf_mime_type = NULL,
+            offer_pdf_changed_at = NOW(), updated_at = NOW()
+          WHERE id = $1
+        `, [quoteId])
+      }
       return { success: true, quoteId, orderNumber: draft.sevdesk_order_number ?? undefined }
     })
     if (result.success) {

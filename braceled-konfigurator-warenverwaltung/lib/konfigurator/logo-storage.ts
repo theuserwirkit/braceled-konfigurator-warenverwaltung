@@ -1,8 +1,15 @@
 import "server-only"
 
+import { z } from "zod"
 import { getDb } from "@/lib/db"
+import { MAX_LOGO_BYTES, MAX_LOGO_SIZE_MB } from "./logo-upload"
+import type { QuoteRequest } from "./types"
 
-const MAX_LOGO_BYTES = 2 * 1024 * 1024
+const logoIdSchema = z.uuid()
+
+export function isLogoId(value: string) {
+  return logoIdSchema.safeParse(value).success
+}
 
 // B-07: PNG-Signatur (8-Byte-Magic-Number laut PNG-Spezifikation). Der bisherige
 // Check verließ sich ausschließlich auf den vom Client gesendeten `file.type`
@@ -22,7 +29,7 @@ export async function readOfferLogo(file: File): Promise<{ buffer: Buffer } | { 
   }
 
   if (file.size > MAX_LOGO_BYTES) {
-    return { error: "Datei zu groß (max. 2 MB)" }
+    return { error: `Datei zu groß (max. ${MAX_LOGO_SIZE_MB} MB)` }
   }
 
   const buffer = Buffer.from(await file.arrayBuffer())
@@ -36,6 +43,7 @@ export async function readOfferLogo(file: File): Promise<{ buffer: Buffer } | { 
 export async function saveLogoForLead(
   file: File,
   leadId: number,
+  quoteRequestId?: number,
 ): Promise<{ success: true; logoId: string } | { success: false; error: string }> {
   const logo = await readOfferLogo(file)
   if ("error" in logo) return { success: false, error: logo.error }
@@ -43,10 +51,41 @@ export async function saveLogoForLead(
   const sql = getDb()
 
   const rows = await sql`
-    INSERT INTO konfigurator_logos (lead_id, filename, mime_type, file_data)
-    VALUES (${leadId}, ${file.name || "logo.png"}, ${file.type}, ${logo.buffer})
+    INSERT INTO konfigurator_logos (lead_id, quote_request_id, filename, mime_type, file_data)
+    VALUES (${leadId}, ${quoteRequestId ?? null}, ${file.name || "logo.png"}, ${file.type}, ${logo.buffer})
     RETURNING id
   `
 
   return { success: true, logoId: String(rows[0].id) }
+}
+
+export async function isLogoAvailableForNewQuote(logoId: string, leadId: number): Promise<boolean> {
+  if (!isLogoId(logoId)) return false
+  const rows = await getDb()`
+    SELECT id FROM konfigurator_logos
+    WHERE id = ${logoId}::uuid AND lead_id = ${leadId} AND quote_request_id IS NULL
+  `
+  return rows.length === 1
+}
+
+export async function getLogoForQuote(
+  logoId: string,
+  quote: Pick<QuoteRequest, "id" | "lead_id" | "config_json">,
+  includePendingUpload = false,
+): Promise<{ data: Buffer; mimeType: string; filename: string } | null> {
+  if (!isLogoId(logoId)) return null
+  const linkedLogo = quote.config_json.logoId === logoId
+  if (!linkedLogo && !includePendingUpload) return null
+  const rows = await getDb()`
+    SELECT file_data, mime_type, filename
+    FROM konfigurator_logos
+    WHERE id = ${logoId}::uuid AND lead_id = ${quote.lead_id}
+      AND (quote_request_id = ${quote.id} OR (${linkedLogo} AND quote_request_id IS NULL))
+  `
+  const row = rows[0]
+  return row ? {
+    data: row.file_data as Buffer,
+    mimeType: String(row.mime_type),
+    filename: String(row.filename),
+  } : null
 }

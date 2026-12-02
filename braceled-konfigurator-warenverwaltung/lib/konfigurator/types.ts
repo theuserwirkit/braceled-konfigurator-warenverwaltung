@@ -147,6 +147,8 @@ export type QuoteRequest = {
   payment_booking_error?: string | null
   stripe_uses_sevdesk_invoice?: boolean | null
   expires_at: string | null
+  reservation_expires_at?: string | null
+  payment_follow_up_at?: string | null
   cancelled_at: string | null
   fulfillment_status: FulfillmentStatus | null
   tracking_number: string | null
@@ -163,5 +165,6 @@ export type QuoteRequest = {
   /** Interne Druck-Einkaufskosten (netto) für das KPI-Dashboard */
   druckkosten_netto: number | null
   created_at: string
+  updated_at?: string | null
   lead_email?: string
 }

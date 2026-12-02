@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { BookingForm } from "./booking-form"
+import { RentalReturnForm } from "./rental-return-form"
 import { useRouter } from "next/navigation"
 import type { BookingWithRelations, BookingType, BatchRow } from "@/lib/types"
 import { X } from "lucide-react"
@@ -85,16 +86,17 @@ export function BookingModal({
           </Button>
         </DialogHeader>
         <div className="overflow-y-auto flex-1 px-8 py-4">
-          <BookingForm
+          {prefilledBooking
+            ? <RentalReturnForm booking={prefilledBooking} onSuccess={handleSuccess} />
+            : <BookingForm
             groups={groups}
             batches={batches}
             customers={customers}
             bases={bases}
             onSuccess={handleSuccess}
             onBookingCreated={onBookingCreated}
-            prefilledBooking={prefilledBooking}
             prefilledBookingType={prefilledBookingType}
-          />
+          />}
         </div>
       </DialogContent>
     </Dialog>

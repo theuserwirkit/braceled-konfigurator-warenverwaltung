@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
 import { useRouter } from "next/navigation"
+import Link from "next/link"
 import { Plus } from "lucide-react"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { GruppenVerteilungsSlider } from "@/components/konfigurator/gruppen-verteilungs-slider"
@@ -15,6 +16,7 @@ import {
   createShowScene, isStandardShowScene, showDesignSchema, showSceneForGroups, showScenesForGroups, showStationProblem, timelinePosition,
   type ShowCommand, type ShowDesign, type ShowMode, type ShowScene,
 } from "@/lib/konfigurator/show-design"
+import { configuratorLogoUrl, MAX_LOGO_BYTES, MAX_LOGO_SIZE_MB } from "@/lib/konfigurator/logo-upload"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { ShowLightingControls } from "./show-lighting-controls"
 import { displayShowTime, ShowTimeline } from "./show-timeline"
@@ -93,6 +95,32 @@ export function DesignerEmailGate({ localTestEnabled }: { localTestEnabled: bool
   return <EmailGateForm target="designer" localTestEnabled={localTestEnabled} onVerified={() => router.refresh()} />
 }
 
+export function DesignerNavigation({ onConfigurator, canLeave, proDemo = false }: {
+  onConfigurator?: () => void
+  canLeave?: () => boolean
+  proDemo?: boolean
+}) {
+  return (
+    <header className="border-b border-current/15">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-5">
+        <Link className="text-sm font-semibold hover:underline" href="/" onNavigate={(event) => {
+          if (canLeave && !canLeave()) event.preventDefault()
+        }}>BraceLED</Link>
+        <nav aria-label="Konfiguration und Design" className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          {onConfigurator ? (
+            <button className="text-sm hover:underline" type="button" onClick={onConfigurator}>
+              {proDemo ? "Zum regulären Designer" : "Zum Konfigurator"}
+            </button>
+          ) : (
+            <Link className="text-sm hover:underline" href="/konfigurator">Zum Konfigurator</Link>
+          )}
+          <Link className="text-sm font-semibold hover:underline" href="#designer">Zum Designer</Link>
+        </nav>
+      </div>
+    </header>
+  )
+}
+
 export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   email: string
   localPreview: boolean
@@ -105,6 +133,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   const [workingScene, setWorkingScene] = useState(() => proDemo ? proDemoShow.scenes[0] : prepareScene("free", 3, 1, true))
   const [workingIndex, setWorkingIndex] = useState<number | null>(proDemo ? 0 : null)
   const [sceneNameInput, setSceneNameInput] = useState<string | null>(null)
+  const [sceneEdited, setSceneEdited] = useState(false)
   const [showOnTimeline, setShowOnTimeline] = useState(proDemo)
   const [highlightGroup, setHighlightGroup] = useState<number | null>(null)
   const [highlightTime, setHighlightTime] = useState(0)
@@ -128,6 +157,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   const active = timelinePosition(show.scenes, position)
   const scene = useMemo(() => showSceneForGroups(workingScene, groups.length), [workingScene, groups.length])
   const sceneName = sceneNameInput ?? scene.name
+  const sceneHasChanges = sceneEdited || sceneName !== scene.name
   const sceneLimitReached = show.scenes.length >= 48
   const canSaveScene = Boolean(sceneName.trim()) && (workingIndex !== null || !sceneLimitReached)
   const canStartAfterSave = show.scenes.length + (workingIndex === null ? 1 : 0) < 48
@@ -192,7 +222,14 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
     }
   }, [draftLoaded, config, email, localPreview, localImage, logoStorageKey])
 
-  const logoUrl = localPreview ? localImage : config.logoId ? `/api/konfigurator/logo/${encodeURIComponent(config.logoId)}` : null
+  useEffect(() => {
+    if (!sceneHasChanges) return
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener("beforeunload", warnBeforeLeaving)
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving)
+  }, [sceneHasChanges])
+
+  const logoUrl = localPreview ? localImage : config.logoId ? configuratorLogoUrl(config.logoId) : null
   useEffect(() => {
     setImage(null)
     if (!logoUrl) return
@@ -239,6 +276,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   }
 
   function updateScene(patch: Partial<ShowScene>) {
+    setSceneEdited(true)
     setNotice("")
     setPlaying(false)
     setShowOnTimeline(false)
@@ -250,7 +288,25 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
     sceneHeading.current?.scrollIntoView({ block: "start" })
   }
 
+  function requireSavedScene() {
+    if (!sceneHasChanges) return true
+    setError("Bitte speichere oder verwirf zuerst die Änderungen an der Szene.")
+    setStep(1)
+    return false
+  }
+
+  function discardSceneChanges() {
+    setWorkingScene(workingIndex === null
+      ? prepareScene("free", groups.length, show.scenes.length + 1, grouped)
+      : show.scenes[workingIndex])
+    setSceneEdited(false)
+    setSceneNameInput(null)
+    setError("")
+    setNotice("")
+  }
+
   function showScene(index: number) {
+    if (workingIndex !== index && !requireSavedScene()) return
     seek(show.scenes.slice(0, index).reduce((sum, item) => sum + item.seconds, 0))
     setShowOnTimeline(false)
     setPreviewCycle((cycle) => cycle + 1)
@@ -263,11 +319,13 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   }
 
   function prepare(mode: ShowMode, template?: { label: string; seconds: number }) {
+    if (!requireSavedScene()) return
     const next = prepareScene(mode, groups.length, show.scenes.length + 1, grouped)
     setNotice("")
     setPlaying(false)
     setShowOnTimeline(false)
     setWorkingScene(template ? { ...next, name: template.label, seconds: template.seconds } : next)
+    setSceneEdited(Boolean(template))
     setWorkingIndex(null)
     setSceneNameInput(null)
     setPreviewCycle((cycle) => cycle + 1)
@@ -285,6 +343,8 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
     seek(scenes.slice(0, index).reduce((sum, item) => sum + item.seconds, 0))
     setShowOnTimeline(false)
     setNotice("Szene gespeichert.")
+    setSceneEdited(false)
+    setError("")
     if (startNew) {
       setWorkingScene(prepareScene("free", groups.length, scenes.length + 1, grouped))
       setWorkingIndex(null)
@@ -328,6 +388,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   }
 
   function removeScene(index: number) {
+    if (workingIndex === index && !requireSavedScene()) return
     const scenes = show.scenes.filter((_, i) => i !== index)
     setConfig({ ...config, showDesign: { ...show, scenes } })
     seek(0)
@@ -341,6 +402,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   }
 
   function goToStep(index: number) {
+    if (index !== 1 && !requireSavedScene()) return
     setPlaying(false)
     setHighlightGroup(null)
     setStep(index)
@@ -348,6 +410,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   }
 
   function updateCommand(group: number, patch: Partial<ShowCommand>, activateDark = false) {
+    setSceneEdited(true)
     setNotice("")
     setPlaying(false)
     setShowOnTimeline(false)
@@ -409,8 +472,8 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
     setUploading(true)
     try {
       if (file.type !== "image/png") throw new Error("Bitte wähle eine PNG-Datei.")
-      if (file.size > (localPreview ? 2 : 10) * 1024 * 1024) {
-        throw new Error(`Das Motiv darf bis zu ${localPreview ? 2 : 10} MB groß sein.`)
+      if (file.size > MAX_LOGO_BYTES) {
+        throw new Error(`Das Motiv darf bis zu ${MAX_LOGO_SIZE_MB} MB groß sein.`)
       }
       if (localPreview) {
         const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -440,6 +503,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   }
 
   function save(name = show.name) {
+    if (!requireSavedScene()) return false
     setNotice("")
     setError("")
     const validated = showDesignSchema.safeParse({ ...show, name })
@@ -465,7 +529,12 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
     return true
   }
 
+  function openConfigurator() {
+    if (!uploading && save()) router.push(proDemo ? "/konfigurator/designer" : "/konfigurator")
+  }
+
   function download() {
+    if (!requireSavedScene()) return
     const file = new Blob([JSON.stringify({ ...config, ...(localPreview && localImage ? { previewLogo: localImage } : {}) }, null, 2)], { type: "application/json" })
     const url = URL.createObjectURL(file)
     const link = document.createElement("a")
@@ -487,7 +556,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
       )) : undefined} />
   )
 
-  return (
+  const editor = (
     <div className={`${styles.layout}${step === 1 ? ` ${styles.wideLayout}` : ""}`}>
       {step !== 1 && <div className={styles.previewColumn}>{stage}</div>}
       <section className={styles.wizard} aria-label="Show-Wizard">
@@ -581,6 +650,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
                 {config.druck && config.druckArt !== "vollflaechig" && (
                   <label>Logo für Druckvorschau
                     <input accept="image/png" type="file" onChange={(event) => void upload(event)} />
+                    <span className={styles.secondary}>PNG, maximal {MAX_LOGO_SIZE_MB} MB</span>
                   </label>
                 )}
                 {config.druck && config.druckArt !== "vollflaechig" && (
@@ -663,12 +733,14 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
                       setNotice("")
                     }} />
                   </label>
+                  {sceneHasChanges && <p className={styles.secondary} role="status">Die Szene enthält ungespeicherte Änderungen.</p>}
                   <div className={styles.actions}>
                     <button type="button" disabled={sceneLimitReached} onClick={() => prepare("free")}>
                       <Plus size={16} aria-hidden="true" /> Neue Szene
                     </button>
                     <button className={styles.primary} type="submit" disabled={!canSaveScene}>Szene speichern</button>
                     <button type="submit" value="new" disabled={!canSaveScene || !canStartAfterSave}>Szene speichern und neue Szene</button>
+                    {sceneHasChanges && <button type="button" onClick={discardSceneChanges}>Änderungen verwerfen</button>}
                   </div>
                 </form>
                 {notice && <p className={styles.secondary} role="status">{notice}</p>}
@@ -695,7 +767,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
             {localPreview && <p className={styles.secondary}>Lokaler Testzugang. Du kannst den Entwurf übergeben und prüfen. Anfragen werden hier nicht versendet.</p>}
             <div className={styles.actions}>
               <button className={styles.primary} type="button" disabled={uploading || (!proDemo && Boolean(stationProblem))}
-                onClick={() => { if (save()) router.push(proDemo ? "/konfigurator/designer" : "/konfigurator") }}>
+                onClick={openConfigurator}>
                 {proDemo ? "Zum regulären Designer" : "Zur Anfrage im Konfigurator"}
               </button>
               <button type="button" onClick={download}>Show-Datei herunterladen</button>
@@ -708,7 +780,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
         <footer>
           <div className={styles.actions}>
             <button type="button" disabled={step === 0} onClick={() => goToStep(step - 1)}>Zurück</button>
-            <button ref={saveButton} type="button" disabled={uploading} onClick={() => { setError(""); setSaveName(show.name) }}>{uploading ? "Logo wird geladen" : "Entwurf speichern"}</button>
+            <button ref={saveButton} type="button" disabled={uploading} onClick={() => { if (requireSavedScene()) { setError(""); setSaveName(show.name) } }}>{uploading ? "Logo wird geladen" : "Entwurf speichern"}</button>
           </div>
           <div className={styles.actions}>
             {step < steps.length - 1 && <button className={styles.primary} type="button" disabled={uploading} onClick={() => goToStep(step + 1)}>Weiter</button>}
@@ -738,5 +810,15 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
         </DialogContent>
       </Dialog>
     </div>
+  )
+
+  return (
+    <>
+      <DesignerNavigation onConfigurator={openConfigurator} canLeave={requireSavedScene} proDemo={proDemo} />
+      <main id="designer" className={`mx-auto max-w-7xl px-5 py-8 sm:py-12 ${styles.pageMain}`}>
+        <h1 className="mb-6 text-3xl font-bold tracking-tight sm:text-4xl">{proDemo ? "PRO-Beispielshow" : "Armband-Designer"}</h1>
+        {editor}
+      </main>
+    </>
   )
 }

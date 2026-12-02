@@ -15,7 +15,7 @@ export async function GET(request: Request) {
 
   try {
     const result = await expireStaleQuotes()
-    if (result.expired > 0) {
+    if (result.expired > 0 || result.releasedHolds > 0) {
       revalidateBookingPaths()
       revalidatePath("/angebot/[token]", "page")
     }

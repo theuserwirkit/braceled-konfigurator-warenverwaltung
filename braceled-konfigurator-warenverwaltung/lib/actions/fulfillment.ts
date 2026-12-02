@@ -69,7 +69,7 @@ export async function advanceFulfillmentStep(
     mailSubject?: string
     mailBody?: string
   },
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; mailSent?: boolean }> {
   try {
     await requireRole(["ADMIN"])
   } catch {
@@ -88,7 +88,7 @@ export async function advanceFulfillmentStep(
       }
 
       const hasDruck = Boolean(quote.config_json.druck)
-      const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck)
+      const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck, orderHasReturn(quote.config_json))
       if (!next) {
         return { success: false, error: "Kein weiterer Schritt verfügbar" }
       }
@@ -181,12 +181,12 @@ export async function advanceFulfillmentStep(
       `, [quoteId, fromStatus, next, input.comment?.trim() || null,
         [input.internalNote?.trim(), packingPrintSkipped ? PACKING_PRINT_SKIPPED_NOTE : null].filter(Boolean).join("\n") || null,
         input.trackingNumber?.trim() || null, versandDienstleister, mailSent, mailSubject])
-      return { success: true }
+      return { success: true, mailSent }
     })
     if (!result.success) return result
     revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
     revalidatePath("/warenverwaltung/auftraege")
-    return { success: true }
+    return result
   } catch (error) {
     return { success: false, error: toSafeErrorMessage(error, "advanceFulfillmentStep") }
   }
@@ -260,7 +260,7 @@ export async function getFulfillmentProgress(quoteId: number) {
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) return null
   const hasDruck = Boolean(quote.config_json.druck)
-  const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck)
+  const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck, orderHasReturn(quote.config_json))
   const complete = isFulfillmentComplete(quote.fulfillment_status, hasDruck)
   const events = await listFulfillmentEvents(quoteId)
   return { quote, hasDruck, next, complete, events }
@@ -283,6 +283,9 @@ export async function completeFulfillmentWithoutReturn(
       if (!quote || quote.status !== "paid" || quote.archived_at || orderHasReturn(quote.config_json) ||
           !canCompleteWithoutReturn(quote.fulfillment_status)) {
         return { success: false, error: "Ein direkter Abschluss ist nach Versand für aktive Aufträge ohne Rückgabepflicht möglich." }
+      }
+      if (quote.booking_id && (await readRentalReturnProgress([quote.booking_id], query)).get(quote.booking_id)?.positions.length) {
+        return { success: false, error: "Für diesen Auftrag müssen Mietpositionen zurückgebucht werden." }
       }
       await query("UPDATE quote_requests SET fulfillment_status = 'zurueckgepackt', updated_at = NOW() WHERE id = $1", [quoteId])
       await query(`INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, internal_note, created_by)

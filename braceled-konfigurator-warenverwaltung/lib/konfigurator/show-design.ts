@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { GRUPPEN_MAX } from "./gruppen-config"
+import { MAX_PREPROGRAMMED_SCENES } from "./product-info"
 
 export const SHOW_EFFECTS = {
   off: "Aus",
@@ -101,6 +102,13 @@ export function showStationProblem(show: ShowDesign | undefined, station: string
     scene.commands.length !== groups || scene.commands.some(({ group }) => group >= groups) ||
     (scene.winnerGroup != null && scene.winnerGroup >= groups),
   )) return "Die Gruppen in der Lichtshow und in der Konfiguration müssen übereinstimmen."
+  return null
+}
+
+export function showProgrammingProblem(config: { showDesign?: Pick<ShowDesign, "scenes">; vorprogrammiertZusenden?: boolean }) {
+  if (config.vorprogrammiertZusenden && (config.showDesign?.scenes.length ?? 0) > MAX_PREPROGRAMMED_SCENES) {
+    return `Das Paket zur Vorprogrammierung umfasst bis zu ${MAX_PREPROGRAMMED_SCENES} Szenen. Bitte kürze die Show oder wähle das Paket ab.`
+  }
   return null
 }
 

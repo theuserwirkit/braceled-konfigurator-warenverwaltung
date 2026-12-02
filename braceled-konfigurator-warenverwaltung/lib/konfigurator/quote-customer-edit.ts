@@ -1,5 +1,8 @@
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
+import { resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
+import { getMandatoryKanalanzahl } from "@/lib/konfigurator/leuchtgruppen"
+import { showDesignSchema, showScenesForGroups } from "@/lib/konfigurator/show-design"
 
 const LOCKED_KEYS: (keyof QuoteConfig)[] = [
   "von",
@@ -14,7 +17,6 @@ const LOCKED_KEYS: (keyof QuoteConfig)[] = [
   "modus",
   "station",
   "stationModus",
-  "kanalanzahl",
   "land",
   "szenario",
   "variante",
@@ -29,6 +31,15 @@ export function mergeCustomerEditConfig(
   for (const key of LOCKED_KEYS) {
     ;(next as Record<string, unknown>)[key as string] = previous[key]
   }
+  if (!next.showDesign && previous.showDesign) {
+    next.showDesign = next.gruppen > 0
+      ? showScenesForGroups(previous.showDesign, next.gruppen)
+      : previous.showDesign
+  }
+  next.kanalanzahl = resolveLagerKanalanzahl(
+    next.produkt,
+    getMandatoryKanalanzahl(next.gruppen) ?? previous.kanalanzahl,
+  )
   return next
 }
 
@@ -66,6 +77,17 @@ export function buildChangeSummary(before: QuoteConfig, after: QuoteConfig): str
     const beforeSizes = JSON.stringify(before.gruppenGroessen ?? [])
     const afterSizes = JSON.stringify(after.gruppenGroessen ?? [])
     if (beforeSizes !== afterSizes) parts.push("Gruppenaufteilung")
+  }
+  const previousShow = showDesignSchema.safeParse(before.showDesign).data
+  const nextShow = showDesignSchema.safeParse(after.showDesign).data
+  if (previousShow?.name !== nextShow?.name) {
+    parts.push("Showname")
+  }
+  if (JSON.stringify(previousShow?.scenes ?? []) !== JSON.stringify(nextShow?.scenes ?? [])) {
+    parts.push("Show-Szenen")
+  }
+  if (JSON.stringify(previousShow?.placement) !== JSON.stringify(nextShow?.placement)) {
+    parts.push("Logo-Platzierung")
   }
   return parts.length ? parts.join(" · ") : "Konfiguration angepasst"
 }

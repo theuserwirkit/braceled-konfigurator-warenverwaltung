@@ -1,4 +1,5 @@
 import { rechnePreis } from "../lib/pricing/preis-engine"
+import { createShowScene } from "../lib/konfigurator/show-design"
 import { stationPreisNetto } from "../lib/pricing/constants"
 
 const testCases = [
@@ -76,6 +77,29 @@ for (const input of testCases) {
   } else {
     console.log("OK invalid", input.menge, input.station, input.stationModus ?? input.produkt)
   }
+}
+
+const showOrder = {
+  ...testCases[3],
+  vorprogrammiertZusenden: true,
+  showDesign: { scenes: Array.from({ length: 8 }, () => createShowScene("wave", 2)) },
+}
+const nineScenes = {
+  ...showOrder,
+  showDesign: { scenes: [...showOrder.showDesign.scenes, createShowScene("wave", 2)] },
+}
+const boundaries = [
+  ["8 Szenen im Paket", rechnePreis(showOrder).gueltig],
+  ["9 Szenen im Paket", !rechnePreis(nineScenes).gueltig],
+  ["9 Szenen als Entwurf", rechnePreis({ ...nineScenes, vorprogrammiertZusenden: false }).gueltig],
+  ["2 Gruppen für 100 Bänder", rechnePreis({ ...showOrder, menge: 100 }).gueltig],
+  ["3 Gruppen für 100 Bänder", !rechnePreis({ ...showOrder, menge: 100, gruppen: 3 }).gueltig],
+  ["Ungültiges Kalenderdatum", !rechnePreis({ ...showOrder, von: "2027-02-29" }).gueltig],
+  ["Eventende vor Beginn", !rechnePreis({ ...showOrder, von: "2027-06-07", bis: "2027-06-05" }).gueltig],
+] as const
+for (const [label, passed] of boundaries) {
+  console.log(passed ? "OK" : "FAIL", label)
+  if (!passed) failed++
 }
 
 console.log(failed === 0 ? "Alle Preis-Engine-Tests bestanden." : `${failed} Tests fehlgeschlagen.`)

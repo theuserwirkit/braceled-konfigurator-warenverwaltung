@@ -3,7 +3,7 @@
 import { getDb } from "@/lib/db"
 import { getVerifiedLead } from "@/lib/actions/leads"
 import { requireRole } from "@/lib/auth"
-import { saveLogoForLead } from "@/lib/konfigurator/logo-storage"
+import { isLogoId, saveLogoForLead } from "@/lib/konfigurator/logo-storage"
 
 export async function saveKonfiguratorLogo(
   file: File,
@@ -18,6 +18,7 @@ export async function saveKonfiguratorLogo(
 export async function getKonfiguratorLogoForLead(
   logoId: string,
 ): Promise<{ data: Buffer; mimeType: string; filename: string } | null> {
+  if (!isLogoId(logoId)) return null
   const lead = await getVerifiedLead()
   if (!lead) return null
 
@@ -25,7 +26,7 @@ export async function getKonfiguratorLogoForLead(
   const rows = await sql`
     SELECT file_data, mime_type, filename
     FROM konfigurator_logos
-    WHERE id = ${logoId}::uuid AND lead_id = ${lead.id}
+    WHERE id = ${logoId}::uuid AND lead_id = ${lead.id} AND quote_request_id IS NULL
     LIMIT 1
   `
 
@@ -49,6 +50,7 @@ export async function getKonfiguratorLogoById(
   logoId: string,
 ): Promise<{ data: Buffer; mimeType: string; filename: string } | null> {
   await requireRole(["ADMIN"])
+  if (!isLogoId(logoId)) return null
   const sql = getDb()
   const rows = await sql`
     SELECT file_data, mime_type, filename

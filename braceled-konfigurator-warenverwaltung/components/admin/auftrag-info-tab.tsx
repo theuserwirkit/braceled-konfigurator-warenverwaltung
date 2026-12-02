@@ -222,12 +222,12 @@ export function AuftragInfoTab({ quote, config, price, versions = [] }: AuftragI
                 <dd className="flex flex-col items-end gap-2">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={`/api/konfigurator/logo/${config.logoId}`}
+                    src={`/api/konfigurator/logo/${encodeURIComponent(config.logoId)}?auftrag=${quote.id}`}
                     alt="Kundenlogo"
                     className="h-12 w-auto max-w-[120px] object-contain bg-black rounded p-1"
                   />
                   <a
-                    href={`/api/konfigurator/logo/${config.logoId}?download=1`}
+                    href={`/api/konfigurator/logo/${encodeURIComponent(config.logoId)}?auftrag=${quote.id}&download=1`}
                     className="text-xs text-primary underline underline-offset-2"
                   >
                     Logo herunterladen (PNG)

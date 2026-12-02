@@ -215,6 +215,12 @@ export function AngebotStatusView({
               </Button>
             )}
 
+            {displayStatus === "payment_pending" && quote.payment_received_at && (
+              <p className="text-sm text-muted-foreground">
+                Deine Zahlung ist eingegangen. Wir prüfen noch die Materialzuordnung für deinen Auftrag.
+              </p>
+            )}
+
             {acceptedManual && (
               <div className="flex items-start gap-2 text-sm text-muted-foreground">
                 <Clock className="h-4 w-4 mt-0.5 shrink-0" />

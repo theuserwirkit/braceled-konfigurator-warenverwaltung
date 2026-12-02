@@ -119,14 +119,18 @@ export function isStripeConfigured(): boolean {
   return Boolean(process.env.STRIPE_SECRET_KEY)
 }
 
+export function getQuoteStripeAmountCents(quote: Pick<QuoteRequest, "price_snapshot_json">): number {
+  const bruto = Number(quote.price_snapshot_json.gesamt_brutto)
+  return Math.round(getStripeChargeAmount({ gesamt_brutto: Number.isFinite(bruto) ? bruto : 0 }) * 100)
+}
+
 export async function createCheckoutSessionForQuote(
   quote: QuoteRequest,
   customerEmail: string,
   customer?: StripeCheckoutCustomer,
 ): Promise<{ sessionId: string; url: string }> {
   const stripe = getStripe()
-  const price = quote.price_snapshot_json as { gesamt_netto?: number; gesamt_brutto?: number }
-  const amountCents = Math.round(getStripeChargeAmount({ gesamt_brutto: price.gesamt_brutto || 0 }) * 100)
+  const amountCents = getQuoteStripeAmountCents(quote)
 
   if (amountCents <= 0) {
     throw new Error("Ungültiger Betrag für Stripe")

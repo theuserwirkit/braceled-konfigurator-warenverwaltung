@@ -1,271 +1,209 @@
 import "server-only"
 
-// Interne Buchungslogik ohne "use server"-Export: wird von serverseitigen, nicht
-// Session-gebundenen Aufrufern verwendet (n8n-Webhook-Buchungen, Stripe-Zahlungsabschluss
-// über lib/actions/quote-booking-internal.ts). Dadurch ist diese Funktion nie Teil der
-// Server-Actions-Oberfläche und kann nicht direkt aus dem Client aufgerufen werden.
-// Die öffentliche, auth-geschützte Variante ist createBooking in lib/actions/bookings.ts.
-
-import { withInteractiveTransaction, acquireResourceLocks, type TxQuery, type SqlRow } from "@/lib/db"
-import { revalidatePath } from "next/cache"
-import type { CreateBookingInput } from "@/lib/types"
-import {
-  getAvailabilityForGroupInternal,
-  getAvailabilityForGroupBatchesByDateRange,
-  getRentedItemsByGroupInternal,
-} from "@/lib/actions/bookings"
+import { acquireResourceLocks, type SqlRow, type TxQuery, withInteractiveTransaction } from "@/lib/db"
+import { reconcileBandLots } from "@/lib/actions/band-lots-internal"
+import { readBandBalances, readRentalAvailability, readRentalReturnProgress, STOCK_FOREVER } from "@/lib/actions/rental-stock-internal"
 import { resolveSkuId, resolveLotId } from "@/lib/actions/sku-lot-internal"
+import { stockPositionKey } from "@/lib/rental-stock"
+import type { CreateBookingInput } from "@/lib/types"
 import { resolveMieteBookingWindow } from "@/lib/utils/booking"
+import { revalidatePath } from "next/cache"
 
 type BookingWriteResult =
   | { success: true; data: SqlRow }
   | { success: false; error: string }
 
-/**
- * C-04/C-06: zentraler Schreib-Choke-Point für alle Buchungsanlagen (n8n-Reservierungen,
- * Verkaufsbuchung beim Zahlungsabschluss, manuelle Admin-Buchungen, Rückgaben). Der
- * Verfügbarkeits-Check und der eigentliche Schreibvorgang laufen gemeinsam unter einem
- * Advisory-Lock auf die betroffene(n) (Gruppe, Charge)-Ressource(n) in EINER echten,
- * interaktiven Transaktion.
- * Dadurch ist es unerheblich, wer den Aufruf auslöst (n8n-Webhook, Stripe-Payment,
- * Admin-UI) — zwei parallele Aufrufe für dieselbe Ressource können nicht mehr beide den
- * "genug verfügbar"-Zweig durchlaufen, bevor einer von beiden committet hat: der zweite
- * sieht nach Lock-Erwerb den bereits committeten Stand und bekommt ggf. die reguläre
- * "nicht genügend verfügbar"-Fehlermeldung statt eine stille Überbuchung.
- *
- * Verfügbarkeit unter Lock:
- * - VERKAUF: Point-Stock via getAvailabilityForGroupInternal
- * - MIETE_AUSGABE: resolveMieteBookingWindow (Ausgabedatum Pflicht, Rückgabe +3 Tage
- *   Fallback) + Kalender+Buffer via getAvailabilityForGroupBatchesByDateRange
- *   — inventory_lots.menge ist NICHT die Quelle der Wahrheit für Miet-Verfügbarkeit
- * - MIETE_RUECKGABE: getRentedItemsByGroupInternal
- */
-export async function createBookingInternal(
-  input: CreateBookingInput,
-  transactionQuery?: TxQuery,
-): Promise<BookingWriteResult> {
-  try {
-    if (!input.items || input.items.length === 0) {
-      const hasBaseItems = input.baseItems && input.baseItems.length > 0
-      if (!hasBaseItems) {
-        return { success: false, error: "Mindestens eine Leuchtgruppe oder Basis muss ausgewählt werden" }
-      }
-    }
+const RETURN_REQUEST_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const positive = (value: number) => Number.isSafeInteger(value) && value > 0
+const quantityValid = (value: number) => Number.isSafeInteger(value) && value >= 0
+const returnableSteps = ["versandt", "ruecksendung_angekommen", "zurueckgepackt"]
+const needsAvailability = ["MIETE_AUSGABE", "VERKAUF"]
 
-    const lockKeys = new Set<string>()
-    if (input.bookingType === "MIETE_RUECKGABE" && input.batchId) {
-      for (const item of input.items) {
-        lockKeys.add(`band:${item.groupId}:${input.batchId}`)
-      }
-    } else if (input.bookingType === "VERKAUF" || input.bookingType === "MIETE_AUSGABE") {
-      for (const item of input.items) {
-        const batchId = item.batchId || input.batchId
-        if (batchId) lockKeys.add(`band:${item.groupId}:${batchId}`)
-      }
-    }
-
-    const writeBooking = async (query: TxQuery): Promise<BookingWriteResult> => {
-      await acquireResourceLocks(query, Array.from(lockKeys))
-
-      let mieteAusgabe: Date | undefined = input.datumAusgabe
-      let mieteRueckgabe: Date | undefined = input.datumRueckgabeGeplant
-
-      if (input.bookingType === "MIETE_RUECKGABE") {
-        const rentedItems = await getRentedItemsByGroupInternal(input.batchId)
-        for (const item of input.items) {
-          const rentedAmount = rentedItems.get(item.groupId) || 0
-          const totalReturned = item.anzahl + (item.anzahlFehlt || 0)
-          if (rentedAmount < totalReturned) {
-            const groups = await query(`SELECT name FROM groups WHERE id = $1`, [item.groupId])
-            return {
-              success: false,
-              error: `Nicht genügend vermietete Artikel für ${groups[0]?.name || "Gruppe"}. In Vermietung: ${rentedAmount}, Rückgabe angefordert: ${totalReturned}`,
-            }
-          }
-        }
-      }
-
-      if (input.bookingType === "VERKAUF") {
-        for (const item of input.items) {
-          const availability = await getAvailabilityForGroupInternal(item.groupId, item.batchId || input.batchId)
-          if (availability.verfuegbar < item.anzahl) {
-            const groups = await query(`SELECT name FROM groups WHERE id = $1`, [item.groupId])
-            const batchId = item.batchId || input.batchId
-            const batches = batchId ? await query(`SELECT code FROM batches WHERE id = $1`, [batchId]) : []
-            return {
-              success: false,
-              error: `Nicht genügend verfügbare Artikel für ${groups[0]?.name || "Gruppe"} mit Charge ${batches[0]?.code || ""}. Verfügbar: ${availability.verfuegbar}, Angefordert: ${item.anzahl}`,
-            }
-          }
-        }
-      }
-
-      if (input.bookingType === "MIETE_AUSGABE") {
-        const window = resolveMieteBookingWindow({
-          datumAusgabe: input.datumAusgabe,
-          datumRueckgabeGeplant: input.datumRueckgabeGeplant,
-        })
-        if (!window.ok) {
-          return { success: false, error: window.error }
-        }
-        mieteAusgabe = window.ausgabe
-        mieteRueckgabe = window.rueckgabe
-        for (const item of input.items) {
-          const batchId = item.batchId || input.batchId
-          if (!batchId) {
-            return { success: false, error: "Mietbuchung braucht Charge (batchId)" }
-          }
-          const stats = await getAvailabilityForGroupBatchesByDateRange(
-            [item.groupId],
-            window.ausgabe,
-            window.rueckgabe,
-          )
-          const row = stats.find((s) => s.groupId === item.groupId && s.batchId === batchId)
-          const verfuegbar = row?.verfuegbar ?? 0
-          if (verfuegbar < item.anzahl) {
-            const groups = await query(`SELECT name FROM groups WHERE id = $1`, [item.groupId])
-            const batches = await query(`SELECT code FROM batches WHERE id = $1`, [batchId])
-            return {
-              success: false,
-              error: `Nicht genügend verfügbare Artikel für ${groups[0]?.name || "Gruppe"} mit Charge ${batches[0]?.code || ""}. Verfügbar: ${verfuegbar}, Angefordert: ${item.anzahl}`,
-            }
-          }
-        }
-      }
-
-      let customerId: number | null = null
-      if (input.customerName) {
-        const existing = await query(
-          `SELECT id, name FROM customers WHERE LOWER(name) = LOWER($1) LIMIT 1`,
-          [input.customerName],
-        )
-        if (existing.length > 0) {
-          customerId = Number(existing[0].id)
-        } else {
-          const newCustomer = await query(`INSERT INTO customers (name) VALUES ($1) RETURNING id`, [
-            input.customerName,
-          ])
-          customerId = Number(newCustomer[0].id)
-        }
-      }
-
-      const datumAusgabeIso =
-        input.bookingType === "MIETE_AUSGABE"
-          ? mieteAusgabe?.toISOString() || null
-          : input.datumAusgabe?.toISOString() || null
-      const datumRueckgabeIso =
-        input.bookingType === "MIETE_AUSGABE"
-          ? mieteRueckgabe?.toISOString() || null
-          : input.datumRueckgabeGeplant?.toISOString() || null
-
-      const bookings = await query(
-        `INSERT INTO bookings (booking_type, status, customer_id, datum_ausgabe, datum_rueckgabe_geplant, datum_rueckgabe_ist, reference_rental_id, bemerkung)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING *`,
-        [
-          input.bookingType,
-          input.status || "BESTAETIGT",
-          customerId,
-          datumAusgabeIso,
-          datumRueckgabeIso,
-          input.datumRueckgabeIst?.toISOString() || null,
-          input.referenceRentalId || null,
-          input.bemerkung || null,
-        ],
-      )
-      const booking = bookings[0]
-
-      for (const item of input.items) {
-        const skuId = await resolveSkuId(query, item.groupId)
-        const batchIdToUse = item.batchId || input.batchId
-        const lotId = await resolveInventoryLotForBookingItem(query, {
-          skuId,
-          batchIdToUse,
-          bookingType: input.bookingType,
-          anzahl: item.anzahl,
-        })
-
-        const anzahlFehlt = item.anzahlFehlt !== undefined && item.anzahlFehlt > 0 ? item.anzahlFehlt : 0
-        await query(
-          `INSERT INTO booking_items (booking_id, group_id, sku_id, lot_id, batch_id, anzahl, anzahl_fehlt)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [booking.id, item.groupId, skuId, lotId, batchIdToUse ?? null, item.anzahl, anzahlFehlt],
-        )
-      }
-
-      if (input.baseItems && input.baseItems.length > 0) {
-        for (const baseItem of input.baseItems) {
-          const anzahlFehlt =
-            baseItem.anzahlFehlt !== undefined && baseItem.anzahlFehlt > 0 ? baseItem.anzahlFehlt : 0
-          await query(
-            `INSERT INTO booking_items (booking_id, base_id, anzahl_basen, anzahl, anzahl_fehlt)
-             VALUES ($1, $2, $3, $4, $5)`,
-            [booking.id, baseItem.baseId, baseItem.anzahl, baseItem.anzahl, anzahlFehlt],
-          )
-        }
-      }
-
-      return { success: true, data: booking }
-    }
-
-    if (transactionQuery) return await writeBooking(transactionQuery)
-    const result = await withInteractiveTransaction(writeBooking, { isolationLevel: "RepeatableRead" })
-    if (result.success) {
-      revalidatePath("/")
-      revalidatePath("/admin")
-    }
-    return result
-  } catch (error) {
-    if (transactionQuery) throw error
-    return { success: false, error: "Fehler beim Erstellen der Buchung" }
-  }
+export function revalidateWarehouseBookings() {
+  revalidatePath("/")
+  revalidatePath("/admin")
+  revalidatePath("/kalender")
+  revalidatePath("/warenverwaltung")
+  revalidatePath("/warenverwaltung/buchungen")
+  revalidatePath("/warenverwaltung/auftraege")
+  revalidatePath("/warenverwaltung/auftraege/[id]", "page")
 }
 
-/**
- * Ersetzt das vorherige Check-then-Update-Pattern (SELECT menge, dann UPDATE menge = alt+delta)
- * durch ein atomares Single-Statement-UPDATE/UPSERT — verhindert einen Lost-Update selbst ohne
- * Advisory-Lock, da Postgres `SET menge = menge + $delta` pro Zeile atomar ausführt. Verhalten
- * bei fehlendem Lot bleibt identisch zur bisherigen Logik (nur ZUGANG legt einen neuen Lot an;
- * VERKAUF/MIETE_RUECKGABE ohne bestehenden Lot ändern nichts; MIETE_AUSGABE liest nur).
- */
-async function resolveInventoryLotForBookingItem(
-  query: TxQuery,
-  params: {
-    skuId: number
-    batchIdToUse: number | undefined
-    bookingType: CreateBookingInput["bookingType"]
-    anzahl: number
-  },
-): Promise<number | null> {
-  const { skuId, batchIdToUse, bookingType, anzahl } = params
-  if (!batchIdToUse) return null
-
-  if (bookingType === "ZUGANG") {
-    const upserted = await query(
-      `INSERT INTO inventory_lots (sku_id, batch_id, menge) VALUES ($1, $2, $3)
-       ON CONFLICT (sku_id, batch_id) DO UPDATE SET menge = inventory_lots.menge + EXCLUDED.menge
-       RETURNING id`,
-      [skuId, batchIdToUse, anzahl],
-    )
-    return Number(upserted[0].id)
+async function writeRentalReturn(query: TxQuery, input: CreateBookingInput): Promise<BookingWriteResult> {
+  const { referenceRentalId, returnRequestId, expectedReturnBookingIds, returnItems } = input
+  if (!referenceRentalId || !positive(referenceRentalId) || !returnRequestId || !RETURN_REQUEST_ID.test(returnRequestId) || !returnItems?.length ||
+    !Array.isArray(expectedReturnBookingIds) || expectedReturnBookingIds.some((id) => !positive(id))) {
+    return { success: false, error: "Bitte die Rückgabe aus der zugehörigen Buchung öffnen und die Mengen eingeben." }
+  }
+  if (returnItems.some(({ rentalItemId, anzahl, anzahlFehlt }) => !positive(rentalItemId) ||
+    !quantityValid(anzahl) || !quantityValid(anzahlFehlt) || anzahl + anzahlFehlt === 0) ||
+    new Set(returnItems.map(({ rentalItemId }) => rentalItemId)).size !== returnItems.length) {
+    return { success: false, error: "Bitte gültige Rückgabemengen je Ausgabeposition angeben." }
   }
 
-  if (bookingType === "VERKAUF") {
-    const updated = await query(
-      `UPDATE inventory_lots SET menge = menge - $1 WHERE sku_id = $2 AND batch_id = $3 RETURNING id`,
-      [anzahl, skuId, batchIdToUse],
-    )
-    return updated.length > 0 ? Number(updated[0].id) : null
+  const orders = await query(
+    `SELECT id, status, fulfillment_status FROM quote_requests WHERE booking_id = $1 ORDER BY id FOR UPDATE`,
+    [referenceRentalId],
+  )
+  const [rental] = await query("SELECT * FROM bookings WHERE id = $1 FOR UPDATE", [referenceRentalId])
+  if (!rental || rental.status !== "BESTAETIGT" || orders.length > 1 ||
+    orders.some((order) => order.status !== "paid" || !returnableSteps.includes(order.fulfillment_status))) {
+    return { success: false, error: "Die bestätigte und ausgegebene Mietbuchung wurde nicht gefunden." }
   }
 
-  if (bookingType === "MIETE_RUECKGABE") {
-    const updated = await query(
-      `UPDATE inventory_lots SET menge = menge + $1 WHERE sku_id = $2 AND batch_id = $3 RETURNING id`,
-      [anzahl, skuId, batchIdToUse],
-    )
-    return updated.length > 0 ? Number(updated[0].id) : null
+  const [replay] = await query("SELECT * FROM bookings WHERE return_request_id = $1", [returnRequestId])
+  if (replay) {
+    const saved = await query(`SELECT reference_rental_item_id, anzahl, anzahl_fehlt FROM booking_items WHERE booking_id = $1`, [replay.id])
+    const matches = saved.length === returnItems.length && returnItems.every((item) => saved.some((row) =>
+      Number(row.reference_rental_item_id) === item.rentalItemId && Number(row.anzahl) === item.anzahl &&
+      Number(row.anzahl_fehlt ?? 0) === item.anzahlFehlt))
+    return matches && Number(replay.reference_rental_id) === referenceRentalId && replay.status !== "STORNIERT"
+      ? { success: true, data: replay }
+      : { success: false, error: "Diese Rückgabe wurde bereits mit anderen Angaben erfasst." }
   }
 
-  // MIETE_AUSGABE: menge (Lagerbestand) bleibt unverändert, nur Lot-Referenz für Nachverfolgung.
-  return resolveLotId(query, skuId, batchIdToUse)
+  const progress = (await readRentalReturnProgress([referenceRentalId], query)).get(referenceRentalId)
+  if (!progress || expectedReturnBookingIds.length !== progress.returnBookingIds.length ||
+    progress.returnBookingIds.some((id) => !expectedReturnBookingIds.includes(id))) {
+    return { success: false, error: "Inzwischen wurde eine Rückgabe geändert oder gebucht. Bitte den Dialog erneut öffnen." }
+  }
+  const positions = new Map(progress.positions.map((position) => [position.itemId, position]))
+  for (const { rentalItemId, anzahl, anzahlFehlt } of returnItems) {
+    const position = positions.get(rentalItemId)
+    if (!position || anzahl + anzahlFehlt > position.open) {
+      return { success: false, error: "Mindestens eine Menge übersteigt den noch offenen Bestand einer Ausgabeposition. Bitte den Dialog erneut öffnen." }
+    }
+  }
+  const changedPositions = returnItems.map(({ rentalItemId }) => positions.get(rentalItemId)!)
+  await acquireResourceLocks(query, changedPositions.map(stockPositionKey))
+
+  const [booking] = await query(
+    `INSERT INTO bookings (booking_type, status, customer_id, datum_rueckgabe_ist, reference_rental_id, return_request_id, bemerkung)
+     VALUES ('MIETE_RUECKGABE', 'BESTAETIGT', $1, NOW(), $2, $3, $4) RETURNING *`,
+    [rental.customer_id, referenceRentalId, returnRequestId, input.bemerkung || null],
+  )
+  for (const { rentalItemId, anzahl, anzahlFehlt } of returnItems) {
+    await query(
+      `INSERT INTO booking_items (booking_id, group_id, sku_id, lot_id, batch_id, base_id, anzahl, anzahl_fehlt,
+        anzahl_basen, reference_rental_item_id, movement_mode)
+       SELECT $1, group_id, sku_id, lot_id, batch_id, base_id, $2, $3,
+        CASE WHEN base_id IS NULL THEN 0 ELSE $2 END, id, 'miete'
+       FROM booking_items WHERE id = $4 AND booking_id = $5`,
+      [booking.id, anzahl, anzahlFehlt, rentalItemId, referenceRentalId],
+    )
+  }
+  await reconcileBandLots(query, changedPositions.flatMap(({ groupId, batchId }) =>
+    groupId == null ? [] : [{ groupId, batchId }]))
+  if (orders.length) {
+    await query("UPDATE quote_requests SET return_booking_id = $1, updated_at = NOW() WHERE id = $2", [booking.id, orders[0].id])
+  }
+  return { success: true, data: booking }
+}
+
+async function writeOutgoingBooking(query: TxQuery, input: CreateBookingInput): Promise<BookingWriteResult> {
+  const items = input.items ?? []
+  const bases = input.baseItems ?? []
+  const batchIdFor = (item: { batchId?: number }) => item.batchId ?? input.batchId ?? null
+  if ((!items.length && !bases.length) ||
+    items.some((item) => !positive(item.groupId) || !positive(item.anzahl) || !positive(batchIdFor(item) ?? 0)) ||
+    bases.some((item) => !positive(item.baseId) || !positive(item.anzahl))) {
+    return { success: false, error: "Bitte gültige Mengen, Gruppen, Chargen und Basisstationen wählen." }
+  }
+
+  let departure = input.datumAusgabe
+  let plannedReturn = input.datumRueckgabeGeplant
+  if (input.bookingType === "MIETE_AUSGABE") {
+    const window = resolveMieteBookingWindow({ datumAusgabe: departure, datumRueckgabeGeplant: plannedReturn })
+    if (!window.ok) return { success: false, error: window.error }
+    departure = window.ausgabe
+    plannedReturn = window.rueckgabe
+  }
+
+  const bandQuantities = new Map<string, { groupId: number; batchId: number; quantity: number }>()
+  for (const item of items) {
+    const batchId = batchIdFor(item)!
+    const key = stockPositionKey({ groupId: item.groupId, batchId, baseId: null })
+    bandQuantities.set(key, { groupId: item.groupId, batchId, quantity: (bandQuantities.get(key)?.quantity ?? 0) + item.anzahl })
+  }
+  const baseQuantities = new Map<number, number>()
+  for (const item of bases) baseQuantities.set(item.baseId, (baseQuantities.get(item.baseId) ?? 0) + item.anzahl)
+  await acquireResourceLocks(query, [...bandQuantities.keys(), ...[...baseQuantities.keys()].map((id) => `base:${id}`)])
+
+  if (needsAvailability.includes(input.bookingType)) {
+    const sale = input.bookingType === "VERKAUF"
+    const from = sale ? new Date() : departure!
+    const to = sale ? STOCK_FOREVER : plannedReturn!
+    const options = { query, permanent: sale }
+    const groupIds = items.map(({ groupId }) => groupId)
+    const [availableBands, availableBases] = await Promise.all([
+      sale ? readBandBalances(groupIds, { query }) : readRentalAvailability({ groupIds }, from, to, options),
+      readRentalAvailability({ baseIds: [...baseQuantities.keys()] }, from, to, options),
+    ])
+    const bandStock = new Map(availableBands.map((line) => [stockPositionKey({ ...line, baseId: null }), line.verfuegbar]))
+    for (const [key, { groupId, batchId, quantity }] of bandQuantities) {
+      const available = bandStock.get(key) ?? 0
+      if (available < quantity) {
+        const [group] = await query("SELECT name FROM groups WHERE id = $1", [groupId])
+        const [batch] = await query("SELECT code FROM batches WHERE id = $1", [batchId])
+        return { success: false, error: `${group?.name ?? "Gruppe"} / ${batch?.code ?? "Charge"}: ${available} verfügbar, ${quantity} benötigt.` }
+      }
+    }
+    const baseStock = new Map(availableBases.map(({ baseId, verfuegbar }) => [baseId, verfuegbar]))
+    if ([...baseQuantities].some(([id, quantity]) => (baseStock.get(id) ?? 0) < quantity)) {
+      return { success: false, error: "Mindestens eine Basisstation ist nicht ausreichend verfügbar." }
+    }
+  }
+
+  let customerId = input.customerId ?? null
+  if (customerId == null && input.customerName) {
+    const [existing] = await query("SELECT id FROM customers WHERE LOWER(name) = LOWER($1) ORDER BY id LIMIT 1", [input.customerName])
+    const [customer] = existing ? [existing] : await query("INSERT INTO customers (name) VALUES ($1) RETURNING id", [input.customerName])
+    customerId = Number(customer.id)
+  }
+  const [booking] = await query(
+    `INSERT INTO bookings (booking_type, status, customer_id, datum_ausgabe, datum_rueckgabe_geplant, bemerkung)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [input.bookingType, input.status || "BESTAETIGT", customerId, departure?.toISOString() ?? null, plannedReturn?.toISOString() ?? null, input.bemerkung || null],
+  )
+
+  for (const { groupId, batchId, quantity } of bandQuantities.values()) {
+    const skuId = await resolveSkuId(query, groupId)
+    if (input.bookingType === "ZUGANG") {
+      await query(
+        "INSERT INTO inventory_lots (sku_id, batch_id, menge) VALUES ($1, $2, 0) ON CONFLICT (sku_id, batch_id) DO NOTHING",
+        [skuId, batchId],
+      )
+    }
+    const lotId = await resolveLotId(query, skuId, batchId)
+    await query(
+      `INSERT INTO booking_items (booking_id, group_id, sku_id, lot_id, batch_id, anzahl)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [booking.id, groupId, skuId, lotId, batchId, quantity],
+    )
+  }
+  const mode = input.bookingType === "VERKAUF" ? "kauf" : input.bookingType === "MIETE_AUSGABE" ? "miete" : null
+  for (const [id, quantity] of baseQuantities) {
+    await query(`INSERT INTO booking_items (booking_id, base_id, anzahl_basen, anzahl, movement_mode)
+      VALUES ($1, $2, $3, $3, $4)`, [booking.id, id, quantity, mode])
+  }
+  if (input.bookingType !== "MIETE_AUSGABE") await reconcileBandLots(query, [...bandQuantities.values()])
+  return { success: true, data: booking }
+}
+
+export async function createBookingInternal(input: CreateBookingInput, transactionQuery?: TxQuery): Promise<BookingWriteResult> {
+  if (!["ZUGANG", "VERKAUF", "MIETE_AUSGABE", "MIETE_RUECKGABE"].includes(input.bookingType) ||
+    (input.status && !["ANFRAGE", "BESTAETIGT", "STORNIERT"].includes(input.status))) {
+    return { success: false, error: "Ungültige Buchungsart oder ungültiger Status." }
+  }
+  const write = (query: TxQuery) => input.bookingType === "MIETE_RUECKGABE"
+    ? writeRentalReturn(query, input)
+    : writeOutgoingBooking(query, input)
+  if (transactionQuery) return write(transactionQuery)
+  try {
+    const result = await withInteractiveTransaction(write, { isolationLevel: "ReadCommitted" })
+    if (result.success) revalidateWarehouseBookings()
+    return result
+  } catch {
+    return { success: false, error: "Fehler beim Erstellen der Buchung" }
+  }
 }

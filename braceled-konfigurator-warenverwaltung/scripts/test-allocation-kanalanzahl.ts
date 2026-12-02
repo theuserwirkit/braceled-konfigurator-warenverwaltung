@@ -1,36 +1,20 @@
-import { readFileSync } from "fs"
-import { join, dirname } from "path"
-import { fileURLToPath } from "url"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-function src(rel: string) {
-  return readFileSync(join(root, rel), "utf8")
-}
-function assert(c: unknown, m: string) {
-  if (!c) throw new Error(m)
-}
+const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8")
+const n8n = read("../lib/actions/n8n-api.ts")
+const booking = read("../lib/actions/quote-booking-internal.ts")
+const quotes = read("../lib/quotes-internal.ts")
+const bookingHandler = n8n.split("export async function createN8nBooking")[1]
 
-const n8n = src("lib/actions/n8n-api.ts")
-assert(/kanalanzahl\?:\s*number/.test(n8n), "N8nBookingRequest muss kanalanzahl haben")
-assert(
-  /resolveGroupsForProduct\(produkt,\s*kanalanzahl\)/.test(n8n),
-  "findBestAllocation muss resolveGroupsForProduct mit kanalanzahl rufen",
-)
-assert(
-  /findBestAllocation\(produkt,\s*menge,\s*ausgabe,\s*rueckgabe,\s*kanalanzahl\)/.test(n8n),
-  "findBestAllocation Signatur inkl. kanalanzahl",
-)
+assert.match(n8n, /kanalanzahl\?:\s*number/)
+assert.match(bookingHandler, /resolveLagerKanalanzahl\(produkt, input\.kanalanzahl\)/)
+assert.match(bookingHandler, /resolveGroupsForProduct\(produkt, kanalanzahl\)/)
+assert.match(bookingHandler, /readRentalAvailability\(\{ groupIds \}, ausgabe, rueckgabe, \{ query \}\)/)
+assert.match(bookingHandler, /allocateAvailableBands\(rows, menge\)/)
 
-const hold = src("lib/actions/quote-booking-internal.ts")
-assert(
-  /createN8nBooking\(\{[\s\S]*kanalanzahl/.test(hold),
-  "createQuoteHoldBooking muss kanalanzahl an createN8nBooking übergeben",
-)
-
-const quotes = src("lib/quotes-internal.ts")
-assert(
-  /checkProductAvailability\(\{[\s\S]*kanalanzahl/.test(quotes),
-  "revalidateAvailability muss kanalanzahl übergeben",
-)
-
-console.log("OK – kanalanzahl wiring contracts")
+assert.match(booking, /createN8nBooking\(\{[\s\S]*kanalanzahl: resolveLagerKanalanzahl/)
+assert.match(booking, /resolveGroupsForProduct\(product, channelCount\)/)
+assert.match(booking, /checkQuoteBandCapacity[\s\S]*const groupIds = await compatibleGroups\(config\)/)
+assert.match(quotes, /revalidateAvailability[\s\S]*checkQuoteBandCapacity\(quote\.config_json/)
+console.log("OK – Kanalanzahl bleibt bei Reservierung, Freigabe und Verkaufsbuchung wirksam")

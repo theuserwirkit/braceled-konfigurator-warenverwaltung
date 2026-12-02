@@ -1,7 +1,7 @@
 "use server"
 
 import { revalidatePath } from "next/cache"
-import { getDb } from "@/lib/db"
+import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { requireRole } from "@/lib/auth"
 import { getLeadById } from "@/lib/actions/leads-internal"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
@@ -17,11 +17,13 @@ import {
   getNextFulfillmentStep,
   isFulfillmentComplete,
   canCompleteWithoutReturn,
+  hasReturnObligation,
 } from "@/lib/konfigurator/fulfillment-status"
 import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister"
 import { validateWarehouseForFulfillmentStep } from "@/lib/actions/quote-warehouse"
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, VersandDienstleister } from "@/lib/konfigurator/types"
+import { readRentalReturnProgress } from "@/lib/actions/rental-stock-internal"
 import { asIsoString } from "@/lib/utils/date"
 
 function mapEventRow(row: Record<string, unknown>): QuoteFulfillmentEvent {
@@ -55,6 +57,7 @@ export async function listFulfillmentEvents(quoteId: number): Promise<QuoteFulfi
 export async function advanceFulfillmentStep(
   quoteId: number,
   input: {
+    targetStep: FulfillmentStatus
     comment?: string
     internalNote?: string
     trackingNumber?: string
@@ -63,115 +66,76 @@ export async function advanceFulfillmentStep(
     mailSubject?: string
     mailBody?: string
   },
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; mailSent?: boolean }> {
   try {
     await requireRole(["ADMIN"])
-  } catch {
-    return { success: false, error: "Nicht authentifiziert" }
-  }
+    const transition = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.status !== "paid") return { error: "Fulfillment nur nach Zahlung möglich." }
+      if (!quote.booking_id) return { error: "Bitte zuerst die Bestandsbuchung zuordnen." }
+      const next = getNextFulfillmentStep(quote.fulfillment_status, Boolean(quote.config_json.druck))
+      if (!next || next !== input.targetStep) return { error: "Der Schritt hat sich geändert. Bitte neu laden." }
 
-  try {
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (quote.status !== "paid") {
-      return { success: false, error: "Fulfillment nur nach Zahlung möglich" }
-    }
-    if (quote.config_json.modus === "kauf" && !quote.booking_id) {
-      return { success: false, error: "Bitte zuerst die offene Verkaufsbuchung zuordnen." }
-    }
-
-    const hasDruck = Boolean(quote.config_json.druck)
-    const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck)
-    if (!next) {
-      return { success: false, error: "Kein weiterer Schritt verfügbar" }
-    }
-
-    if (next === "versand_beauftragt") {
-      if (!input.trackingNumber?.trim()) {
-        return { success: false, error: "Tracking-Nummer erforderlich für Versand beauftragt" }
+      if (next === "ruecksendung_angekommen" || next === "zurueckgepackt") {
+        if (!hasReturnObligation(quote.config_json)) return { error: "Der Auftrag kann ohne Rücksendung abgeschlossen werden." }
+        if (next === "zurueckgepackt") {
+          const progress = (await readRentalReturnProgress([quote.booking_id], query)).get(quote.booking_id)
+          if (!progress?.positions.length || progress.positions.some(({ open }) => open > 0)) {
+            return { error: "Bitte alle offenen Rückgabepositionen erfassen." }
+          }
+        }
       }
-      if (!input.versandDienstleister || !isVersandDienstleister(input.versandDienstleister)) {
-        return { success: false, error: "Versand-Dienstleister erforderlich für Versand beauftragt" }
+      const trackingNumber = input.trackingNumber?.trim() || null
+      const carrier = input.versandDienstleister || null
+      if (next === "versand_beauftragt" && (!trackingNumber || !carrier || !isVersandDienstleister(carrier))) {
+        return { error: "Trackingnummer und Versanddienstleister sind erforderlich." }
       }
-    }
 
-    const warehouseCheck = await validateWarehouseForFulfillmentStep(quoteId, next)
-    if (!warehouseCheck.ok) return { success: false, error: warehouseCheck.error }
+      const warehouse = await validateWarehouseForFulfillmentStep(quoteId, next)
+      if (!warehouse.ok) return { error: warehouse.error }
 
-    const versandDienstleister =
-      input.versandDienstleister || quote.versand_dienstleister || null
+      await query(`UPDATE quote_requests SET fulfillment_status = $2, tracking_number = COALESCE($3, tracking_number),
+        versand_dienstleister = COALESCE($4, versand_dienstleister), updated_at = NOW() WHERE id = $1`,
+      [quoteId, next, trackingNumber, carrier])
+      const [event] = await query(`
+        INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, comment, internal_note, tracking_number,
+          versand_dienstleister, mail_sent, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, false, 'admin') RETURNING id
+      `, [quoteId, quote.fulfillment_status, next, input.comment?.trim() || null, input.internalNote?.trim() || null, trackingNumber, carrier])
+      return { quote, eventId: event.id, next, trackingNumber, carrier }
+    }, { isolationLevel: "ReadCommitted" })
+    if (!transition.quote) return { success: false, error: transition.error }
 
-    const lead = await getLeadById(quote.lead_id)
-    if (!lead) return { success: false, error: "Lead nicht gefunden" }
-
-    const templateKey = fulfillmentTemplateKey(next)
-    const template = await getEmailTemplateByKey(templateKey)
-    const shouldSend = input.sendMail ?? template?.send_by_default ?? false
-
-    const extraVars = {
-      tracking_nr: input.trackingNumber?.trim() || quote.tracking_number || "",
-      versand_dienstleister: versandDienstleister || "",
-    }
-
+    const { quote, eventId, next, trackingNumber, carrier } = transition
     let mailSent = false
-    let mailSubject: string | null = null
-
-    if (shouldSend && (template || (input.mailSubject?.trim() && input.mailBody?.trim()))) {
-      const vars = buildQuoteTemplateVars(quote, lead.email, extraVars)
-      const rendered = await sendFulfillmentStepEmail({
-        email: lead.email,
-        quote,
-        templateKey,
-        comment: input.comment,
-        trackingNumber: input.trackingNumber,
-        versandDienstleister: versandDienstleister || undefined,
-        customSubject: input.mailSubject,
-        customBody: input.mailBody,
-      })
-      mailSent = rendered.success
-      mailSubject =
-        input.mailSubject?.trim() ||
-        (template
-          ? template.subject.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? "")
-          : null)
-      if (shouldSend && !mailSent) {
+    if (input.sendMail !== false) {
+      try {
+        const templateKey = fulfillmentTemplateKey(next)
+        const template = await getEmailTemplateByKey(templateKey)
+        const shouldSend = input.sendMail ?? template?.send_by_default ?? false
+        const lead = shouldSend ? await getLeadById(quote.lead_id) : null
+        if (lead && (template || (input.mailSubject?.trim() && input.mailBody?.trim()))) {
+          const rendered = await sendFulfillmentStepEmail({
+            email: lead.email, quote, templateKey, comment: input.comment,
+            trackingNumber: trackingNumber ?? undefined, versandDienstleister: carrier ?? undefined,
+            customSubject: input.mailSubject, customBody: input.mailBody,
+          })
+          mailSent = rendered.success
+          const vars = buildQuoteTemplateVars(quote, lead.email, {
+            tracking_nr: trackingNumber || quote.tracking_number || "",
+            versand_dienstleister: carrier || quote.versand_dienstleister || "",
+          })
+          const subject = input.mailSubject?.trim() || (template ? renderTemplateText(template.subject, vars) : null)
+          await getDb()`UPDATE quote_fulfillment_events SET mail_sent = ${mailSent}, mail_subject = ${subject} WHERE id = ${eventId}`
+        }
+      } catch {
         console.error("Fulfillment mail failed for quote", quoteId, next)
       }
     }
 
-    const sql = getDb()
-    const fromStatus = quote.fulfillment_status
-
-    await sql`
-      UPDATE quote_requests SET
-        fulfillment_status = ${next},
-        tracking_number = COALESCE(${input.trackingNumber?.trim() || null}, tracking_number),
-        versand_dienstleister = COALESCE(${versandDienstleister}, versand_dienstleister),
-        updated_at = NOW()
-      WHERE id = ${quoteId}
-    `
-
-    await sql`
-      INSERT INTO quote_fulfillment_events (
-        quote_id, from_status, to_status, comment, internal_note, tracking_number, versand_dienstleister,
-        mail_sent, mail_subject, created_by
-      ) VALUES (
-        ${quoteId},
-        ${fromStatus},
-        ${next},
-        ${input.comment?.trim() || null},
-        ${input.internalNote?.trim() || null},
-        ${input.trackingNumber?.trim() || null},
-        ${versandDienstleister},
-        ${mailSent},
-        ${mailSubject},
-        'admin'
-      )
-    `
-
     revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
     revalidatePath("/warenverwaltung/auftraege")
-    return { success: true }
+    return { success: true, mailSent }
   } catch (error) {
     return { success: false, error: toSafeErrorMessage(error, "advanceFulfillmentStep") }
   }
@@ -206,21 +170,6 @@ export async function getFulfillmentTemplateDefaults(toStatus: FulfillmentStatus
   return template ? { sendByDefault: template.send_by_default } : { sendByDefault: false }
 }
 
-export async function setReturnBookingId(
-  quoteId: number,
-  returnBookingId: number,
-): Promise<void> {
-  await requireRole(["ADMIN"])
-  const sql = getDb()
-  await sql`
-    UPDATE quote_requests SET
-      return_booking_id = ${returnBookingId},
-      updated_at = NOW()
-    WHERE id = ${quoteId}
-  `
-  revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-}
-
 export async function getFulfillmentProgress(quoteId: number) {
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) return null
@@ -231,69 +180,33 @@ export async function getFulfillmentProgress(quoteId: number) {
   return { quote, hasDruck, next, complete, events }
 }
 
-/** Vorgang nach Versand (oder mitten in der Rücksendung) ohne Rücksendung abschließen. */
 export async function completeFulfillmentWithoutReturn(
   quoteId: number,
   input?: { internalNote?: string },
 ): Promise<{ success: boolean; error?: string }> {
   try {
     await requireRole(["ADMIN"])
-  } catch {
-    return { success: false, error: "Nicht authentifiziert" }
-  }
-
-  try {
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (quote.status !== "paid") {
-      return { success: false, error: "Fulfillment nur nach Zahlung möglich" }
-    }
-    if (!canCompleteWithoutReturn(quote.fulfillment_status)) {
-      return {
-        success: false,
-        error: "Ohne Rücksendung erst ab Status „Versandt“ möglich",
+    const result = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.status !== "paid" || !canCompleteWithoutReturn(quote.fulfillment_status, quote.config_json)) {
+        return { success: false, error: "Nur ein versandter Kauf ohne Mietpositionen kann hier abgeschlossen werden." }
       }
+      if (quote.booking_id && (await readRentalReturnProgress([quote.booking_id], query)).get(quote.booking_id)?.positions.length) {
+        return { success: false, error: "Für diesen Auftrag müssen Mietpositionen zurückgebucht werden." }
+      }
+      await query("UPDATE quote_requests SET fulfillment_status = 'zurueckgepackt', updated_at = NOW() WHERE id = $1", [quoteId])
+      await query(`
+        INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, internal_note, mail_sent, created_by)
+        VALUES ($1, $2, 'zurueckgepackt', $3, false, 'admin')
+      `, [quoteId, quote.fulfillment_status, input?.internalNote?.trim() || "Kauf ohne Rücksendung abgeschlossen."])
+      return { success: true }
+    }, { isolationLevel: "ReadCommitted" })
+    if (result.success) {
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath("/warenverwaltung/auftraege")
     }
-
-    const toStatus: FulfillmentStatus = "zurueckgepackt"
-    const fromStatus = quote.fulfillment_status
-    const note =
-      input?.internalNote?.trim() ||
-      "Vorgang ohne Rücksendung abgeschlossen (z. B. Kauf ohne Rückgabe)."
-
-    const sql = getDb()
-    await sql`
-      UPDATE quote_requests SET
-        fulfillment_status = ${toStatus},
-        updated_at = NOW()
-      WHERE id = ${quoteId}
-    `
-
-    await sql`
-      INSERT INTO quote_fulfillment_events (
-        quote_id, from_status, to_status, comment, internal_note, tracking_number, versand_dienstleister,
-        mail_sent, mail_subject, created_by
-      ) VALUES (
-        ${quoteId},
-        ${fromStatus},
-        ${toStatus},
-        null,
-        ${note},
-        null,
-        null,
-        false,
-        null,
-        'admin'
-      )
-    `
-
-    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-    revalidatePath("/warenverwaltung/auftraege")
-    return { success: true }
+    return result
   } catch (error) {
-    return {
-      success: false,
-      error: toSafeErrorMessage(error, "completeFulfillmentWithoutReturn"),
-    }
+    return { success: false, error: toSafeErrorMessage(error, "completeFulfillmentWithoutReturn") }
   }
 }

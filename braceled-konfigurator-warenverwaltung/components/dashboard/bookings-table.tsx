@@ -98,25 +98,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
     startTransition(() => { updateBookingStatus(bookingId, status) })
   }
 
-  // Set of rental IDs that have already been returned
-  const returnedRentalIds = useMemo(() => {
-    const ids = new Set<number>()
-    for (const b of bookings) {
-      if (b.booking_type === "MIETE_RUECKGABE" && b.reference_rental_id) {
-        ids.add(b.reference_rental_id)
-      }
-    }
-    return ids
-  }, [bookings])
-
-  const activeRentalCount = useMemo(() => {
-    return bookings.filter(
-      (b) =>
-        b.booking_type === "MIETE_AUSGABE" &&
-        b.status !== "STORNIERT" &&
-        !returnedRentalIds.has(b.id)
-    ).length
-  }, [bookings, returnedRentalIds])
+  const activeRentalCount = useMemo(() => bookings.filter((booking) => (booking.rental_open_quantity ?? 0) > 0).length, [bookings])
 
   const flattenedBookings = useMemo(() => {
     return bookings.flatMap((booking): FlattenedBookingRow[] => {
@@ -132,11 +114,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
 
     // Filter by "aktuell vermietet"
     if (filterMode === "aktuell_vermietet") {
-      filtered = filtered.filter((row) =>
-        row.booking_type === "MIETE_AUSGABE" &&
-        row.status !== "STORNIERT" &&
-        !returnedRentalIds.has(row.id)
-      )
+      filtered = filtered.filter((row) => (row.rental_open_quantity ?? 0) > 0)
     }
 
     // Filter by booking type
@@ -209,7 +187,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
     })
 
     return filtered
-  }, [flattenedBookings, searchTerm, sortField, sortDirection, filterMode, typeFilter, returnedRentalIds])
+  }, [flattenedBookings, searchTerm, sortField, sortDirection, filterMode, typeFilter])
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -384,9 +362,10 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
                   const booking = row
                   const item = booking.item
                   const isRental = booking.booking_type === "MIETE_AUSGABE"
-                  const isActiveRental = isRental && !returnedRentalIds.has(booking.id)
+                  const isActiveRental = (booking.rental_open_quantity ?? 0) > 0
+                  const returnAvailable = isActiveRental && booking.rental_return_allowed
                   const isHighlighted = highlightId != null && booking.id === highlightId
-                  const handleClick = isRental && onReturnClick ? () => onReturnClick(booking) : undefined
+                  const handleClick = returnAvailable && onReturnClick ? () => onReturnClick(booking) : undefined
                   const showWarehouseDocs =
                     booking.quote_id &&
                     (booking.booking_type === "MIETE_AUSGABE" || booking.booking_type === "VERKAUF")
@@ -396,7 +375,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
                       key={`${booking.id}-${index}`}
                       onClick={handleClick}
                       className={[
-                        isRental && onReturnClick ? "cursor-pointer" : "",
+                        returnAvailable && onReturnClick ? "cursor-pointer" : "",
                         isHighlighted
                           ? "bg-wristlink-cyan/15 ring-2 ring-wristlink-cyan/50 hover:bg-wristlink-cyan/20"
                           : isActiveRental
@@ -465,7 +444,7 @@ function BookingsTableContent({ bookings, onReturnClick, highlightId = null }: B
                         )}
                       </TableCell>
                       <TableCell onClick={(e) => e.stopPropagation()}>
-                        {isRental ? (
+                        {isRental && !booking.quote_id && booking.status !== "STORNIERT" ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button

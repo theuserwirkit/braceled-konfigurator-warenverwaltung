@@ -10,10 +10,11 @@ import { formatDateTime } from "@/lib/utils/date"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
-export function QuoteInvoiceReview({ quoteId, invoice, editable }: {
+export function QuoteInvoiceReview({ quoteId, invoice, editable, canSend = false }: {
   quoteId: number
   invoice: InvoiceReview | null
   editable: boolean
+  canSend?: boolean
 }) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
@@ -53,7 +54,7 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable }: {
   return (
     <div className="space-y-4 rounded-lg border bg-muted/25 p-4">
       {invoice?.number && <p className="text-sm font-medium">sevdesk-Rechnung {invoice.number}</p>}
-      {editable && (
+      {editable && !invoice?.sentAt && (
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={pending || invoice?.created} onClick={() => void submit({ kind: "create" })}>
             Rechnung in sevdesk erstellen
@@ -97,6 +98,12 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable }: {
             </div>
           )}
         </>
+      )}
+      {invoice?.sentAt && <p className="text-sm">Rechnung versendet am {formatDateTime(invoice.sentAt)}.</p>}
+      {canSend && revision && invoice?.reviewedAt && !invoice.sentAt && (
+        <Button type="button" disabled={pending} onClick={() => void submit({ kind: "send", revision })}>
+          Geprüfte Rechnung per E-Mail senden
+        </Button>
       )}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
     </div>

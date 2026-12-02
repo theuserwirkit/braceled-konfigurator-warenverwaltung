@@ -78,13 +78,14 @@ import type { StationAvailability } from "@/lib/konfigurator/station-availabilit
 import type { GroupProgrammingAvailability } from "@/lib/konfigurator/group-allocation"
 import {
   normalizeGruppenGroessen,
-  syncGruppenGroessen,
   gruppenVerteilungGueltig,
   maxGruppenAnzahl,
   GRUPPEN_MIN,
   GRUPPEN_SLIDER_STEP,
 } from "@/lib/konfigurator/gruppen-config"
-import { MAX_PHYSICAL_GROUPS } from "@/lib/konfigurator/kanalanzahl"
+import { MAX_PHYSICAL_GROUPS, resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
+import { getMandatoryKanalanzahl } from "@/lib/konfigurator/leuchtgruppen"
+import { configuratorLogoUrl, MAX_LOGO_BYTES, MAX_LOGO_SIZE_MB } from "@/lib/konfigurator/logo-upload"
 import { PersonalCallBanner } from "@/components/konfigurator/personal-call-banner"
 import { LogisticsTimeline } from "@/components/konfigurator/logistics-timeline"
 import { GruppenVerteilungsSlider } from "@/components/konfigurator/gruppen-verteilungs-slider"
@@ -92,7 +93,7 @@ import { WristbandMockup } from "@/components/konfigurator/wristband-mockup"
 import { readMockupCalibrateFromLocation } from "@/lib/konfigurator/mockup-calibration"
 
 import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
-import { showScenesForGroups, showStationProblem } from "@/lib/konfigurator/show-design"
+import { showProgrammingProblem, showScenesForGroups, showStationProblem } from "@/lib/konfigurator/show-design"
 
 const STEPS = [
   { label: "Event", question: "Was planen Sie?" },
@@ -149,6 +150,25 @@ const DEFAULT_CONFIG: QuoteConfig = {
   gruppenGroessen: [],
 }
 
+async function requestSessionAction<T>(
+  action: "price" | "availability" | "station-availability" | "group-availability",
+  config: QuoteConfig,
+  editToken?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch("/api/konfigurator/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, config, editToken }),
+    signal,
+  })
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) {
+    throw new Error(typeof data?.error === "string" ? data.error : "Der Konfigurator ist gerade nicht verfügbar.")
+  }
+  return data as T
+}
+
 export function ConfiguratorWizard({
   userEmail,
   initialContact,
@@ -183,6 +203,7 @@ export function ConfiguratorWizard({
         },
   )
   const [price, setPrice] = useState<PreisEngineResult | null>(null)
+  const [pricedConfig, setPricedConfig] = useState<QuoteConfig | null>(null)
   const [availability, setAvailability] = useState<AvailabilityResponse | null>(null)
   const [loadingAvailability, setLoadingAvailability] = useState(false)
   const [stationAvailability, setStationAvailability] = useState<StationAvailability | null>(null)
@@ -190,7 +211,7 @@ export function ConfiguratorWizard({
   const [loadingGroupAvailability, setLoadingGroupAvailability] = useState(false)
   const [loadingPrice, setLoadingPrice] = useState(false)
   const [logoUploading, setLogoUploading] = useState(false)
-  const [logoPreviewUrl, setLogoPreviewUrl] = useState<string | null>(null)
+  const [localLogoPreview, setLocalLogoPreview] = useState<string | null>(null)
   const [logoError, setLogoError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -242,10 +263,6 @@ export function ConfiguratorWizard({
         next.logoId = undefined
       }
       if (patch.produkt && patch.produkt !== "armband") next.variante = "standard"
-      if (patch.produkt === "textilband") {
-        next.kanalanzahl = 40
-        if (next.gruppen > TEXTILBAND_MAX_GRUPPEN) next.gruppen = TEXTILBAND_MAX_GRUPPEN
-      }
       if (patch.produkt && patch.produkt !== "textilband") {
         next.druckTextilband = false
       }
@@ -263,13 +280,6 @@ export function ConfiguratorWizard({
       }
       if (patch.techniker === true && next.technikerSteuerpult == null) {
         next.technikerSteuerpult = "vorhanden"
-      }
-      if (next.showDesign && next.gruppen > 0 && next.gruppen !== prev.gruppen) {
-        next.showDesign = showScenesForGroups(next.showDesign, next.gruppen)
-      }
-      const syncedGroessen = syncGruppenGroessen(prev, patch)
-      if (syncedGroessen !== undefined) {
-        next.gruppenGroessen = syncedGroessen
       }
       if (patch.lieferpaket !== undefined) {
         const flexRg =
@@ -301,21 +311,19 @@ export function ConfiguratorWizard({
         next.probedruckOption = "none"
         next.probedruck = false
       }
-      if (patch.gruppen !== undefined && patch.gruppen > 10 && next.produkt !== "textilband") {
-        next.kanalanzahl = 80
-      }
-      if (next.produkt === "textilband") {
-        next.kanalanzahl = 40
-      }
-      if (patch.menge !== undefined || patch.gruppen !== undefined || patch.produkt !== undefined) {
-        const menge = patch.menge ?? next.menge
-        let maxGruppen = maxGruppenAnzahl(menge)
-        if (next.produkt === "textilband") {
-          maxGruppen = Math.min(maxGruppen, TEXTILBAND_MAX_GRUPPEN)
+      if (patch.menge !== undefined || patch.gruppen !== undefined || patch.produkt !== undefined ||
+          patch.station !== undefined || patch.gruppenGroessen !== undefined) {
+        const maxGruppen = Math.min(maxGruppenAnzahl(next.menge),
+          next.produkt === "textilband" ? TEXTILBAND_MAX_GRUPPEN : Infinity)
+        next.gruppen = Math.min(next.gruppen, maxGruppen)
+        next.gruppenGroessen = normalizeGruppenGroessen(next)
+        if (next.showDesign && next.gruppen > 0) {
+          next.showDesign = showScenesForGroups(next.showDesign, next.gruppen)
         }
-        if (next.gruppen > maxGruppen) {
-          next.gruppen = maxGruppen
-        }
+        next.kanalanzahl = resolveLagerKanalanzahl(
+          next.produkt,
+          getMandatoryKanalanzahl(next.gruppen) ?? next.kanalanzahl,
+        )
       }
       if (patch.von !== undefined && patch.von) {
         const tage = daysUntilEvent(patch.von)
@@ -396,52 +404,40 @@ export function ConfiguratorWizard({
   const fetchPrice = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
     setLoadingPrice(true)
     try {
-      const res = await fetch("/api/konfigurator/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "price", config: cfg }),
-        signal,
-      })
-      if (signal?.aborted) return
-      const data = await res.json()
-      setPrice(data)
+      const data = await requestSessionAction<PreisEngineResult>("price", cfg, editToken, signal)
+      if (!signal?.aborted) {
+        const validResult = data.gueltig === true ? Array.isArray(data.positionen) :
+          data.gueltig === false && Array.isArray(data.fehler)
+        if (!validResult) throw new Error("Preis konnte nicht berechnet werden.")
+        setPrice(data)
+        setPricedConfig(cfg)
+      }
     } catch (error) {
-      if ((error as { name?: string })?.name !== "AbortError") {
-        throw error
+      if (!signal?.aborted) {
+        setPrice({ gueltig: false, fehler: [error instanceof Error ? error.message : "Preis konnte nicht berechnet werden."] })
+        setPricedConfig(null)
       }
     } finally {
-      if (!signal?.aborted) {
-        setLoadingPrice(false)
-      }
+      if (!signal?.aborted) setLoadingPrice(false)
     }
-  }, [])
+  }, [editToken])
 
   const fetchAvailability = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
     if (!cfg.von) {
       setAvailability(null)
+      setLoadingAvailability(false)
       return
     }
     setLoadingAvailability(true)
     try {
-      const res = await fetch("/api/konfigurator/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "availability", config: cfg }),
-        signal,
-      })
-      if (signal?.aborted) return
-      const data = await res.json()
-      setAvailability(data)
-    } catch (error) {
-      if ((error as { name?: string })?.name !== "AbortError") {
-        throw error
-      }
+      const data = await requestSessionAction<AvailabilityResponse>("availability", cfg, editToken, signal)
+      if (!signal?.aborted) setAvailability(data)
+    } catch {
+      if (!signal?.aborted) setAvailability(null)
     } finally {
-      if (!signal?.aborted) {
-        setLoadingAvailability(false)
-      }
+      if (!signal?.aborted) setLoadingAvailability(false)
     }
-  }, [])
+  }, [editToken])
 
   const fetchStationAvailability = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
     if (cfg.station === "keine") {
@@ -449,62 +445,42 @@ export function ConfiguratorWizard({
       return
     }
     try {
-      const res = await fetch("/api/konfigurator/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "station-availability",
-          config: {
-            ...cfg,
-            stationModus: cfg.station === "pro" ? "miete" : cfg.stationModus,
-          },
-        }),
-        signal,
-      })
-      if (signal?.aborted) return
-      const data = await res.json()
-      setStationAvailability(data)
-    } catch (error) {
-      if ((error as { name?: string })?.name !== "AbortError") {
-        throw error
-      }
+      const data = await requestSessionAction<StationAvailability>("station-availability", cfg, editToken, signal)
+      if (!signal?.aborted) setStationAvailability(data)
+    } catch {
+      if (!signal?.aborted) setStationAvailability(null)
     }
-  }, [])
+  }, [editToken])
 
   const fetchGroupAvailability = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
     if (!cfg.von || cfg.gruppen <= 0 || cfg.station !== "pro") {
       setGroupAvailability(null)
+      setLoadingGroupAvailability(false)
       return
     }
     setLoadingGroupAvailability(true)
     try {
-      const res = await fetch("/api/konfigurator/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "group-availability", config: cfg }),
-        signal,
-      })
-      if (signal?.aborted) return
-      const data = await res.json()
-      setGroupAvailability(data)
-    } catch (error) {
-      if ((error as { name?: string })?.name !== "AbortError") {
-        throw error
-      }
+      const data = await requestSessionAction<GroupProgrammingAvailability>("group-availability", cfg, editToken, signal)
+      if (!signal?.aborted) setGroupAvailability(data)
+    } catch {
+      if (!signal?.aborted) setGroupAvailability(null)
     } finally {
-      if (!signal?.aborted) {
-        setLoadingGroupAvailability(false)
-      }
+      if (!signal?.aborted) setLoadingGroupAvailability(false)
     }
-  }, [])
+  }, [editToken])
 
   async function handleLogoUpload(file: File) {
+    if (file.size > MAX_LOGO_BYTES) {
+      setLogoError(`Datei zu groß (max. ${MAX_LOGO_SIZE_MB} MB).`)
+      return
+    }
     setLogoUploading(true)
     setLogoError(null)
     try {
       const formData = new FormData()
       formData.append("file", file)
-      const res = await fetch("/api/konfigurator/logo", {
+      const uploadUrl = editToken ? `/api/konfigurator/logo?edit=${encodeURIComponent(editToken)}` : "/api/konfigurator/logo"
+      const res = await fetch(uploadUrl, {
         method: "POST",
         body: formData,
       })
@@ -513,11 +489,7 @@ export function ConfiguratorWizard({
         setLogoError(data.error || "Upload fehlgeschlagen")
         return
       }
-      if (logoPreviewUrl?.startsWith("blob:")) {
-        URL.revokeObjectURL(logoPreviewUrl)
-      }
       updateConfig({ logoId: data.logoId })
-      setLogoPreviewUrl(`/api/konfigurator/logo/${data.logoId}`)
     } catch {
       setLogoError("Netzwerkfehler beim Upload")
     } finally {
@@ -544,18 +516,13 @@ export function ConfiguratorWizard({
   const druckArt = normalizeDruckArt(config)
   const showPrice = step >= PRICE_VISIBLE_FROM_STEP
 
+  const hasLocalLogo = localPreview && config.logoId === LOCAL_DRAFT_LOGO_ID
+  const logoPreviewUrl = hasLocalLogo ? localLogoPreview : config.logoId ? configuratorLogoUrl(config.logoId, editToken) : null
+
   useEffect(() => {
-    if (config.logoId && !logoPreviewUrl) {
-      if (localPreview && config.logoId === LOCAL_DRAFT_LOGO_ID) {
-        try { setLogoPreviewUrl(localStorage.getItem(LOCAL_DRAFT_LOGO_KEY)) } catch { /* optional storage */ }
-      } else {
-        setLogoPreviewUrl(`/api/konfigurator/logo/${config.logoId}`)
-      }
-    }
-    if (!config.logoId && logoPreviewUrl) {
-      setLogoPreviewUrl(null)
-    }
-  }, [config.logoId, logoPreviewUrl, localPreview])
+    if (!hasLocalLogo) return
+    try { setLocalLogoPreview(localStorage.getItem(LOCAL_DRAFT_LOGO_KEY)) } catch { /* optional storage */ }
+  }, [hasLocalLogo])
 
   const requestConfig = useMemo<QuoteConfig>(
     () => ({
@@ -605,6 +572,7 @@ export function ConfiguratorWizard({
   const lieferpaketWarning = getLieferpaketWarning(werktageBisEvent)
 
   const stationProblem = showStationProblem(config.showDesign, config.station, config.gruppen)
+  const programmingProblem = showProgrammingProblem({ ...config, vorprogrammiertZusenden: true })
 
   const canNext = () => {
     if (step === 0) {
@@ -631,7 +599,7 @@ export function ConfiguratorWizard({
       return true
     }
     if (step === 2) {
-      if (stationProblem) return false
+      if (stationProblem || (config.vorprogrammiertZusenden && programmingProblem)) return false
       if (!config.von) return false
       if (config.station === "pro" && config.gruppen < GRUPPEN_MIN) return false
       if (config.gruppen > 0 && config.station !== "pro") return false
@@ -686,11 +654,12 @@ export function ConfiguratorWizard({
 
   async function handleSubmit() {
     if (localPreview) return
-    if (stationProblem) {
-      setError(stationProblem)
+    const showProblem = stationProblem || showProgrammingProblem(config)
+    if (showProblem) {
+      setError(showProblem)
       return
     }
-    if (!price || !price.gueltig) {
+    if (pricedConfig !== requestConfig || !price?.gueltig) {
       setError("Preis konnte nicht berechnet werden")
       return
     }
@@ -1564,13 +1533,14 @@ export function ConfiguratorWizard({
                       />
                       <OptionCard
                         selected={Boolean(config.vorprogrammiertZusenden)}
+                        disabled={Boolean(programmingProblem && !config.vorprogrammiertZusenden)}
                         onClick={() =>
                           updateConfig({
                             vorprogrammiertZusenden: !config.vorprogrammiertZusenden,
                           })
                         }
                         title={VORPROGRAMMIERT_INFO.title}
-                        description={VORPROGRAMMIERT_INFO.description}
+                        description={programmingProblem ?? VORPROGRAMMIERT_INFO.description}
                         imageSrc={VORPROGRAMMIERT_INFO.imageSrc}
                         imageAlt={VORPROGRAMMIERT_INFO.title}
                         priceHint={`${formatEur(VORPROGRAMMIERT_INFO.preisNetto)} inkl. 1 Korrekturschleife; Video vorab`}
@@ -1960,7 +1930,7 @@ export function ConfiguratorWizard({
                   className="w-full"
                   size="lg"
                   onClick={handleSubmit}
-                  disabled={localPreview || submitting || !price?.gueltig}
+                  disabled={localPreview || submitting || logoUploading || pricedConfig !== requestConfig || !price?.gueltig}
                 >
                   {submitting ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -1983,7 +1953,7 @@ export function ConfiguratorWizard({
                 <ChevronLeft className="h-4 w-4 mr-1" /> Zurück
               </Button>
               {step < LAST_STEP ? (
-                <Button onClick={handleNext}>
+                <Button disabled={logoUploading} onClick={handleNext}>
                   Weiter <ChevronRight className="h-4 w-4 ml-1" />
                 </Button>
               ) : null}

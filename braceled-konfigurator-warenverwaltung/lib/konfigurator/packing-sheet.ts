@@ -66,47 +66,22 @@ function buildInventoryPoolsFromBooking(
   return [...byGroup.values()]
 }
 
-function buildChargeByGroupId(
-  bandItems: BookingWithRelations["items"],
-): Map<number, string | null> {
-  const charges = new Map<number, string | null>()
-  for (const item of bandItems) {
-    if (item.group_id == null) continue
-    if (!charges.has(item.group_id)) {
-      charges.set(item.group_id, item.batch?.code ?? null)
-    }
-  }
-  return charges
-}
-
 export function resolveSlotWarehouseAssignments(
   gruppenGroessen: number[],
   bookingItems: BookingWithRelations["items"],
 ): SlotWarehouseAssignment[] {
-  const empty = gruppenGroessen.map(() => ({
-    lagerGruppe: null,
-    charge: null,
-  }))
-
-  const bandItems = bookingItems.filter((item) => item.group_id != null)
-  if (bandItems.length === 0) return empty
-
-  const pools = buildInventoryPoolsFromBooking(bandItems)
-  const charges = buildChargeByGroupId(bandItems)
+  const pools = buildInventoryPoolsFromBooking(bookingItems)
   const { slots } = allocateGroupProgramming(gruppenGroessen, pools)
 
-  return slots.map((slot) => {
-    if (slot.zuteilungen.length === 0) {
-      return { lagerGruppe: null, charge: null }
-    }
-
-    const primary = slot.zuteilungen.reduce((best, current) =>
-      current.anzahl >= best.anzahl ? current : best,
-    )
-
+  return gruppenGroessen.map((_, index) => {
+    const allocations = slots[index]?.zuteilungen ?? []
+    const groupIds = new Set(allocations.map(({ groupId }) => groupId))
+    const charges = new Set(bookingItems.flatMap((item) =>
+      item.group_id != null && groupIds.has(item.group_id) && item.batch?.code ? [item.batch.code] : []
+    ))
     return {
-      lagerGruppe: formatPhysicalGroupDisplay(primary.name),
-      charge: charges.get(primary.groupId) ?? null,
+      lagerGruppe: allocations.map(({ name }) => formatPhysicalGroupDisplay(name)).join(", ") || null,
+      charge: [...charges].join(", ") || null,
     }
   })
 }
@@ -396,7 +371,7 @@ export function buildPackingSheetData(
     druckLabel: getDruckLabel(config.druck, druckArt),
     probedruckLabel: getProbedruckLabel(probedruckOption),
     hasLogo,
-    logoUrl: hasLogo && config.logoId ? `/api/konfigurator/logo/${config.logoId}` : null,
+    logoUrl: hasLogo && config.logoId ? `/api/konfigurator/logo/${encodeURIComponent(config.logoId)}?auftrag=${quote.id}` : null,
     lieferpaket: getLieferpaketLabel(normalizeLieferpaket(config)),
     station: station === "keine" ? null : station,
     stationModus: station === "keine" ? null : config.stationModus || config.modus,

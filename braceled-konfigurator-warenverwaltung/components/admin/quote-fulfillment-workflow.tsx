@@ -166,8 +166,9 @@ export function QuoteFulfillmentWorkflow({
   const step = next ? `${quote.id}:${next}` : null
   const mailEdited = step != null && editedStep === step
   const complete = isFulfillmentComplete(current, hasDruck)
-  const canSkipReturn = canCompleteWithoutReturn(current)
+  const canSkipReturn = canCompleteWithoutReturn(current, quote.config_json)
 
+  const manualMailChoiceStep = useRef<string | null>(null)
   const previewStep = useRef<string | null>(null)
   useEffect(() => {
     if (!next || !step) return
@@ -189,12 +190,12 @@ export function QuoteFulfillmentWorkflow({
         if (!active) return
         if (firstPreview) {
           previewStep.current = step
-          setSendMail(preview?.sendByDefault ?? false)
+          if (manualMailChoiceStep.current !== step) setSendMail(preview?.sendByDefault ?? false)
         }
         setMailSubject(preview?.subject ?? "")
         setMailBody(preview?.body ?? "")
       } catch {
-        if (active && firstPreview) setSendMail(false)
+        if (active && firstPreview && manualMailChoiceStep.current !== step) setSendMail(false)
       } finally {
         if (active) setPreviewLoading(false)
       }
@@ -240,6 +241,7 @@ export function QuoteFulfillmentWorkflow({
     setError(null)
     try {
       const result = await advanceFulfillmentStep(quote.id, {
+        targetStep: next,
         comment,
         internalNote,
         trackingNumber: trackingRequired ? trackingNumber : undefined,
@@ -370,7 +372,10 @@ export function QuoteFulfillmentWorkflow({
                 <Checkbox
                   id="send-mail"
                   checked={sendMail}
-                  onCheckedChange={(v) => setSendMail(v === true)}
+                  onCheckedChange={(v) => {
+                    manualMailChoiceStep.current = step
+                    setSendMail(v === true)
+                  }}
                 />
                 <Label htmlFor="send-mail" className="flex cursor-pointer items-center gap-1 font-normal">
                   <Mail className="h-4 w-4" />

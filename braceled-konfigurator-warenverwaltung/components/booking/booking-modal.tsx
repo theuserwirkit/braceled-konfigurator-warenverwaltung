@@ -3,16 +3,17 @@
 import { useState, useEffect } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { BookingForm } from "./booking-form"
+import { RentalReturnForm } from "./rental-return-form"
 import { useRouter } from "next/navigation"
 import type { BookingWithRelations, BookingType, BatchRow } from "@/lib/types"
 import { X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
 interface BookingModalProps {
-  groups: Array<{ id: number; name: string }>
-  batches: BatchRow[]
-  customers: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
-  bases: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
+  groups?: Array<{ id: number; name: string }>
+  batches?: BatchRow[]
+  customers?: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
+  bases?: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
   inventoryLots?: Array<Record<string, unknown>>
   openRentals?: Array<Record<string, unknown>>
   prefilledBooking?: BookingWithRelations | null
@@ -23,10 +24,10 @@ interface BookingModalProps {
 }
 
 export function BookingModal({
-  groups,
-  batches,
-  customers,
-  bases,
+  groups = [],
+  batches = [],
+  customers = [],
+  bases = [],
   prefilledBooking,
   prefilledBookingType,
   dialogTitle,
@@ -83,16 +84,17 @@ export function BookingModal({
           </Button>
         </DialogHeader>
         <div className="overflow-y-auto flex-1 px-8 py-4">
-          <BookingForm
+          {prefilledBooking
+            ? <RentalReturnForm booking={prefilledBooking} onSuccess={handleSuccess} />
+            : <BookingForm
             groups={groups}
             batches={batches}
             customers={customers}
             bases={bases}
             onSuccess={handleSuccess}
             onBookingCreated={onBookingCreated}
-            prefilledBooking={prefilledBooking}
             prefilledBookingType={prefilledBookingType}
-          />
+          />}
         </div>
       </DialogContent>
     </Dialog>

@@ -21,6 +21,9 @@ export function resolveMieteBookingWindow(input: {
   }
   const ausgabe = input.datumAusgabe
   const rueckgabe = input.datumRueckgabeGeplant ?? addDays(ausgabe, MIETE_DEFAULT_DURATION_DAYS)
+  if (!Number.isFinite(ausgabe.getTime()) || !Number.isFinite(rueckgabe.getTime()) || rueckgabe < ausgabe) {
+    return { ok: false, error: "Bitte ein gültiges Ausgabedatum und eine spätere oder gleichzeitige Rückgabe wählen" }
+  }
   return { ok: true, ausgabe, rueckgabe }
 }
 

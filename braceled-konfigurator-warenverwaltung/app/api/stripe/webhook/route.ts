@@ -20,25 +20,26 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "Invalid signature" }, { status: 400 })
   }
 
-  if (event.type === "checkout.session.completed") {
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
     const session = event.data.object
-    const quoteId = session.metadata?.quote_request_id
-
-    if (quoteId) {
-      try {
-        const result = await processPaidQuote(Number(quoteId), event.id)
-        if (result.alreadyProcessed) {
-          return Response.json({ received: true })
-        }
-        if (result.success === false) {
-          // Finalize fehlgeschlagen: event_id wurde nicht persisted → Stripe soll retryen.
-          console.error(`Stripe webhook: processPaidQuote failed for quote #${quoteId}:`, result.error)
-          return Response.json({ error: "Processing failed" }, { status: 500 })
-        }
-      } catch (err) {
-        console.error(`Stripe webhook: processPaidQuote threw for quote #${quoteId}:`, err)
-        return Response.json({ error: "Processing failed" }, { status: 500 })
-      }
+    if (session.mode !== "payment" || session.payment_status !== "paid") {
+      return Response.json({ received: true })
+    }
+    const rawQuoteId = session.metadata?.quote_request_id
+    if (!rawQuoteId) return Response.json({ received: true })
+    const candidateId = Number(rawQuoteId)
+    const quoteId = Number.isSafeInteger(candidateId) && candidateId > 0 && candidateId <= 2147483647 ? candidateId : null
+    const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null
+    try {
+      await processPaidQuote(quoteId, event.id, {
+        sessionId: session.id,
+        paymentIntentId,
+        amountCents: session.amount_total,
+        currency: session.currency,
+      })
+    } catch (error) {
+      console.error("Stripe webhook processing failed:", error instanceof Error ? error.name : "UnknownError")
+      return Response.json({ error: "Processing failed" }, { status: 500 })
     }
   }
 

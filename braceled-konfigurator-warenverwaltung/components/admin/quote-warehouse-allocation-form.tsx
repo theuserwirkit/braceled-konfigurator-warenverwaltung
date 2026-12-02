@@ -13,10 +13,10 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Card } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
 import { useToast } from "@/hooks/use-toast"
 import {
-  saveQuoteBandAllocations,
-  updateQuoteBookingBaseAllocation,
+  saveQuoteMaterialAllocations,
   type QuoteStationInfo,
   type QuoteWarehouseBaseOption,
 } from "@/lib/actions/quote-warehouse"
@@ -82,19 +82,9 @@ export function QuoteWarehouseAllocationForm({
 
   const [rows, setRows] = useState<BandAllocationLine[]>([])
 
-  const existingBaseItem = booking.items.find((item) => item.base_id != null)
-  const defaultBaseAnzahl =
-    stationInfo?.station === "pro" ? Math.max(stationInfo.gruppen, 1) : 1
-  const [baseId, setBaseId] = useState(
-    existingBaseItem?.base_id
-      ? String(existingBaseItem.base_id)
-      : availableBases.length > 0
-        ? String(availableBases[0].id)
-        : "",
-  )
-  const [baseAnzahl, setBaseAnzahl] = useState(
-    String(existingBaseItem?.anzahl_basen ?? existingBaseItem?.anzahl ?? defaultBaseAnzahl),
-  )
+  const [baseIds, setBaseIds] = useState<number[]>(() => Array.from(new Set(
+    booking.items.flatMap((item) => item.base_id != null ? [item.base_id] : []),
+  )))
 
   useEffect(() => {
     if (currentAllocations.length > 0 && currentAllocations.every((row) => row.batchId)) {
@@ -107,8 +97,10 @@ export function QuoteWarehouseAllocationForm({
 
   const assignedTotal = rows.reduce((sum, row) => sum + (Number(row.anzahl) || 0), 0)
   const sumOk = assignedTotal === requiredMenge
-  const needsBase = stationInfo != null
-  const selectedBase = availableBases.find((b) => String(b.id) === baseId)
+  const requiredBases = stationInfo?.requiredBases ?? 0
+  const needsBase = requiredBases > 0
+  const basesOk = baseIds.length === requiredBases &&
+    baseIds.every((id) => availableBases.some((base) => base.id === id && base.verfuegbar >= 1))
 
   const applySuggestion = () => {
     setRows(suggestBandAllocation(requiredMenge, bandBatchPools))
@@ -148,54 +140,26 @@ export function QuoteWarehouseAllocationForm({
     e.preventDefault()
     if (loading || !sumOk || rows.length === 0) return
 
-    if (needsBase && !baseId) {
-      toast({
-        title: "Fehler",
-        description: "Bitte eine Basis-Station auswählen.",
-        variant: "destructive",
-      })
-      return
-    }
+    if (!basesOk) return
 
     setLoading(true)
     try {
-      const bandResult = await saveQuoteBandAllocations(
-        quoteId,
-        rows.map((row) => ({
+      const result = await saveQuoteMaterialAllocations(quoteId, {
+        bands: rows.map((row) => ({
           groupId: row.groupId,
           batchId: row.batchId,
           anzahl: Number(row.anzahl),
         })),
-      )
+        baseIds,
+      })
 
-      if (!bandResult.success) {
+      if (!result.success) {
         toast({
           title: "Fehler",
-          description: bandResult.error || "Zuweisung konnte nicht gespeichert werden.",
+          description: result.error || "Zuweisung konnte nicht gespeichert werden.",
           variant: "destructive",
         })
-        setLoading(false)
         return
-      }
-
-      if (needsBase && baseId) {
-        const parsedBaseId = Number(baseId)
-        const parsedAnzahl = Number(baseAnzahl)
-        const baseResult = await updateQuoteBookingBaseAllocation(quoteId, {
-          baseId: parsedBaseId,
-          anzahl: parsedAnzahl,
-        })
-        if (!baseResult.success) {
-          toast({
-            title: "Bänder gespeichert",
-            description:
-              baseResult.error || "Basis-Zuweisung fehlgeschlagen — bitte erneut versuchen.",
-            variant: "destructive",
-          })
-          setLoading(false)
-          router.refresh()
-          return
-        }
       }
 
       toast({
@@ -445,80 +409,42 @@ export function QuoteWarehouseAllocationForm({
             </p>
           )}
 
+          <p className="text-sm text-muted-foreground">
+            {baseIds.length} / {requiredBases} ausgewählt
+          </p>
           {availableBases.length === 0 ? (
             <p className="text-sm text-amber-700 dark:text-amber-400">
-              Keine passenden Basis-Stationen im Bestand — bitte unter Admin pflegen.
+              Für Produkt und Auftragszeitraum stehen keine passenden Basis-Stationen zur Auswahl.
             </p>
           ) : (
-            <Card className="p-5 border-2 border-wristlink-purple/20 hover:border-wristlink-purple/30 transition-all shadow-sm">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-col gap-2">
-                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                      Basis-Station
-                    </Label>
-                    <Select value={baseId} onValueChange={setBaseId} disabled={loading}>
-                      <SelectTrigger className="h-11 border-2 hover:border-wristlink-purple/50 transition-colors">
-                        <SelectValue placeholder="Basis wählen" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {availableBases.map((base) => (
-                          <SelectItem key={base.id} value={String(base.id)}>
-                            {base.bezeichnung}
-                            {base.seriennummer ? ` · SN ${base.seriennummer}` : ""} (
-                            {base.hersteller}, frei {base.verfuegbar})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                      Anzahl Basen
-                    </Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      value={baseAnzahl}
-                      onChange={(e) => setBaseAnzahl(e.target.value)}
-                      disabled={loading}
-                      className="h-11 border-2 hover:border-wristlink-purple/50 transition-colors"
-                    />
-                  </div>
-                </div>
-
-                {selectedBase && (
-                  <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700">
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                          Verfügbar
-                        </span>
-                        <span
-                          className={`text-sm font-semibold ${
-                            selectedBase.verfuegbar >= Number(baseAnzahl)
-                              ? "text-green-600 dark:text-green-500"
-                              : "text-red-600 dark:text-red-500"
-                          }`}
-                        >
-                          {selectedBase.verfuegbar} Stück
-                        </span>
-                      </div>
-                      {selectedBase.seriennummer && (
-                        <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
-                          <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                            Seriennummer
-                          </span>
-                          <span className="text-sm font-mono font-semibold">
-                            {selectedBase.seriennummer}
-                          </span>
-                        </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {availableBases.map((base) => {
+                const selected = baseIds.includes(base.id)
+                return (
+                  <Label key={base.id} className="flex items-start gap-3 rounded-lg border p-3">
+                    <Checkbox
+                      checked={selected}
+                      disabled={loading || (!selected && (base.verfuegbar < 1 || baseIds.length >= requiredBases))}
+                      onCheckedChange={(checked) => setBaseIds((previous) =>
+                        checked === true ? [...previous, base.id] : previous.filter((id) => id !== base.id)
                       )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </Card>
+                    />
+                    <span className="space-y-1">
+                      <span className="block font-medium">{base.bezeichnung} · SN {base.seriennummer}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {base.kanalanzahl} CH · {base.verfuegbar >= 1 ? "verfügbar" : "belegt"}
+                      </span>
+                    </span>
+                  </Label>
+                )
+              })}
+            </div>
+          )}
+          {baseIds.some((id) => !availableBases.some((base) => base.id === id)) && (
+            <Button type="button" variant="outline" onClick={() =>
+              setBaseIds((previous) => previous.filter((id) => availableBases.some((base) => base.id === id)))}>
+              Unpassende bisherige Geräte abwählen
+            </Button>
           )}
         </div>
       )}
@@ -530,7 +456,7 @@ export function QuoteWarehouseAllocationForm({
             loading ||
             !sumOk ||
             rows.length === 0 ||
-            (needsBase && (availableBases.length === 0 || !baseId))
+            !basesOk
           }
           size="lg"
           className="min-w-[240px] h-12 bg-gradient-to-r from-wristlink-cyan to-wristlink-purple hover:from-wristlink-cyan/90 hover:to-wristlink-purple/90 text-white font-semibold shadow-lg hover:shadow-xl transition-all"

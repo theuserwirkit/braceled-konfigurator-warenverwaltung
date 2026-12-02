@@ -3,6 +3,9 @@ import {
   type InventoryGroupPool,
 } from "../lib/konfigurator/group-allocation"
 
+import { resolveSlotWarehouseAssignments } from "../lib/konfigurator/packing-sheet"
+import { requiredStationCount, warehouseStationMode } from "../lib/konfigurator/warehouse-material"
+
 let failed = 0
 function assert(cond: boolean, msg: string) {
   if (!cond) {
@@ -85,6 +88,16 @@ assertExclusive(sevenAgsTwoPgs, "7 AGs / 2 PGs")
 
 const empty = allocateGroupProgramming([100], [])
 assert(empty.verfuegbar === false, "leeres Lager nicht verfügbar")
+
+const splitCharges = resolveSlotWarehouseAssignments([500], [
+  { id: 1, group_id: 1, batch_id: 1, anzahl: 300, group: { id: 1, name: "G1_40ch" }, batch: { id: 1, code: "A", funktionsumfang: "" } },
+  { id: 2, group_id: 1, batch_id: 2, anzahl: 200, group: { id: 1, name: "G1_40ch" }, batch: { id: 2, code: "B", funktionsumfang: "" } },
+])
+assert(splitCharges[0]?.charge === "A, B", "Packzuordnung zeigt beide Chargen derselben Leuchtgruppe")
+assert(requiredStationCount({ station: "pro" }) === 1, "PRO enthält eine Basis")
+assert(requiredStationCount({ station: "pro", repeaterBasisstation: true }) === 2, "Repeater fordert zweites Seriengerät")
+assert(warehouseStationMode({ station: "eco", stationModus: "miete", modus: "kauf" }) === "miete",
+  "Basis bleibt Mietposition bei Bandkauf")
 
 console.log(
   failed === 0

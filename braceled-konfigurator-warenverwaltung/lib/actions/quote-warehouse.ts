@@ -2,15 +2,14 @@
 
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction, acquireResourceLocks } from "@/lib/db"
-import { isAuthenticated, getUser, canEdit, requireRole } from "@/lib/auth"
+import { isAuthenticated, requireRole } from "@/lib/auth"
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import { resolveSkuId, resolveLotId } from "@/lib/actions/sku-lot-internal"
-import {
-  getBookingById,
-  getAvailabilityForGroupInternal,
-  getBaseAvailability,
-  getBaseAvailabilityByDateRange,
-} from "@/lib/actions/bookings"
+import { getBookingById } from "@/lib/actions/bookings"
+import { readRentalAvailability, readRentalReturnProgress, STOCK_FOREVER } from "@/lib/actions/rental-stock-internal"
+import { reconcileBandLots } from "@/lib/actions/band-lots-internal"
+import { requiredStationCount, warehouseStationMode } from "@/lib/konfigurator/warehouse-material"
+import { resolveMieteBookingWindow } from "@/lib/utils/booking"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { fulfillmentStepRequiresFullAllocation, getWarehouseStepBlockMessage } from "@/lib/konfigurator/warehouse-fulfillment"
 import { getQuoteAllocationReadiness, getQuoteStationInfo, getQuoteWarehouseSummary } from "@/lib/konfigurator/warehouse-summary"
@@ -41,6 +40,7 @@ export type QuoteStationInfo = {
   stationModus: string
   gruppen: number
   baenderProGruppe: number
+  requiredBases: number
 }
 
 export type QuoteWarehouseBaseOption = {
@@ -70,50 +70,58 @@ function resolveKanalanzahlForBases(config: QuoteConfig): number {
   return resolveLagerKanalanzahl(config.produkt, config.kanalanzahl) ?? 1
 }
 
-function resolveDefaultBaseAnzahl(config: QuoteConfig): number {
-  const station = String(config.station || "keine").toLowerCase()
-  if (station === "pro") return config.gruppen ?? 1
-  return 1
+type AllocationWindow = { from: Date; to: Date; permanent: boolean }
+
+function allocationWindow(
+  mode: string,
+  config: QuoteConfig,
+  booking: Pick<BookingWithRelations, "datum_ausgabe" | "datum_rueckgabe_geplant"> | null,
+): AllocationWindow | null {
+  if (mode === "kauf") {
+    return { from: new Date(), to: STOCK_FOREVER, permanent: true }
+  }
+  const start = config.von || booking?.datum_ausgabe
+  const end = config.bis || booking?.datum_rueckgabe_geplant
+  const window = resolveMieteBookingWindow({
+    datumAusgabe: start ? new Date(start) : undefined,
+    datumRueckgabeGeplant: end ? new Date(end) : undefined,
+  })
+  return window.ok ? { from: window.ausgabe, to: window.rueckgabe, permanent: false } : null
 }
 
 async function loadAvailableBases(
-  station: string,
-  kanalanzahl: number,
+  quote: QuoteRequest,
+  booking: BookingWithRelations | null,
 ): Promise<QuoteWarehouseBaseOption[]> {
-  const sql = getDb()
-  const stationTyp = station.toLowerCase()
-  const rows = await sql`
-    SELECT bs.id, bs.bezeichnung, bs.hersteller, bs.kanalanzahl, bs.seriennummer,
-      COALESCE(SUM(CASE b.booking_type
-        WHEN 'ZUGANG' THEN COALESCE(bi.anzahl_basen, bi.anzahl)
-        WHEN 'VERKAUF' THEN -COALESCE(bi.anzahl_basen, bi.anzahl)
-        WHEN 'MIETE_RUECKGABE' THEN -bi.anzahl_fehlt
-        ELSE 0 END), 0) AS stock,
-      COALESCE(SUM(CASE b.booking_type
-        WHEN 'MIETE_AUSGABE' THEN COALESCE(bi.anzahl_basen, bi.anzahl)
-        WHEN 'MIETE_RUECKGABE' THEN -(COALESCE(bi.anzahl_basen, bi.anzahl, 0) + COALESCE(bi.anzahl_fehlt, 0))
-        ELSE 0 END), 0) AS rented
-    FROM bases bs
-    LEFT JOIN booking_items bi ON bi.base_id = bs.id
-    LEFT JOIN bookings b ON b.id = bi.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
-    WHERE bs.station_typ = ${stationTyp} AND bs.kanalanzahl = ${kanalanzahl}
-    GROUP BY bs.id
-    ORDER BY bs.bezeichnung ASC
-  `
+  const config = quote.config_json
+  if (requiredStationCount(config) === 0) return []
+  const window = allocationWindow(warehouseStationMode(config), config, booking)
+  if (!window) return []
+  const rows = await getDb().query(
+    `SELECT id, bezeichnung, hersteller, kanalanzahl, seriennummer
+     FROM bases WHERE station_typ = $1 AND kanalanzahl = $2
+       AND NULLIF(BTRIM(seriennummer), '') IS NOT NULL
+     ORDER BY bezeichnung, id`,
+    [config.station.toLowerCase(), resolveKanalanzahlForBases(config)],
+  )
+  const availability = await readRentalAvailability(
+    { baseIds: rows.map((row) => Number(row.id)) }, window.from, window.to,
+    { permanent: window.permanent, excludeBookingId: booking?.id },
+  )
+  const availableById = new Map(availability.map((row) => [row.baseId, row.verfuegbar]))
   return rows.map((row) => ({
     id: Number(row.id),
     bezeichnung: String(row.bezeichnung),
     hersteller: String(row.hersteller ?? ""),
     kanalanzahl: Number(row.kanalanzahl),
-    seriennummer: row.seriennummer ? String(row.seriennummer) : null,
-    verfuegbar: Math.max(Number(row.stock), 1) - Number(row.rented),
+    seriennummer: String(row.seriennummer),
+    verfuegbar: availableById.get(Number(row.id)) ?? 0,
   }))
 }
 
 async function loadAllocationOptions(quote: QuoteRequest, primaryBooking: BookingWithRelations | null) {
-  const stationInfo = getQuoteStationInfo(quote.config_json)
   const [availableBases, bandBatchPools] = await Promise.all([
-    stationInfo ? loadAvailableBases(stationInfo.station, resolveKanalanzahlForBases(quote.config_json)) : [],
+    loadAvailableBases(quote, primaryBooking),
     loadBandBatchPools(quote, primaryBooking),
   ])
   return { availableBases, bandBatchPools }
@@ -185,6 +193,9 @@ async function readWarehouseFulfillmentBlock(quoteId: number, step: FulfillmentS
   }
   if (step && fulfillmentStepRequiresFullAllocation(step)) {
     const { quote, bandComplete, baseComplete } = await readAllocationReadiness(quoteId)
+    if (step === "verpackt" && bandComplete && baseComplete && !quote?.packing_docs_printed_at) {
+      return "Bitte zuerst die Lagerunterlagen drucken und den Druck bestätigen."
+    }
     return getWarehouseStepBlockMessage(step, {
       hasBooking: Boolean(quote?.booking_id), bandComplete, baseComplete,
     })
@@ -205,6 +216,14 @@ export async function getWarehouseFulfillmentBlockMessage(
   nextStep: FulfillmentStatus | null,
 ): Promise<string | null> {
   await ensureAuthed()
+  if (nextStep === "zurueckgepackt") {
+    const quote = await getQuoteByIdInternal(quoteId)
+    const bookingId = quote?.booking_id
+    const progress = bookingId ? (await readRentalReturnProgress([bookingId])).get(bookingId) : null
+    if (!progress?.positions.length || progress.positions.some(({ open }) => open > 0)) {
+      return "Bitte zuerst alle offenen Mietpositionen zurückbuchen."
+    }
+  }
   return readWarehouseFulfillmentBlock(quoteId, nextStep)
 }
 
@@ -222,62 +241,25 @@ async function loadBandBatchPools(
   const groups = await resolveGroupsForProduct(produkt, kanalanzahl)
   if (groups.length === 0) return []
 
-  const sql = getDb()
-  const groupIds = groups.map((group) => group.id)
-  const pairs = await sql`
-    WITH pairs AS (
-      SELECT bi.group_id, bi.batch_id
-      FROM booking_items bi
-      WHERE bi.group_id = ANY(${groupIds}) AND bi.batch_id IS NOT NULL
-      UNION
-      SELECT s.group_id, il.batch_id
-      FROM inventory_lots il
-      JOIN skus s ON s.id = il.sku_id
-      WHERE s.group_id = ANY(${groupIds}) AND il.batch_id IS NOT NULL
-    )
-    SELECT p.group_id, p.batch_id, ba.code AS batch_code,
-      COALESCE(SUM(CASE b.booking_type
-        WHEN 'ZUGANG' THEN bi.anzahl
-        WHEN 'VERKAUF' THEN -bi.anzahl
-        WHEN 'MIETE_RUECKGABE' THEN -bi.anzahl_fehlt
-        ELSE 0 END), 0) AS stock,
-      COALESCE(SUM(CASE b.booking_type
-        WHEN 'MIETE_AUSGABE' THEN bi.anzahl
-        WHEN 'MIETE_RUECKGABE' THEN -(COALESCE(bi.anzahl, 0) + COALESCE(bi.anzahl_fehlt, 0))
-        ELSE 0 END), 0) AS rented
-    FROM pairs p
-    LEFT JOIN batches ba ON ba.id = p.batch_id
-    LEFT JOIN booking_items bi ON bi.group_id = p.group_id AND bi.batch_id = p.batch_id
-    LEFT JOIN bookings b ON b.id = bi.booking_id AND b.status IS DISTINCT FROM 'STORNIERT'
-    GROUP BY p.group_id, p.batch_id, ba.code
-    ORDER BY p.group_id ASC, p.batch_id ASC
-  `
-
-  const bandItems =
-    primaryBooking?.items.filter((item) => item.group_id != null && item.batch_id != null) ?? []
-  const ownByPair = new Map<string, number>()
-  for (const item of bandItems) {
-    const key = `${item.group_id}:${item.batch_id}`
-    ownByPair.set(key, (ownByPair.get(key) || 0) + (item.anzahl || 0))
-  }
-
+  const window = allocationWindow(config.modus.toLowerCase(), config, primaryBooking)
+  if (!window) return []
+  const [availability, batches] = await Promise.all([
+    readRentalAvailability({ groupIds: groups.map((group) => group.id) }, window.from, window.to, {
+      permanent: window.permanent, excludeBookingId: primaryBooking?.id,
+    }),
+    getDb().query("SELECT id, code FROM batches"),
+  ])
+  const batchNames = new Map(batches.map((batch) => [Number(batch.id), String(batch.code)]))
   const groupNames = new Map(groups.map((group) => [group.id, group.name]))
-  return pairs.map((pair) => {
-    const groupId = Number(pair.group_id)
-    const batchId = Number(pair.batch_id)
-    const ownQty = ownByPair.get(`${groupId}:${batchId}`) || 0
-    const total = Number(pair.stock) + ownQty
-    const rented = Number(pair.rented)
-    return {
-      groupId,
-      groupName: groupNames.get(groupId) ?? "",
-      batchId,
-      batchCode: String(pair.batch_code ?? `#${batchId}`),
-      verfuegbar: total - rented,
-      gesamtsumme: total,
-      inVermietung: rented,
-    }
-  }).sort((a, b) => b.verfuegbar - a.verfuegbar)
+  return availability.flatMap((row) => row.groupId != null && row.batchId != null ? [{
+    groupId: row.groupId,
+    groupName: groupNames.get(row.groupId) ?? "",
+    batchId: row.batchId,
+    batchCode: batchNames.get(row.batchId) ?? `#${row.batchId}`,
+    verfuegbar: row.verfuegbar,
+    gesamtsumme: row.gesamtsumme,
+    inVermietung: row.inVermietung,
+  }] : []).sort((a, b) => b.verfuegbar - a.verfuegbar)
 }
 
 export async function getQuoteBandAllocationSuggestion(
@@ -288,348 +270,175 @@ export async function getQuoteBandAllocationSuggestion(
   return suggestBandAllocation(data.menge, data.bandBatchPools)
 }
 
-async function checkBaseAvailabilityForBooking(
-  baseId: number,
-  neededAnzahl: number,
-  booking: BookingWithRelations,
-  existingBaseItem: BookingWithRelations["items"][number] | null,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const sameBase = existingBaseItem?.base_id === baseId
-  const currentAnzahl = existingBaseItem
-    ? (existingBaseItem.anzahl_basen ?? existingBaseItem.anzahl ?? 0)
-    : 0
+type BandAssignment = { groupId: number; batchId: number; anzahl: number }
 
-  if (booking.booking_type === "MIETE_AUSGABE") {
-    const ausgabe = booking.datum_ausgabe ? new Date(booking.datum_ausgabe) : null
-    const rueckgabe = booking.datum_rueckgabe_geplant
-      ? new Date(booking.datum_rueckgabe_geplant)
-      : ausgabe
-    if (!ausgabe) {
-      return { ok: false, error: "Ausgabedatum fehlt für Verfügbarkeitsprüfung" }
-    }
-
-    const availability = await getBaseAvailabilityByDateRange(baseId, ausgabe, rueckgabe || ausgabe)
-    const effective = sameBase ? availability.verfuegbar + currentAnzahl : availability.verfuegbar
-    if (effective < neededAnzahl) {
-      return {
-        ok: false,
-        error: `Nicht genügend verfügbar. Verfügbar: ${effective}, benötigt: ${neededAnzahl}`,
-      }
-    }
-    return { ok: true }
-  }
-
-  const availability = await getBaseAvailability(baseId)
-  const effective = sameBase ? availability.verfuegbar + currentAnzahl : availability.verfuegbar
-  if (effective < neededAnzahl) {
-    return {
-      ok: false,
-      error: `Nicht genügend verfügbar. Verfügbar: ${effective}, benötigt: ${neededAnzahl}`,
-    }
-  }
-
-  return { ok: true }
+function bandKey(groupId: number, batchId: number) {
+  return `${groupId}:${batchId}`
 }
 
-export async function updateQuoteBookingBaseAllocation(
+function isPositiveInteger(value: number) {
+  return Number.isSafeInteger(value) && value > 0
+}
+
+export async function saveQuoteMaterialAllocations(
   quoteId: number,
-  input: { baseId: number; anzahl?: number },
+  input: { bands: BandAssignment[]; baseIds: number[] },
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const user = await getUser()
-    if (!(await canEdit(user))) return { success: false, error: "Keine Berechtigung" }
-
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (!quote.booking_id) {
-      return { success: false, error: "Keine Buchung mit dieser Anfrage verknüpft" }
-    }
-    if (!ACTIVE_QUOTE_STATUSES.includes(quote.status)) {
-      return { success: false, error: `Zuweisung bei Status ${quote.status} nicht erlaubt` }
+    await requireRole(["ADMIN", "EDITOR"])
+    if (!Array.isArray(input?.bands) || input.bands.length === 0 ||
+        !input.bands.every((row) => row && isPositiveInteger(row.groupId) &&
+          isPositiveInteger(row.batchId) && isPositiveInteger(row.anzahl)) ||
+        !Array.isArray(input.baseIds) || !input.baseIds.every(isPositiveInteger) ||
+        new Set(input.baseIds).size !== input.baseIds.length) {
+      return { success: false, error: "Bitte gültige Chargen, Mengen und eindeutige Basis-Stationen auswählen." }
     }
 
-    const booking = await getBookingById(quote.booking_id)
-    if (!booking) return { success: false, error: "Buchung nicht gefunden" }
-    if (booking.booking_type !== "MIETE_AUSGABE" && booking.booking_type !== "VERKAUF") {
-      return { success: false, error: "Zuweisung nur für Miet- oder Verkaufsbuchungen möglich" }
+    const assignments = new Map<string, BandAssignment>()
+    for (const row of input.bands) {
+      const key = bandKey(row.groupId, row.batchId)
+      const anzahl = row.anzahl + (assignments.get(key)?.anzahl ?? 0)
+      assignments.set(key, { ...row, anzahl })
     }
-
-    const config = quote.config_json
-    const anzahl = input.anzahl ?? resolveDefaultBaseAnzahl(config)
-    const baseItems = booking.items.filter((item) => item.base_id != null)
-    const existingBaseItem = baseItems[0] ?? null
-    const currentAnzahl = existingBaseItem
-      ? (existingBaseItem.anzahl_basen ?? existingBaseItem.anzahl ?? 0)
-      : 0
-
-    const sql = getDb()
-    const baseRow = await sql`
-      SELECT seriennummer FROM bases WHERE id = ${input.baseId} LIMIT 1
-    `
-    const seriennummer = baseRow[0]?.seriennummer
-      ? String(baseRow[0].seriennummer).trim()
-      : ""
-    if (!seriennummer) {
-      return {
-        success: false,
-        error: "Basis hat keine Seriennummer. Bitte unter Admin eine eindeutige Seriennummer pflegen.",
-      }
-    }
-
-    // C-05: Verfügbarkeits-Check + Schreiben laufen unter einem Advisory-Lock auf die
-    // betroffene(n) Basis-Ressource(n) in EINER echten Transaktion (TOCTOU-Schutz) —
-    // die fachliche Prüfung selbst (checkBaseAvailabilityForBooking) bleibt unverändert,
-    // sie läuft nur garantiert erst NACH Lock-Erwerb, sodass kein zweiter, paralleler
-    // Aufruf für dieselbe Basis mehr dazwischenkommen kann, bevor committet wurde.
-    const lockKeys = [`base:${input.baseId}`]
-    if (existingBaseItem?.base_id != null && existingBaseItem.base_id !== input.baseId) {
-      lockKeys.push(`base:${existingBaseItem.base_id}`)
-    }
+    const bands = [...assignments.values()]
 
     const result = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote?.booking_id || quote.archived_at || !ACTIVE_QUOTE_STATUSES.includes(quote.status)) {
+        return { success: false, error: "Für diesen Auftrag ist keine aktive Lagerbuchung vorhanden." }
+      }
+      if (quote.fulfillment_status && !["angenommen", "vorbereitet"].includes(quote.fulfillment_status)) {
+        return { success: false, error: "Gepacktes oder versandtes Material kann hier nicht umgebucht werden." }
+      }
+
+      const config = quote.config_json
+      if (bands.reduce((sum, row) => sum + row.anzahl, 0) !== config.menge) {
+        return { success: false, error: `Die Summe muss der Auftragsmenge von ${config.menge} entsprechen.` }
+      }
+      if (input.baseIds.length !== requiredStationCount(config)) {
+        return { success: false, error: "Die Anzahl der Basis-Stationen entspricht nicht dem Auftrag." }
+      }
+
+      const [booking] = await query(
+        `SELECT id, booking_type, status, datum_ausgabe, datum_rueckgabe_geplant
+         FROM bookings WHERE id = $1 FOR UPDATE`, [quote.booking_id],
+      )
+      if (!booking || booking.status === "STORNIERT" || !["MIETE_AUSGABE", "VERKAUF"].includes(booking.booking_type)) {
+        return { success: false, error: "Die verknüpfte Lagerbuchung ist nicht aktiv." }
+      }
+      const [existingReturn] = await query(
+        `SELECT id FROM bookings WHERE reference_rental_id = $1 AND booking_type = 'MIETE_RUECKGABE'
+         AND status IS DISTINCT FROM 'STORNIERT' LIMIT 1`, [quote.booking_id],
+      )
+      if (existingReturn) return { success: false, error: "Für diese Ausgabe gibt es bereits Rückgaben." }
+
+      const produkt = config.produkt.toLowerCase()
+      const groups = isWristlinkProdukt(produkt)
+        ? await resolveGroupsForProduct(produkt, resolveLagerKanalanzahl(produkt, config.kanalanzahl))
+        : []
+      const validGroups = new Set(groups.map((group) => group.id))
+      if (bands.some((row) => !validGroups.has(row.groupId))) {
+        return { success: false, error: "Die Leuchtgruppe passt nicht zu Produkt und Kanalzahl des Auftrags." }
+      }
+
+      const existing = await query(
+        `SELECT group_id, batch_id, base_id
+         FROM booking_items WHERE booking_id = $1 ORDER BY id`, [quote.booking_id],
+      )
+      const lockKeys = [
+        ...bands.map((row) => `band:${bandKey(row.groupId, row.batchId)}`),
+        ...input.baseIds.map((id) => `base:${id}`),
+        ...existing.flatMap((row) => {
+          if (row.base_id != null) return [`base:${row.base_id}`]
+          if (row.group_id != null && row.batch_id != null) return [`band:${bandKey(row.group_id, row.batch_id)}`]
+          return []
+        }),
+      ]
       await acquireResourceLocks(query, lockKeys)
 
-      const sameAllocation =
-        existingBaseItem?.base_id === input.baseId && currentAnzahl === anzahl
-      if (!sameAllocation) {
-        const availabilityCheck = await checkBaseAvailabilityForBooking(
-          input.baseId,
-          anzahl,
-          booking,
-          existingBaseItem,
-        )
-        if (!availabilityCheck.ok) {
-          return { success: false as const, error: availabilityCheck.error }
+      const bandMode = booking.booking_type === "VERKAUF" ? "kauf" : "miete"
+      const dates = {
+        datum_ausgabe: booking.datum_ausgabe?.toISOString?.() ?? booking.datum_ausgabe,
+        datum_rueckgabe_geplant: booking.datum_rueckgabe_geplant?.toISOString?.() ?? booking.datum_rueckgabe_geplant,
+      }
+      const bandWindow = allocationWindow(bandMode, config, dates)
+      if (!bandWindow) return { success: false, error: "Der Mietzeitraum für die Bänder fehlt." }
+      const bandAvailability = await readRentalAvailability(
+        { groupIds: [...new Set(bands.map((row) => row.groupId))] }, bandWindow.from, bandWindow.to,
+        { query, excludeBookingId: quote.booking_id, permanent: bandWindow.permanent },
+      )
+      const freeBands = new Map(bandAvailability.flatMap((row) => row.groupId != null && row.batchId != null
+        ? [[bandKey(row.groupId, row.batchId), row.verfuegbar] as const] : []))
+      for (const row of bands) {
+        const free = freeBands.get(bandKey(row.groupId, row.batchId)) ?? 0
+        if (free < row.anzahl) {
+          return { success: false, error: `Charge #${row.batchId}: ${free} Bänder verfügbar, ${row.anzahl} benötigt.` }
         }
       }
 
-      if (existingBaseItem) {
-        await query(
-          `UPDATE booking_items SET base_id = $1, anzahl_basen = $2, anzahl = $3 WHERE id = $4`,
-          [input.baseId, anzahl, anzahl, existingBaseItem.id],
+      const stationMode = warehouseStationMode(config)
+      if (input.baseIds.length > 0) {
+        const baseWindow = allocationWindow(stationMode, config, dates)
+        if (!baseWindow) return { success: false, error: "Der Mietzeitraum für die Basis-Station fehlt." }
+        const bases = await query(
+          `SELECT id, seriennummer FROM bases WHERE id = ANY($1::int[])
+           AND station_typ = $2 AND kanalanzahl = $3 AND NULLIF(BTRIM(seriennummer), '') IS NOT NULL`,
+          [input.baseIds, config.station.toLowerCase(), resolveKanalanzahlForBases(config)],
         )
-      } else {
-        await query(
-          `INSERT INTO booking_items (booking_id, base_id, anzahl_basen, anzahl, anzahl_fehlt)
-           VALUES ($1, $2, $3, $4, 0)`,
-          [quote.booking_id, input.baseId, anzahl, anzahl],
+        const serials = new Set(bases.map((row) => String(row.seriennummer).trim().toLowerCase()))
+        if (serials.size !== input.baseIds.length) {
+          return { success: false, error: "Die Basis-Stationen müssen zum Auftrag passen und eindeutige Seriennummern haben." }
+        }
+        const availability = await readRentalAvailability(
+          { baseIds: input.baseIds }, baseWindow.from, baseWindow.to,
+          { query, excludeBookingId: quote.booking_id, permanent: baseWindow.permanent },
         )
-      }
-
-      return { success: true as const }
-    }, { isolationLevel: "RepeatableRead" })
-
-    if (!result.success) return result
-
-    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-    revalidatePath("/warenverwaltung/buchungen")
-    revalidatePath("/kalender")
-    revalidatePath("/")
-
-    return { success: true }
-  } catch (error) {
-    return { success: false, error: toSafeErrorMessage(error, "updateQuoteBookingBaseAllocation") }
-  }
-}
-
-async function effectiveBandAvailability(
-  groupId: number,
-  batchId: number,
-  booking: BookingWithRelations,
-  bandItems: BookingWithRelations["items"],
-): Promise<number> {
-  const availability = await getAvailabilityForGroupInternal(groupId, batchId)
-  const ownQty = bandItems
-    .filter((item) => item.group_id === groupId && item.batch_id === batchId)
-    .reduce((sum, item) => sum + (item.anzahl || 0), 0)
-  return availability.verfuegbar + ownQty
-}
-
-export async function saveQuoteBandAllocations(
-  quoteId: number,
-  allocations: Array<{ groupId: number; batchId: number; anzahl: number }>,
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const user = await getUser()
-    if (!(await canEdit(user))) return { success: false, error: "Keine Berechtigung" }
-
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (!quote.booking_id) {
-      return { success: false, error: "Keine Buchung mit dieser Anfrage verknüpft" }
-    }
-    if (!ACTIVE_QUOTE_STATUSES.includes(quote.status)) {
-      return { success: false, error: `Zuweisung bei Status ${quote.status} nicht erlaubt` }
-    }
-
-    const requiredMenge = quote.config_json.menge
-    const normalized = allocations
-      .map((row) => ({
-        groupId: Number(row.groupId),
-        batchId: Number(row.batchId),
-        anzahl: Number(row.anzahl),
-      }))
-      .filter((row) => row.anzahl > 0)
-
-    if (normalized.length === 0) {
-      return { success: false, error: "Mindestens eine Zuweisungszeile erforderlich" }
-    }
-
-    const total = normalized.reduce((sum, row) => sum + row.anzahl, 0)
-    if (total !== requiredMenge) {
-      return {
-        success: false,
-        error: `Summe (${total}) muss exakt der Auftragsmenge (${requiredMenge}) entsprechen`,
-      }
-    }
-
-    const booking = await getBookingById(quote.booking_id)
-    if (!booking) return { success: false, error: "Buchung nicht gefunden" }
-    if (booking.booking_type !== "MIETE_AUSGABE" && booking.booking_type !== "VERKAUF") {
-      return { success: false, error: "Zuweisung nur für Miet- oder Verkaufsbuchungen möglich" }
-    }
-
-    const bandItems = booking.items.filter((item) => item.group_id != null)
-
-    // C-05/C-07: Verfügbarkeits-Check + DELETE/INSERT laufen jetzt gemeinsam unter
-    // Advisory-Locks auf ALLE betroffenen (Gruppe, Charge)-Ressourcen in EINER echten
-    // Transaktion. Das behebt zwei Dinge gleichzeitig: (a) TOCTOU zwischen Check und
-    // Schreiben (C-05) und (b) die DELETE+INSERT-Schleife war vorher nicht atomar
-    // (C-07) — bei einem Fehler mitten in der Schleife blieben alte Positionen bereits
-    // gelöscht, ohne dass alle neuen Positionen geschrieben wurden. Jetzt: alles oder
-    // nichts. Die fachliche Verfügbarkeitsberechnung (effectiveBandAvailability) bleibt
-    // unverändert.
-    const lockKeys = new Set<string>()
-    for (const item of bandItems) {
-      if (item.group_id != null && item.batch_id != null) {
-        lockKeys.add(`band:${item.group_id}:${item.batch_id}`)
-      }
-    }
-    for (const row of normalized) {
-      lockKeys.add(`band:${row.groupId}:${row.batchId}`)
-    }
-
-    const result = await withInteractiveTransaction(async (query) => {
-      await acquireResourceLocks(query, Array.from(lockKeys))
-
-      for (const row of normalized) {
-        const effective = await effectiveBandAvailability(row.groupId, row.batchId, booking, bandItems)
-        if (effective < row.anzahl) {
-          const groupRows = await getDb()`SELECT name FROM groups WHERE id = ${row.groupId} LIMIT 1`
-          const batchRows = await getDb()`SELECT code FROM batches WHERE id = ${row.batchId} LIMIT 1`
-          return {
-            success: false as const,
-            error: `Nicht genügend verfügbar für ${groupRows[0]?.name ?? "Gruppe"} / ${batchRows[0]?.code ?? "Charge"}. Verfügbar: ${effective}, benötigt: ${row.anzahl}`,
-          }
+        if (availability.filter((row) => row.verfuegbar >= 1).length !== input.baseIds.length) {
+          return { success: false, error: "Mindestens eine Basis-Station ist im Auftragszeitraum nicht verfügbar." }
+        }
+        if (stationMode === "miete" && bandMode === "kauf") {
+          await query(`UPDATE bookings SET datum_ausgabe = $2, datum_rueckgabe_geplant = $3 WHERE id = $1`,
+            [quote.booking_id, baseWindow.from.toISOString(), baseWindow.to.toISOString()])
         }
       }
 
-      const bandItemIds = bandItems.map((item) => item.id)
-      if (bandItemIds.length > 0) {
-        await query(`DELETE FROM booking_items WHERE id = ANY($1)`, [bandItemIds])
-      }
-
-      for (const row of normalized) {
+      await query("DELETE FROM booking_items WHERE booking_id = $1", [quote.booking_id])
+      for (const row of bands) {
         const skuId = await resolveSkuId(query, row.groupId)
         const lotId = await resolveLotId(query, skuId, row.batchId)
         await query(
-          `INSERT INTO booking_items (booking_id, group_id, sku_id, lot_id, batch_id, anzahl, anzahl_fehlt)
-           VALUES ($1, $2, $3, $4, $5, $6, 0)`,
+          `INSERT INTO booking_items (booking_id, group_id, sku_id, lot_id, batch_id, anzahl)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
           [quote.booking_id, row.groupId, skuId, lotId, row.batchId, row.anzahl],
         )
       }
-
-      return { success: true as const }
-    }, { isolationLevel: "RepeatableRead" })
-
-    if (!result.success) return result
-
-    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-    revalidatePath("/warenverwaltung/buchungen")
-    revalidatePath("/kalender")
-    revalidatePath("/")
-
-    return { success: true }
-  } catch (error) {
-    return { success: false, error: toSafeErrorMessage(error, "saveQuoteBandAllocations") }
-  }
-}
-
-export async function updateQuoteBookingAllocation(
-  quoteId: number,
-  input: { groupId: number; batchId: number; bookingItemId?: number },
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const user = await getUser()
-    if (!(await canEdit(user))) return { success: false, error: "Keine Berechtigung" }
-
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (!quote.booking_id) {
-      return { success: false, error: "Keine Buchung mit dieser Anfrage verknüpft" }
-    }
-    if (!ACTIVE_QUOTE_STATUSES.includes(quote.status)) {
-      return { success: false, error: `Zuweisung bei Status ${quote.status} nicht erlaubt` }
-    }
-
-    const booking = await getBookingById(quote.booking_id)
-    if (!booking) return { success: false, error: "Buchung nicht gefunden" }
-    if (booking.booking_type !== "MIETE_AUSGABE" && booking.booking_type !== "VERKAUF") {
-      return { success: false, error: "Zuweisung nur für Miet- oder Verkaufsbuchungen möglich" }
-    }
-
-    const bandItems = booking.items.filter((item) => item.group_id != null)
-    const targetItem = input.bookingItemId
-      ? bandItems.find((item) => item.id === input.bookingItemId)
-      : bandItems[0]
-    if (!targetItem) {
-      return { success: false, error: "Kein Leuchtgruppen-Position in der Buchung gefunden" }
-    }
-
-    // C-05: Verfügbarkeits-Check + Schreiben unter Advisory-Lock auf alte und neue
-    // (Gruppe, Charge)-Ressource in EINER echten Transaktion (TOCTOU-Schutz), fachliche
-    // Prüfung (effectiveBandAvailability) unverändert.
-    const lockKeys = new Set<string>([`band:${input.groupId}:${input.batchId}`])
-    if (targetItem.group_id != null && targetItem.batch_id != null) {
-      lockKeys.add(`band:${targetItem.group_id}:${targetItem.batch_id}`)
-    }
-
-    const result = await withInteractiveTransaction(async (query) => {
-      await acquireResourceLocks(query, Array.from(lockKeys))
-
-      const sameAllocation =
-        targetItem.group_id === input.groupId && targetItem.batch_id === input.batchId
-      if (!sameAllocation) {
-        const effective = await effectiveBandAvailability(input.groupId, input.batchId, booking, bandItems)
-        if (effective < targetItem.anzahl) {
-          return {
-            success: false as const,
-            error: `Nicht genügend verfügbar. Verfügbar: ${effective}, benötigt: ${targetItem.anzahl}`,
-          }
-        }
+      for (const baseId of input.baseIds) {
+        await query(
+          `INSERT INTO booking_items (booking_id, base_id, anzahl_basen, anzahl, movement_mode)
+           VALUES ($1, $2, 1, 1, $3)`,
+          [quote.booking_id, baseId, stationMode],
+        )
       }
+      await reconcileBandLots(query, [
+        ...bands,
+        ...existing.flatMap((row) => row.group_id == null ? [] : [{
+          groupId: Number(row.group_id),
+          batchId: row.batch_id == null ? null : Number(row.batch_id),
+        }]),
+      ])
+      await query(`UPDATE quote_requests SET packing_docs_printed_at = NULL, updated_at = NOW() WHERE id = $1`, [quoteId])
+      return { success: true }
+    })
 
-      const newSkuId = await resolveSkuId(query, input.groupId)
-      const newLotId = await resolveLotId(query, newSkuId, input.batchId)
-
-      await query(
-        `UPDATE booking_items SET group_id = $1, batch_id = $2, sku_id = $3, lot_id = $4 WHERE id = $5`,
-        [input.groupId, input.batchId, newSkuId, newLotId, targetItem.id],
-      )
-
-      return { success: true as const }
-    }, { isolationLevel: "RepeatableRead" })
-
-    if (!result.success) return result
-
-    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-    revalidatePath("/warenverwaltung/buchungen")
-    revalidatePath("/kalender")
-    revalidatePath("/")
-
-    return { success: true }
+    if (result.success) {
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath("/warenverwaltung/buchungen")
+      revalidatePath("/kalender")
+      revalidatePath("/")
+    }
+    return result
   } catch (error) {
-    return { success: false, error: toSafeErrorMessage(error, "updateQuoteBookingAllocation") }
+    return { success: false, error: toSafeErrorMessage(error, "saveQuoteMaterialAllocations") }
   }
 }
 
@@ -637,36 +446,30 @@ export async function confirmPackingDocsPrinted(
   quoteId: number,
 ): Promise<{ success: true } | { success: false; error: string }> {
   try {
-    await ensureAuthed()
+    await requireRole(["ADMIN", "EDITOR"])
 
-    const quote = await getQuoteByIdInternal(quoteId)
-    if (!quote) {
-      return { success: false, error: "Auftrag nicht gefunden." }
-    }
-
-    if (quote.packing_docs_printed_at) {
-      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-      return { success: true }
-    }
-
-    const ready = await isQuoteWarehouseReadyForPrint(quoteId)
-    if (!ready) {
-      return {
-        success: false,
-        error: "Erst Leuchtgruppen, Chargen und Basis-Station vollständig zuweisen.",
+    const result = await withInteractiveTransaction(async (query) => {
+      const quote = await getQuoteByIdInternal(quoteId, query)
+      if (!quote || quote.archived_at || quote.status !== "paid") {
+        return { success: false as const, error: "Für diesen Auftrag ist die Druckbestätigung nicht verfügbar." }
       }
+      if (quote.packing_docs_printed_at) return { success: true as const }
+      const booking = quote.booking_id ? await getBookingById(quote.booking_id) : null
+      const { bandComplete, baseComplete } = getQuoteAllocationReadiness(quote, booking)
+      if (!bandComplete || !baseComplete) {
+        return {
+          success: false as const,
+          error: "Erst Leuchtgruppen, Chargen und Basis-Station vollständig zuweisen.",
+        }
+      }
+      await query("UPDATE quote_requests SET packing_docs_printed_at = NOW() WHERE id = $1", [quoteId])
+      return { success: true as const }
+    })
+    if (result.success) {
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath("/warenverwaltung/auftraege")
     }
-
-    const sql = getDb()
-    await sql`
-      UPDATE quote_requests
-      SET packing_docs_printed_at = NOW()
-      WHERE id = ${quoteId}
-    `
-
-    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
-    revalidatePath("/warenverwaltung/auftraege")
-    return { success: true }
+    return result
   } catch (error) {
     // Bekannter Ops-Hinweis (keine internen Details) bleibt erhalten; alles andere
     // läuft über die generische, sichere Fehlermeldung.

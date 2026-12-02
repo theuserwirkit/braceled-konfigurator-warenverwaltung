@@ -144,6 +144,10 @@ export type QuoteRequest = {
   accepted_ip: string | null
   paid_at: string | null
   expires_at: string | null
+  reservation_expires_at?: string | null
+  payment_follow_up_at?: string | null
+  payment_received_at?: string | null
+  payment_booking_error?: string | null
   cancelled_at: string | null
   fulfillment_status: FulfillmentStatus | null
   tracking_number: string | null
@@ -160,5 +164,6 @@ export type QuoteRequest = {
   /** Interne Druck-Einkaufskosten (netto) für das KPI-Dashboard */
   druckkosten_netto: number | null
   created_at: string
+  updated_at?: string | null
   lead_email?: string
 }

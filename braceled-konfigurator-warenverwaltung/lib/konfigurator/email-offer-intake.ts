@@ -4,9 +4,8 @@ import { z } from "zod"
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
-import { createQuoteHoldBooking, linkQuoteToBooking } from "@/lib/actions/quote-booking-internal"
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
-import { createQuoteWithHold, getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { createQuoteWithHold, ensureQuoteReservation, getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { PROBEDRUCK_OPTION_VALUES } from "./product-info"
 import { EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData } from "./email-offer-draft"
@@ -372,17 +371,10 @@ export async function importForwardedEmail(input: ForwardedEmail) {
         quoteRequestId: quote.id, config: quote.config_json, price: quote.price_snapshot_json, changedBy: "customer",
       })
       if (quote.config_json.modus === "miete" && !quote.booking_id) {
-        const [savedHold] = await sql`
-          SELECT id FROM bookings WHERE bemerkung = ${`n8n: Auftrag #${quote.id}`}
-            AND status = 'ANFRAGE' AND booking_type = 'MIETE_AUSGABE' LIMIT 1
-        `
-        const hold = savedHold
-          ? { success: true, bookingId: Number(savedHold.id) }
-          : await createQuoteHoldBooking(quote.id, quote.config_json, quote.lead_email ?? undefined)
+        const hold = await withInteractiveTransaction((write) => ensureQuoteReservation(quote.id, write))
         if (!hold.success || !hold.bookingId) {
           return finish("needs_review", [hold.error || "Für die Miete konnte kein Bestand vorgemerkt werden."])
         }
-        await linkQuoteToBooking(quote.id, hold.bookingId)
       }
       await prepareSevdeskDraft(quote, query)
       return finish("ready")

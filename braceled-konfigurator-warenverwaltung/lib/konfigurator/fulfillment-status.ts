@@ -1,4 +1,5 @@
-import type { FulfillmentStatus } from "@/lib/konfigurator/types"
+import { warehouseStationMode } from "@/lib/konfigurator/warehouse-material"
+import type { FulfillmentStatus, QuoteConfig } from "@/lib/konfigurator/types"
 
 export const FULFILLMENT_STATUS_LABELS: Record<FulfillmentStatus, string> = {
   angenommen: "Angenommen",
@@ -52,9 +53,15 @@ export function isFulfillmentComplete(
   return current === steps[steps.length - 1]
 }
 
-/** Ab „versandt“ (oder mitten in der Rücksendung) ohne Rücksendung abschließbar. */
+type ReturnConfig = Pick<QuoteConfig, "modus" | "station" | "stationModus">
+
+export function hasReturnObligation(config: ReturnConfig) {
+  return config.modus === "miete" || Boolean(config.station && config.station !== "keine" && warehouseStationMode(config) === "miete")
+}
+
 export function canCompleteWithoutReturn(
   current: FulfillmentStatus | null | undefined,
+  config: ReturnConfig,
 ): boolean {
-  return current === "versandt" || current === "ruecksendung_angekommen"
+  return !hasReturnObligation(config) && (current === "versandt" || current === "ruecksendung_angekommen")
 }

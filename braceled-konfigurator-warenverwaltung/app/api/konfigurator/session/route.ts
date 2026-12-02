@@ -12,11 +12,14 @@ import { MAX_PHYSICAL_GROUPS, resolveLagerKanalanzahl } from "@/lib/konfigurator
 import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanzahl"
 import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
+import { getCustomerEditAccess } from "@/lib/konfigurator/customer-edit-access"
+import { mergeCustomerEditConfig } from "@/lib/konfigurator/quote-customer-edit"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 
 const sessionBodySchema = z.object({
   action: z.string().max(50).optional(),
+  editToken: z.uuid().optional(),
   config: quoteConfigSchema,
 })
 
@@ -43,11 +46,6 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const localPreview = await hasLocalDesignerTestSession()
-  const lead = localPreview ? null : await getVerifiedLead()
-  if (!lead && !localPreview) {
-    return Response.json({ error: "Nicht verifiziert" }, { status: 401 })
-  }
-
   // B-08: leichtes Rate-Limit gegen exzessives Polling der Preis-/Verfügbarkeits-Actions.
   const rateLimit = await checkKonfiguratorSessionRateLimit(getClientIp(request))
   if (!rateLimit.success) {
@@ -69,8 +67,15 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const action = parsed.data.action
-  const rawConfig = parsed.data.config as QuoteConfig
+  const { action, editToken } = parsed.data
+  let rawConfig = parsed.data.config as QuoteConfig
+  if (editToken) {
+    const access = await getCustomerEditAccess(editToken)
+    if (!access.quote) return Response.json({ error: access.error }, { status: access.status })
+    rawConfig = mergeCustomerEditConfig(access.quote.config_json, rawConfig)
+  } else if (!localPreview && !(await getVerifiedLead())) {
+    return Response.json({ error: "Nicht verifiziert" }, { status: 401 })
+  }
 
   if (action === "price") {
     const kanalanzahl = resolveLagerKanalanzahl(rawConfig.produkt, rawConfig.kanalanzahl)
@@ -80,13 +85,15 @@ export async function POST(request: NextRequest) {
     return Response.json({ ...price, kanalanzahl })
   }
 
-  if (localPreview) {
+  if (localPreview && !editToken) {
     return Response.json({ error: "Lagerprüfung ist im lokalen Testzugang deaktiviert." }, { status: 503 })
   }
 
-  const kanalanzahl = usesArmbandLager(rawConfig.produkt)
-    ? await resolveKanalanzahlForConfig(rawConfig)
-    : undefined
+  const kanalanzahl = editToken
+    ? rawConfig.kanalanzahl
+    : usesArmbandLager(rawConfig.produkt)
+      ? await resolveKanalanzahlForConfig(rawConfig)
+      : undefined
   const config: QuoteConfig =
     kanalanzahl != null ? { ...rawConfig, kanalanzahl } : rawConfig
 

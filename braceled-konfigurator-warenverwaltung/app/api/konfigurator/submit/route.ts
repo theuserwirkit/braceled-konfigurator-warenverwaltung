@@ -4,7 +4,6 @@ import { submitQuoteRequest } from "@/lib/actions/quotes"
 import { hasLocalDesignerTestSession } from "@/lib/konfigurator/local-designer-test"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanzahl"
-import { showStationProblem } from "@/lib/konfigurator/show-design"
 import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 import { checkSubmitRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
@@ -37,8 +36,6 @@ export async function POST(request: NextRequest) {
 
   const rawConfig = parsed.data.config as QuoteConfig
 
-  const stationProblem = showStationProblem(rawConfig.showDesign, rawConfig.station, rawConfig.gruppen)
-  if (stationProblem) return Response.json({ error: stationProblem }, { status: 400 })
   const kanalanzahl = usesArmbandLager(rawConfig.produkt)
     ? await resolveKanalanzahlForConfig(rawConfig)
     : undefined

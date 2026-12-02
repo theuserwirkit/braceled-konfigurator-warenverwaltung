@@ -16,6 +16,7 @@ import { requiresInvoiceReview, type InvoiceReview } from "@/lib/konfigurator/in
 import { formatDateTime } from "@/lib/utils/date"
 import { QuoteFulfillmentWorkflow } from "@/components/admin/quote-fulfillment-workflow"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
+import { adminRetryRecordedStripePayment } from "@/lib/actions/quotes"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
 import {
   getOrderPipelinePhase,
@@ -112,6 +113,25 @@ export function QuoteOrderWorkflow({
     const section = document.getElementById(`auftrag-schritt-${steps[index]?.key}`)
     section?.focus({ preventScroll: true })
     section?.scrollIntoView({ block: "start" })
+  }
+
+  async function retryStripeBooking() {
+    setActionPending(true)
+    try {
+      const result = await adminRetryRecordedStripePayment(quote.id)
+      if (!result.success) {
+        toast({
+          title: "Lagerbuchung noch offen",
+          description: result.error || "Die Lagerbuchung konnte noch nicht abgeschlossen werden.",
+          variant: "destructive",
+        })
+      }
+      router.refresh()
+    } catch {
+      toast({ title: "Lagerbuchung konnte nicht geprüft werden", variant: "destructive" })
+    } finally {
+      setActionPending(false)
+    }
   }
 
   async function handleConfirmPrint() {
@@ -236,7 +256,8 @@ export function QuoteOrderWorkflow({
       return (
         <div className="space-y-4">
           <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id} invoice={invoiceReview}
-            editable={userCanAdmin && awaitingPayment && !quote.manual_offer_delivery} />
+            editable={userCanAdmin && awaitingPayment && !quote.manual_offer_delivery}
+            canSend={userCanAdmin && quote.status === "payment_pending" && Boolean(quote.accepted_at)} />
           {awaitingInvoice && userCanAdmin && <QuoteApprovalActions quoteId={quote.id} status={quote.status}
             source={quote.source} stripeConfigured={stripeConfigured} embedded />}
         </div>
@@ -250,9 +271,26 @@ export function QuoteOrderWorkflow({
           {quote.payment_note && <p className="whitespace-pre-wrap">{quote.payment_note}</p>}
         </div>
       )
+      if (quote.payment_received_at) {
+        return (
+          <div className="space-y-3 rounded-md border border-amber-300 p-4 text-sm">
+            <p className="font-medium">Geldeingang erfasst. Lagerbuchung offen.</p>
+            {quote.payment_booking_error && <p>{quote.payment_booking_error}</p>}
+            {userCanAdmin && quote.payment_method === "stripe" && (
+              <Button type="button" disabled={actionPending} onClick={() => void retryStripeBooking()}>
+                Lagerbuchung erneut abschließen
+              </Button>
+            )}
+          </div>
+        )
+      }
       if (!userCanAdmin) return <p className="text-sm text-muted-foreground">Der Geldeingang wartet auf Bestätigung.</p>
       return (
         <div className="space-y-4">
+          {quote.payment_follow_up_at && (
+            <p className="text-sm text-muted-foreground">Wiedervorlage Zahlung am {formatDateTime(quote.payment_follow_up_at)}.</p>
+          )}
+          {quote.payment_booking_error && <p role="status" className="text-sm text-amber-700">{quote.payment_booking_error}</p>}
           <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={quote.stripe_payment_link_url} embedded />
           <QuoteApprovalActions quoteId={quote.id} status={quote.status} source={quote.source}
             stripeConfigured={stripeConfigured} embedded />

@@ -3,9 +3,13 @@
 import { revalidatePath } from "next/cache"
 import { getDb } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
+import { formatZodError, quoteConfigSchema } from "@/lib/api-schemas"
 import { getVerifiedLead } from "@/lib/actions/leads"
 import { getLeadById } from "@/lib/actions/leads-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
+import { isLogoAvailableForNewQuote } from "@/lib/konfigurator/logo-storage"
+import { showStationProblem } from "@/lib/konfigurator/show-design"
+import { requiredStationCount, warehouseStationMode } from "@/lib/konfigurator/warehouse-material"
 import { renderEmailPreview } from "@/lib/konfigurator/email"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import type { PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus, FulfillmentStatus } from "@/lib/konfigurator/types"
@@ -52,7 +56,7 @@ export type QuoteListOptions = {
 const ACTIVE_QUOTE_STATUSES: QuoteStatus[] = ["submitted", "payment_pending", "approved"]
 
 export async function submitQuoteRequest(
-  config: QuoteConfig,
+  input: QuoteConfig,
   options?: { skipAvailabilityCheck?: boolean },
 ): Promise<{ success: boolean; error?: string; publicToken?: string }> {
   const lead = await getVerifiedLead()
@@ -60,15 +64,26 @@ export async function submitQuoteRequest(
     return { success: false, error: "Bitte bestätigen Sie zuerst Ihre E-Mail" }
   }
 
+  const parsed = quoteConfigSchema.safeParse(input)
+  if (!parsed.success) {
+    return { success: false, error: `Ungültige Konfiguration: ${formatZodError(parsed.error)}` }
+  }
+  const config = parsed.data as QuoteConfig
   const price = rechnePreis(config)
   if (!price.gueltig) {
     return { success: false, error: price.fehler.join("; ") }
   }
 
-  if (config.modus === "miete") {
-    if (!config.von) {
-      return { success: false, error: "Mietzeitraum (von) ist erforderlich" }
-    }
+  const stationProblem = showStationProblem(config.showDesign, config.station, config.gruppen)
+  if (stationProblem) return { success: false, error: stationProblem }
+
+  const hasRental = config.modus === "miete" ||
+    (requiredStationCount(config) > 0 && warehouseStationMode(config) === "miete")
+  if (hasRental && !config.von) {
+    return { success: false, error: "Für Miete ist ein Eventbeginn erforderlich" }
+  }
+  if (config.logoId && !(await isLogoAvailableForNewQuote(config.logoId, lead.id))) {
+    return { success: false, error: "Das Logo gehört nicht zu diesem Entwurf. Bitte lade es erneut hoch." }
   }
 
   // Soft-Submit: bei skipAvailabilityCheck (Konfigurator) Anfrage trotz knapper
@@ -115,7 +130,8 @@ export async function getQuoteByPublicToken(token: string): Promise<QuoteRequest
     LIMIT 1
   `
   if (!rows.length) return null
-  return mapQuoteRow(rows[0])
+  const { payment_booking_error: _bookingError, ...row } = rows[0]
+  return mapQuoteRow(row)
 }
 
 export async function getPublicFulfillmentEvents(publicToken: string) {
@@ -323,6 +339,11 @@ export async function adminMarkQuotePaid(
     allowMissingSaleStock: input?.allowMissingSaleStock === true,
     requireReviewedInvoice: true,
   })
+}
+
+export async function adminRetryRecordedStripePayment(quoteId: number) {
+  await requireRole(["ADMIN"])
+  return finalizeQuoteAsPaid(quoteId, { paymentMethod: "stripe" })
 }
 
 export async function adminFinalizeOutstandingSaleBooking(quoteId: number) {

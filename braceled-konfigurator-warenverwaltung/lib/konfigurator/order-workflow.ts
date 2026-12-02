@@ -1,3 +1,4 @@
+import { canRecordStaffOfferDecision } from "./angebot-annahme"
 import { FULFILLMENT_STEPS } from "./fulfillment-status"
 import type { FulfillmentStatus, QuoteRequest, VersandDienstleister } from "./types"
 
@@ -16,7 +17,7 @@ export const ORDER_STEPS = [
 ] as const
 
 export type OrderStep = typeof ORDER_STEPS[number][0]
-export type OrderStepStatus = "done" | "ready" | "waiting" | "blocked" | "skipped"
+export type OrderStepStatus = "done" | "declined" | "ready" | "waiting" | "blocked" | "skipped"
 export type OrderWorkflowState = Record<OrderStep, OrderStepStatus>
 
 export type PrintProof = {
@@ -66,6 +67,8 @@ export function getOrderWorkflow(
   const closed = Boolean(quote.archived_at) || ["rejected", "expired", "cancelled"].includes(quote.status)
   const sent = Boolean(offerSent || quote.accepted_at || quote.paid_at)
   const accepted = Boolean(quote.accepted_at)
+  const declined = quote.status === "cancelled" && Boolean(quote.approved_at && quote.rejection_reason) && !accepted
+  const awaitsDecision = canRecordStaffOfferDecision(quote)
   const legacyWithoutAcceptance = !quote.offer_payment_mode && Boolean(quote.approved_at)
   const paid = quote.status === "paid"
   const needsInvoice = quote.offer_payment_mode === "manual"
@@ -78,8 +81,8 @@ export function getOrderWorkflow(
   const proofAlreadyPassed = needsProof && printed && !proof
   const result: OrderWorkflowState = {
     anfrage: submitted ? "done" : "ready",
-    angebot: sent ? "done" : submitted ? "ready" : "blocked",
-    annahme: accepted ? "done" : legacyWithoutAcceptance ? "skipped" : sent ? "waiting" : "blocked",
+    angebot: sent || awaitsDecision ? "done" : submitted ? "ready" : "blocked",
+    annahme: accepted ? "done" : declined ? "declined" : awaitsDecision ? "waiting" : legacyWithoutAcceptance ? "skipped" : sent ? "waiting" : "blocked",
     rechnung: invoiceSent ? "done" : (sent || accepted) && !needsInvoice ? "skipped"
       : accepted || (paid && needsInvoice) ? "ready" : "blocked",
     geldeingang: paid ? (operations?.paymentMailSentAt || legacyPaymentMail ? "done" : "ready")

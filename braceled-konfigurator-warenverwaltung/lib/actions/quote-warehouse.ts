@@ -8,6 +8,7 @@ import { resolveSkuId, resolveLotId } from "@/lib/actions/sku-lot-internal"
 import {
   getBookingById,
   getAvailabilityForGroupInternal,
+  getAvailabilityForGroupBatchesByDateRange,
   getBaseAvailability,
   getBaseAvailabilityByDateRange,
 } from "@/lib/actions/bookings"
@@ -137,17 +138,21 @@ export async function getQuoteWarehouseData(quoteId: number): Promise<QuoteWareh
   }
 }
 
-export async function getQuoteWarehouseAllocationOptions(quoteId: number) {
+export async function getQuoteWarehouseAllocationOptions(quoteId: number, mode: "allocation" | "reservation" = "allocation") {
   await requireRole(["ADMIN", "EDITOR"])
   const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote?.booking_id) return null
-  const booking = await getBookingById(quote.booking_id)
-  if (!booking) return null
+  if (!quote || quote.archived_at || !ACTIVE_QUOTE_STATUSES.includes(quote.status)) return null
+  const storedBooking = quote.booking_id ? await getBookingById(quote.booking_id) : null
+  const booking = storedBooking?.status === "STORNIERT" ? null : storedBooking
+  if (mode === "reservation" ? booking || quote.status === "paid" : !booking) return null
+  const options = mode === "reservation"
+    ? { availableBases: [], bandBatchPools: await loadBandBatchPools(quote, null) }
+    : await loadAllocationOptions(quote, booking)
   return {
     booking,
     requiredMenge: quote.config_json.menge,
-    stationInfo: getQuoteStationInfo(quote.config_json),
-    ...await loadAllocationOptions(quote, booking),
+    stationInfo: mode === "reservation" ? null : getQuoteStationInfo(quote.config_json),
+    ...options,
   }
 }
 
@@ -253,6 +258,15 @@ async function loadBandBatchPools(
     ORDER BY p.group_id ASC, p.batch_id ASC
   `
 
+  const rentalProposal = !primaryBooking && config.modus === "miete"
+  const from = config.von ? new Date(`${config.von.slice(0, 10)}T00:00:00`) : null
+  const to = config.bis ? new Date(`${config.bis.slice(0, 10)}T00:00:00`) : from
+  if (rentalProposal && (!from || !to || !Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || to < from)) return []
+  const rentalAvailability = new Map<string, { verfuegbar: number; gesamtsumme: number; inVermietung: number }>(rentalProposal && from && to
+    ? (await getAvailabilityForGroupBatchesByDateRange(groupIds, from, to))
+        .map((item) => [`${item.groupId}:${item.batchId}`, item] as const)
+    : [])
+
   const bandItems =
     primaryBooking?.items.filter((item) => item.group_id != null && item.batch_id != null) ?? []
   const ownByPair = new Map<string, number>()
@@ -265,7 +279,9 @@ async function loadBandBatchPools(
   return pairs.map((pair) => {
     const groupId = Number(pair.group_id)
     const batchId = Number(pair.batch_id)
-    const ownQty = ownByPair.get(`${groupId}:${batchId}`) || 0
+    const key = `${groupId}:${batchId}`
+    const rental = rentalAvailability.get(key)
+    const ownQty = ownByPair.get(key) || 0
     const total = Number(pair.stock) + ownQty
     const rented = Number(pair.rented)
     return {
@@ -273,9 +289,9 @@ async function loadBandBatchPools(
       groupName: groupNames.get(groupId) ?? "",
       batchId,
       batchCode: String(pair.batch_code ?? `#${batchId}`),
-      verfuegbar: total - rented,
-      gesamtsumme: total,
-      inVermietung: rented,
+      verfuegbar: rentalProposal ? rental?.verfuegbar ?? 0 : total - rented,
+      gesamtsumme: rental?.gesamtsumme ?? total,
+      inVermietung: rental?.inVermietung ?? rented,
     }
   }).sort((a, b) => b.verfuegbar - a.verfuegbar)
 }

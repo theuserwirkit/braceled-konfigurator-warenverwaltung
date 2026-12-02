@@ -21,6 +21,7 @@ import {
 } from "@/lib/product-mapping"
 import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
 import { revalidatePath } from "next/cache"
+import type { BandAllocationSelection } from "@/lib/konfigurator/band-allocation"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 
 const BOOKING_REVALIDATE_PATHS = [
@@ -138,7 +139,53 @@ export async function createQuoteHoldBooking(
   return { success: true, bookingId }
 }
 
-export async function reserveQuoteStock(quoteId: number) {
+async function reserveSelectedBands(
+  quoteId: number, config: QuoteConfig, email: string, selection: BandAllocationSelection[], query: TxQuery,
+): Promise<{ success: boolean; bookingId?: number; error?: string }> {
+  if (config.modus !== "kauf" && config.modus !== "miete") {
+    return { success: false, error: "Für diesen Auftrag ist keine passende Buchungsart hinterlegt." }
+  }
+  const product = String(config.produkt || "").toLowerCase()
+  if (!isWristlinkProdukt(product)) return { success: false, error: "Für dieses Produkt fehlt eine Lagerzuordnung." }
+  const groups = await resolveGroupsForProduct(product, resolveLagerKanalanzahl(product, config.kanalanzahl))
+  const allowedGroups = new Set(groups.map((group) => group.id))
+  const byBatch = new Map<string, BandAllocationSelection>()
+  let total = 0
+  for (const item of selection) {
+    if (!item || !allowedGroups.has(item.groupId) || !Number.isSafeInteger(item.batchId) || item.batchId < 1 ||
+        !Number.isSafeInteger(item.anzahl) || item.anzahl < 1 || item.anzahl > config.menge) {
+      return { success: false, error: "Bitte prüfe Leuchtgruppe, Charge und Stückzahl." }
+    }
+    const key = `${item.groupId}:${item.batchId}`
+    const previous = byBatch.get(key)?.anzahl ?? 0
+    byBatch.set(key, { groupId: item.groupId, batchId: item.batchId, anzahl: previous + item.anzahl })
+    total += item.anzahl
+  }
+  if (!total || total !== config.menge) {
+    return { success: false, error: `Die Zuweisung muss genau ${config.menge} Bänder umfassen.` }
+  }
+
+  const rental = config.modus === "miete"
+  const from = config.von ? new Date(`${config.von.slice(0, 10)}T00:00:00`) : undefined
+  const to = config.bis ? new Date(`${config.bis.slice(0, 10)}T00:00:00`) : from
+  if ((rental && !from) || (from && !Number.isFinite(from.getTime())) ||
+      (rental && to && (!Number.isFinite(to.getTime()) || (from && to < from)))) {
+    return { success: false, error: "Bitte prüfe den Zeitraum im Auftrag." }
+  }
+  const result = await createBookingInternal({
+    bookingType: rental ? "MIETE_AUSGABE" : "VERKAUF",
+    status: "ANFRAGE",
+    customerName: config.kontaktFirma || config.kontaktName || email,
+    datumAusgabe: from ?? new Date(),
+    datumRueckgabeGeplant: rental ? to : undefined,
+    bemerkung: `Auftrag #${quoteId}`,
+    items: [...byBatch.values()],
+  }, query)
+  if (!result.success) return result
+  return { success: true, bookingId: Number(result.data.id) }
+}
+
+export async function reserveQuoteStock(quoteId: number, selection?: BandAllocationSelection[]) {
   const result = await withInteractiveTransaction(async (query) => {
     const [quote] = await query(`
       SELECT qr.status, qr.config_json, qr.booking_id, qr.archived_at, l.email
@@ -150,10 +197,16 @@ export async function reserveQuoteStock(quoteId: number) {
     }
     if (quote.booking_id) {
       const [booking] = await query("SELECT status FROM bookings WHERE id = $1", [quote.booking_id])
-      if (booking && booking.status !== "STORNIERT") return { success: true, bookingId: Number(quote.booking_id) }
+      if (booking && booking.status !== "STORNIERT") {
+        return selection
+          ? { success: false, error: "Der Bestand wurde inzwischen reserviert. Bitte lade den Auftrag neu." }
+          : { success: true, bookingId: Number(quote.booking_id) }
+      }
     }
     const config: QuoteConfig = quote.config_json
-    const hold = await createQuoteHoldBooking(quoteId, config, quote.email, query)
+    const hold = selection
+      ? await reserveSelectedBands(quoteId, config, quote.email, selection, query)
+      : await createQuoteHoldBooking(quoteId, config, quote.email, query)
     if (!hold.success || !hold.bookingId) return hold
     await linkQuoteToBooking(quoteId, hold.bookingId, query)
     if (quote.status === "submitted") {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { getOrderWorkflow, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
+import { getAcceptedGrossCents, parseAcceptedGrossPrice } from "../lib/konfigurator/offer-acceptance-price"
 import type { QuoteRequest } from "../lib/konfigurator/types"
 
 const now = "2026-12-02T10:00:00Z"
@@ -18,6 +19,7 @@ assert.equal(ORDER_STEPS.length, 11)
 assert.equal(new Set(ORDER_STEPS.map(([step]) => step)).size, 11)
 assert.equal(getOrderWorkflow(offer, facts).angebot, "done")
 assert.equal(getOrderWorkflow(offer, facts).annahme, "waiting")
+assert.equal(getOrderWorkflow({ ...offer, offer_payment_mode: null }, { allocationComplete: false }).annahme, "waiting")
 assert.equal(getOrderWorkflow(offer, facts).rechnung, "blocked")
 const accepted = { ...offer, status: "payment_pending", accepted_at: now } as const
 const invoice = getOrderWorkflow(accepted, facts)
@@ -48,4 +50,14 @@ assert.equal(delivered.versand, "done")
 assert.equal(delivered.probedruck, "skipped")
 assert.equal(delivered.rueckgabe, "skipped")
 assert.equal(getOrderWorkflow({ ...packed, archived_at: now }, facts).versand, "blocked")
+const declined = getOrderWorkflow({ ...offer, status: "cancelled", rejection_reason: "Termin abgesagt" }, facts)
+assert.equal(declined.annahme, "declined")
+assert.equal(declined.rechnung, "blocked")
+assert.equal(parseAcceptedGrossPrice("1.234,56"), 123456)
+assert.equal(parseAcceptedGrossPrice("234.56"), 23456)
+assert.equal(parseAcceptedGrossPrice("0,5"), 50)
+assert.equal(parseAcceptedGrossPrice("4,456"), null)
+assert.equal(parseAcceptedGrossPrice("-100"), null)
+assert.equal(getAcceptedGrossCents({ gesamt_brutto: 500, accepted_gross_cents: 48000 }), 48000)
+assert.equal(getAcceptedGrossCents({ gesamt_brutto: 500 }), null)
 console.log("OK – Auftragsstatus für Annahme, Rechnung, Probedruck und parallelen Versand")

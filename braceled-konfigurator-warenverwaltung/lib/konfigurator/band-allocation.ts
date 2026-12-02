@@ -16,6 +16,8 @@ export type BandAllocationLine = {
   batchCode: string
 }
 
+export type BandAllocationSelection = Pick<BandAllocationLine, "groupId" | "batchId" | "anzahl">
+
 /** Greedy-Vorschlag: größte freie Pools zuerst, bis menge erreicht. */
 export function suggestBandAllocation(
   menge: number,

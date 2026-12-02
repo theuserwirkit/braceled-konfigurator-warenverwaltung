@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 import Link from "next/link"
+import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { formatPriceSummary } from "@/lib/pricing/display"
 import { PRICING_NOTICE_B2B } from "@/lib/konfigurator/consent"
@@ -87,6 +88,9 @@ export function AngebotStatusView({
     mwst_19?: number
     gesamt_brutto?: number
   }
+
+  const acceptedGrossCents = getAcceptedGrossCents(quote.price_snapshot_json)
+  const payableGross = acceptedGrossCents === null ? price.gesamt_brutto || 0 : acceptedGrossCents / 100
 
   const displayStatus = (quote.status === "approved" || quote.status === "payment_pending") && isOfferExpired(quote)
     ? "expired"
@@ -221,11 +225,14 @@ export function AngebotStatusView({
               <Button asChild size="lg" className="w-full">
                 <a href={`/angebot/${quote.public_token}/bezahlen`}>
                   <CreditCard className="h-4 w-4 mr-2" />
-                  Jetzt bezahlen ({formatEur(price.gesamt_brutto || 0)} inkl. MwSt.)
+                  Jetzt bezahlen ({formatEur(payableGross)} inkl. MwSt.)
                 </a>
               </Button>
             )}
 
+            {acceptedGrossCents !== null && quote.accepted_at && (
+              <p className="text-sm">Vereinbarter Gesamtpreis {formatEur(payableGross)} inkl. MwSt.</p>
+            )}
             {acceptedManual && (
               <div className="flex items-start gap-2 text-sm text-muted-foreground">
                 <Clock className="h-4 w-4 mt-0.5 shrink-0" />

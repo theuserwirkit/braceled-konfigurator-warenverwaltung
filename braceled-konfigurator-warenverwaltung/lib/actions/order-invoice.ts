@@ -6,6 +6,7 @@ import { canAdmin, getUser } from "@/lib/auth"
 import { withInteractiveTransaction } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { grossCents, requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
 import { downloadSevdeskInvoicePdf, findSevdeskInvoices, readSevdeskInvoice } from "@/lib/konfigurator/sevdesk-invoice"
 import { readSevdeskOfferTotals } from "@/lib/konfigurator/sevdesk-offer"
@@ -95,12 +96,12 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
       }
       const invoiceId = match ? String(match.id) : saved?.sevdesk_invoice_id as string | undefined
       if (!invoiceId) return { success: false, error: "In sevdesk ist noch keine zugehörige Rechnung vorhanden." }
-      const [invoice, offer] = await Promise.all([
+      const acceptedGross = getAcceptedGrossCents(quote.price_snapshot_json)
+      const [invoice, offerCents] = await Promise.all([
         readSevdeskInvoice(invoiceId, orderId),
-        readSevdeskOfferTotals(orderId),
+        acceptedGross ?? readSevdeskOfferTotals(orderId).then((offer) => grossCents(offer.gesamt_brutto)),
       ])
       const invoiceCents = grossCents(invoice.sumGross)
-      const offerCents = grossCents(offer.gesamt_brutto)
       if (!invoice.invoiceNumber || invoice.currency !== "EUR" || invoiceCents === null || offerCents === null) {
         return { success: false, error: "Rechnungsnummer oder Gesamtsumme in EUR fehlen. Bitte prüfe die Rechnung in sevdesk." }
       }

@@ -37,6 +37,7 @@ import {
 import {
   canPayOnline,
   computeOfferExpiry,
+  canRecordStaffOfferDecision,
   isOfferAwaitingAcceptance,
   isOfferExpired,
 } from "@/lib/konfigurator/angebot-annahme"
@@ -713,6 +714,76 @@ function scheduleOfferAcceptedNotifications(params: {
   })
 }
 
+async function acceptOffer(quoteId: number, decision: { ip: string | null; acceptedGrossCents?: number }) {
+  return withInteractiveTransaction(async (query) => {
+    const [identifier] = await query("SELECT email_dispatch_key FROM quote_requests WHERE id = $1", [quoteId])
+    const dispatchKey: string | null = identifier?.email_dispatch_key ?? null
+    if (dispatchKey) await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [dispatchKey])
+    const quote = await getQuoteByIdInternal(quoteId, query)
+    if (!quote || quote.archived_at) return null
+    const eligible = decision.acceptedGrossCents === undefined
+      ? isOfferAwaitingAcceptance(quote)
+      : canRecordStaffOfferDecision(quote) && !isOfferExpired(quote)
+    if (!eligible) return null
+    const paymentMode = quote.offer_payment_mode
+    if (paymentMode === "stripe" && decision.acceptedGrossCents !== undefined && decision.acceptedGrossCents < 50) return null
+    const expiresAt = paymentMode === "stripe" ? computeOfferExpiry().toISOString() : null
+    const [current] = await query(`
+      UPDATE quote_requests SET status = 'payment_pending', accepted_at = NOW(), accepted_ip = $2,
+        expires_at = $3, updated_at = NOW(),
+        price_snapshot_json = CASE WHEN $4::int IS NULL THEN price_snapshot_json
+          ELSE price_snapshot_json || jsonb_build_object('accepted_gross_cents', $4::int) END
+      WHERE id = $1 AND status = 'approved' AND accepted_at IS NULL
+        AND archived_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
+        AND email_dispatch_key IS NOT DISTINCT FROM $5::text
+        AND (email_dispatch_key IS NULL OR offer_email_sent_at IS NOT NULL)
+      RETURNING accepted_at, booking_id
+    `, [quoteId, decision.ip, expiresAt, decision.acceptedGrossCents ?? null, dispatchKey])
+    if (!current) return null
+
+    const alternativeIds: number[] = []
+    if (dispatchKey) {
+      const alternatives = await query(`
+        UPDATE quote_requests SET status = 'cancelled', cancelled_at = NOW(), expires_at = NULL, updated_at = NOW()
+        WHERE email_dispatch_key = $1 AND id <> $2 AND status = 'approved' AND accepted_at IS NULL
+        RETURNING id, booking_id
+      `, [dispatchKey, quoteId])
+      const releases = alternatives.map((row) => row.booking_id).filter((id) => id && id !== current.booking_id)
+      if (releases.length) await query("UPDATE bookings SET status = 'STORNIERT' WHERE id = ANY($1::int[]) AND status = 'ANFRAGE'", [releases])
+      alternativeIds.push(...alternatives.map((row) => Number(row.id)))
+    }
+    const acceptedQuote: QuoteRequest = {
+      ...quote,
+      status: "payment_pending",
+      accepted_at: asIsoString(current.accepted_at),
+      expires_at: expiresAt,
+    }
+    return { quote: acceptedQuote, paymentMode, alternativeIds }
+  })
+}
+
+function refreshAcceptedOffer(quote: Pick<QuoteRequest, "id" | "public_token">, alternativeIds: number[]) {
+  revalidateBookingPaths()
+  revalidatePath(`/warenverwaltung/auftraege/${quote.id}`)
+  revalidatePath(`/angebot/${quote.public_token}`)
+  for (const id of alternativeIds) revalidatePath(`/warenverwaltung/auftraege/${id}`)
+}
+
+export async function recordStaffOfferAcceptance(quoteId: number, acceptedGrossCents: number) {
+  try {
+    const current = await getQuoteByIdInternal(quoteId)
+    if (current?.offer_payment_mode === "stripe" && acceptedGrossCents < 50) {
+      return { success: false, error: "Für Stripe beträgt der Mindestbetrag 0,50 €." }
+    }
+    const result = await acceptOffer(quoteId, { ip: null, acceptedGrossCents })
+    if (!result) return { success: false, error: "Das Angebot ist nicht mehr zur Annahme offen." }
+    refreshAcceptedOffer(result.quote, result.alternativeIds)
+    return { success: true }
+  } catch (error) {
+    return { success: false, error: toSafeErrorMessage(error, "recordStaffOfferAcceptance") }
+  }
+}
+
 export async function acceptQuoteByPublicToken(input: {
   publicToken: string
   ip: string | null
@@ -736,53 +807,13 @@ export async function acceptQuoteByPublicToken(input: {
       return { success: false, error: "Dieses Angebot kann nicht (mehr) angenommen werden." }
     }
 
-    const paymentMode = quote.offer_payment_mode
-    const expiresAt = paymentMode === "stripe" ? computeOfferExpiry().toISOString() : null
+    const result = await acceptOffer(quote.id, { ip: input.ip })
+    if (!result) return { success: false, error: "Dieses Angebot kann nicht (mehr) angenommen werden." }
 
-    const updated = await withInteractiveTransaction(async (query) => {
-      const dispatchKey: string | null = rows[0].email_dispatch_key
-      if (dispatchKey) await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [dispatchKey])
-      const [current] = await query(`
-        UPDATE quote_requests SET status = 'payment_pending', accepted_at = NOW(),
-          accepted_ip = $2, expires_at = $3, updated_at = NOW()
-        WHERE id = $1 AND status = 'approved' AND accepted_at IS NULL
-          AND archived_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-          AND (email_dispatch_key IS NULL OR offer_email_sent_at IS NOT NULL)
-        RETURNING accepted_at, booking_id
-      `, [quote.id, input.ip, expiresAt])
-      if (!current) return []
-      if (dispatchKey) {
-        const alternatives = await query(`
-          UPDATE quote_requests SET status = 'cancelled', cancelled_at = NOW(), expires_at = NULL, updated_at = NOW()
-          WHERE email_dispatch_key = $1 AND id <> $2 AND status = 'approved' AND accepted_at IS NULL
-          RETURNING booking_id
-        `, [dispatchKey, quote.id])
-        const releases = alternatives.map((row) => row.booking_id).filter((id) => id && id !== current.booking_id)
-        if (releases.length) await query("UPDATE bookings SET status = 'STORNIERT' WHERE id = ANY($1::int[]) AND status = 'ANFRAGE'", [releases])
-      }
-      return [current]
-    })
-    if (updated.length === 0) {
-      return { success: false, error: "Dieses Angebot kann nicht (mehr) angenommen werden." }
+    if (result.quote.lead_email && result.paymentMode) {
+      scheduleOfferAcceptedNotifications({ quote: result.quote, email: result.quote.lead_email, paymentMode: result.paymentMode })
     }
-
-    if (quote.lead_email) {
-      scheduleOfferAcceptedNotifications({
-        quote: {
-          ...quote,
-          status: "payment_pending",
-          accepted_at: asIsoString(updated[0].accepted_at),
-          expires_at: expiresAt,
-        },
-        email: quote.lead_email,
-        paymentMode,
-      })
-    }
-
-    revalidatePath("/warenverwaltung/auftraege")
-    revalidatePath(`/warenverwaltung/auftraege/${quote.id}`)
-    revalidatePath(`/angebot/${input.publicToken}`)
-    revalidateBookingPaths()
+    refreshAcceptedOffer(result.quote, result.alternativeIds)
     return { success: true }
   } catch (e) {
     return { success: false, error: toSafeErrorMessage(e, "acceptQuoteByPublicToken") }
@@ -836,10 +867,10 @@ async function closeQuoteAndReleaseHold(
 ) {
   const closed = await withInteractiveTransaction(async (query) => {
     const quote = await getQuoteByIdInternal(id, query)
-    if (!quote || !expected.includes(quote.status)) return false
+    if (!quote || quote.archived_at || !expected.includes(quote.status)) return false
     await query(`
-      UPDATE quote_requests SET status = $2, rejection_reason = $3, booking_id = NULL,
-        cancelled_at = CASE WHEN $2 = 'cancelled' THEN NOW() ELSE cancelled_at END,
+      UPDATE quote_requests SET status = $2::varchar, rejection_reason = $3, booking_id = NULL,
+        cancelled_at = CASE WHEN $2::varchar = 'cancelled' THEN NOW() ELSE cancelled_at END,
         updated_at = NOW() WHERE id = $1
     `, [id, status, reason])
     if (quote.booking_id) {
@@ -849,6 +880,17 @@ async function closeQuoteAndReleaseHold(
   })
   if (closed) revalidateBookingPaths()
   return closed
+}
+
+export async function recordStaffOfferDecline(quoteId: number, reason: string) {
+  try {
+    const closed = await closeQuoteAndReleaseHold(quoteId, "cancelled", reason, ["approved"])
+    if (!closed) return { success: false, error: "Das Angebot ist nicht mehr offen." }
+    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+    return { success: true }
+  } catch (error) {
+    return { success: false, error: toSafeErrorMessage(error, "recordStaffOfferDecline") }
+  }
 }
 
 export async function rejectQuoteRequest(

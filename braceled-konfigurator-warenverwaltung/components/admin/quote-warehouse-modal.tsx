@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { X } from "lucide-react"
 import { QuoteWarehouseAllocationForm } from "@/components/admin/quote-warehouse-allocation-form"
@@ -11,12 +11,14 @@ export type QuoteWarehouseModalProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   quoteId: number
+  mode?: "allocation" | "reservation"
 }
 
 export function QuoteWarehouseModal({
   open,
   onOpenChange,
   quoteId,
+  mode = "allocation",
 }: QuoteWarehouseModalProps) {
   const [options, setOptions] = useState<Awaited<ReturnType<typeof getQuoteWarehouseAllocationOptions>>>()
   const [attempt, setAttempt] = useState(0)
@@ -24,12 +26,12 @@ export function QuoteWarehouseModal({
   useEffect(() => {
     if (!open) return
     let active = true
-    void getQuoteWarehouseAllocationOptions(quoteId).then(
+    void getQuoteWarehouseAllocationOptions(quoteId, mode).then(
       (data) => { if (active) setOptions(data) },
       () => { if (active) setOptions(null) },
     )
     return () => { active = false }
-  }, [open, quoteId, attempt])
+  }, [open, quoteId, attempt, mode])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -39,11 +41,13 @@ export function QuoteWarehouseModal({
       >
         <DialogHeader className="pb-6 bg-gradient-to-r from-wristlink-navy via-wristlink-purple to-wristlink-cyan px-8 pt-6 rounded-t-lg relative">
           <DialogTitle className="text-2xl font-bold text-white">
-            Material packen & zuweisen – Auftrag #{quoteId}
+            {mode === "reservation" ? "Lagerreservierung prüfen" : "Material zuweisen"} · Auftrag #{quoteId}
           </DialogTitle>
-          <p className="text-sm text-white/80 mt-1">
-            Leuchtgruppen, Chargen und Basis-Station für diesen Konfigurator-Auftrag zuweisen
-          </p>
+          <DialogDescription className="text-white/80">
+            {mode === "reservation"
+              ? "Prüfe die vorgeschlagenen Gruppen und Chargen. Du kannst die Aufteilung vor der Reservierung ändern."
+              : "Leuchtgruppen, Chargen und Basisstation für diesen Auftrag zuweisen."}
+          </DialogDescription>
           <Button
             variant="ghost"
             size="icon"
@@ -58,6 +62,7 @@ export function QuoteWarehouseModal({
           {options ? (
             <QuoteWarehouseAllocationForm
               quoteId={quoteId}
+              mode={mode}
               {...options}
               onSuccess={() => onOpenChange(false)}
             />

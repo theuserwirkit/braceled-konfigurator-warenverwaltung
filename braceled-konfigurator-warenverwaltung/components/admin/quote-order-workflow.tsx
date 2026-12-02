@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import dynamic from "next/dynamic"
-import { Check, Circle, Clock, Minus, LockKeyhole } from "lucide-react"
+import { Check, Circle, Clock, Minus, LockKeyhole, X } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
@@ -13,25 +13,30 @@ import { QuoteInvoiceReview } from "@/components/admin/quote-invoice-review"
 import { QuotePaymentActions } from "@/components/admin/quote-payment-actions"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
 import { QuoteStockBooking } from "@/components/admin/quote-stock-booking"
+import { OfferDecision } from "@/components/admin/offer-decision"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { OrderProofStep, OrderShippingStep, OrderStepAction } from "@/components/admin/order-step-actions"
 import { advanceFulfillmentStep } from "@/lib/actions/fulfillment"
 import { updateOrderOperations } from "@/lib/actions/order-operations"
-import { ensureQuoteBooking } from "@/lib/actions/quote-booking"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
 import { getOrderWorkflow, ORDER_STEPS, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
+import { canRecordStaffOfferDecision } from "@/lib/konfigurator/angebot-annahme"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
-import type { InvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { grossCents, type InvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
+import { formatEur } from "@/lib/pricing/preis-engine"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatDateTime } from "@/lib/utils/date"
 import { cn } from "@/lib/utils"
 
 const QuotePackingPrintModal = dynamic(() => import("@/components/admin/quote-packing-print-modal").then((module) => module.QuotePackingPrintModal))
+const QuoteWarehouseModal = dynamic(() => import("@/components/admin/quote-warehouse-modal").then((module) => module.QuoteWarehouseModal))
 const OrderPackingChecklistUi = dynamic(() => import("@/components/admin/order-packing-checklist-ui").then((module) => module.OrderPackingChecklistUi))
 
 const STEP_STATUS = {
   done: { label: "Erledigt", Icon: Check, color: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
+  declined: { label: "Abgesagt", Icon: X, color: "bg-muted text-muted-foreground" },
   ready: { label: "Zu bearbeiten", Icon: Circle, color: "bg-primary/10 text-primary" },
   waiting: { label: "Wartet auf Kunden", Icon: Clock, color: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" },
   blocked: { label: "Ausstehend", Icon: LockKeyhole, color: "bg-muted text-muted-foreground" },
@@ -81,10 +86,11 @@ export function QuoteOrderWorkflow({
   const state = getOrderWorkflow(quote, {
     allocationComplete, invoiceSent: Boolean(invoiceReview?.sentAt), proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail,
   })
-  const defaultStep = ORDER_STEPS.find(([id]) => ["ready", "waiting"].includes(state[id]))?.[0] ?? "anfrage"
+  const defaultStep = state.annahme === "declined" ? "annahme" : ORDER_STEPS.find(([id]) => ["ready", "waiting"].includes(state[id]))?.[0] ?? "anfrage"
   const [selected, setSelected] = useState<OrderStep | undefined>(initialStep)
   const router = useRouter()
   const [packingOpen, setPackingOpen] = useState(false)
+  const [reservationOpen, setReservationOpen] = useState(false)
   const [printing, setPrinting] = useState(false)
   const [packingError, setPackingError] = useState("")
   const step = selected ?? defaultStep
@@ -94,9 +100,11 @@ export function QuoteOrderWorkflow({
   const editable = userCanAdmin && !closed
   const reached = (target: FulfillmentStatus) => reachedStatus(quote.fulfillment_status, target)
   const advance = (expectedStep: FulfillmentStatus) => advanceFulfillmentStep(quote.id, { expectedStep, sendMail: false })
-  const primaryBooking = warehousePanelProps.warehouseData.primaryBooking
+  const storedBooking = warehousePanelProps.warehouseData.primaryBooking
+  const primaryBooking = storedBooking?.status === "STORNIERT" ? null : storedBooking
   const tracking = operations?.shippingTracking ?? quote.tracking_number
   const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
+  const acceptedGross = getAcceptedGrossCents(quote.price_snapshot_json)
 
   function renderStep() {
     if (step === "anfrage") return <>
@@ -123,10 +131,12 @@ export function QuoteOrderWorkflow({
               <summary className="cursor-pointer text-sm font-medium">Materialzuordnung prüfen oder ändern</summary>
               <div className="mt-3"><QuoteWarehousePanel {...warehousePanelProps} embedded /></div>
             </details>}
-          </> : status !== "done" && (
+          </> : !closed && ["submitted", "approved", "payment_pending"].includes(quote.status) && (
             <>
               <p className="text-sm text-muted-foreground">Für diesen Entwurf fehlt eine Lagerreservierung.</p>
-              {editable && <OrderStepAction action={() => ensureQuoteBooking(quote.id)}>Lagerbestand reservieren</OrderStepAction>}
+              <div className="flex justify-end">
+                <Button type="button" onClick={() => setReservationOpen(true)}>Lagerreservierung prüfen</Button>
+              </div>
             </>
           )}
           {approvalHistory}
@@ -141,13 +151,29 @@ export function QuoteOrderWorkflow({
           </details>}
         </>
       case "annahme":
-        return <p className="text-sm">{quote.accepted_at
-          ? `${quote.config_json.modus === "kauf" ? "Kaufangebot" : "Mietangebot"}${quote.sevdesk_order_number ? ` ${quote.sevdesk_order_number}` : ""} angenommen am ${formatDateTime(quote.accepted_at)}.`
-          : "Der Kunde kann das Angebot auf seiner Angebotsseite annehmen."}</p>
+        if (status === "declined") return <>
+          <p className="text-sm font-medium">Absagegrund</p>
+          <p className="whitespace-pre-wrap break-words text-sm">{quote.rejection_reason}</p>
+        </>
+        if (quote.accepted_at) return <>
+          <p className="text-sm">
+            {quote.config_json.modus === "kauf" ? "Kaufangebot" : "Mietangebot"}
+            {quote.sevdesk_order_number && ` ${quote.sevdesk_order_number}`} angenommen am {formatDateTime(quote.accepted_at)}.
+          </p>
+          {acceptedGross !== null && <p className="text-sm">Vereinbarter Gesamtpreis brutto <strong>{formatEur(acceptedGross / 100)}</strong></p>}
+        </>
+        return <>
+          <p className="text-sm">
+            {quote.offer_payment_mode && "Der Kunde kann online annehmen. "}
+            Eine bereits erhaltene Zusage oder Absage kannst du hier erfassen.
+          </p>
+          {editable && canRecordStaffOfferDecision(quote) && <OfferDecision quoteId={quote.id}
+            offerGrossCents={grossCents(quote.price_snapshot_json.gesamt_brutto)} stripe={quote.offer_payment_mode === "stripe"} />}
+        </>
       case "rechnung":
         return quote.sevdesk_order_id
           ? <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id}
-              invoice={invoiceReview} editable={editable} recipient={leadEmail} />
+              invoice={invoiceReview} editable={editable} recipient={leadEmail} agreedPrice={acceptedGross !== null} />
           : <p className="text-sm">Für den Abruf fehlt das verknüpfte sevdesk-Angebot.</p>
       case "geldeingang":
         if (quote.status !== "paid") return editable
@@ -240,6 +266,7 @@ export function QuoteOrderWorkflow({
           <div key={step} className="space-y-4">{renderStep()}</div>
         </section>
       </CardContent>
+      {reservationOpen && <QuoteWarehouseModal quoteId={quote.id} open={reservationOpen} onOpenChange={setReservationOpen} mode="reservation" />}
       {packingOpen && <QuotePackingPrintModal quoteId={quote.id} quoteStatus={quote.status} canPrint
         allocationReady={allocationComplete} quote={quote} primaryBooking={primaryBooking} events={events}
         open={packingOpen} onOpenChange={setPackingOpen} showTrigger={false}

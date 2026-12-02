@@ -8,6 +8,7 @@ import {
   PRODUKT_ANZEIGE,
   STATION_OPTIONS,
 } from "@/lib/konfigurator/product-info"
+import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { getStripeChargeAmount } from "@/lib/pricing/display"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 
@@ -126,7 +127,7 @@ export async function createCheckoutSessionForQuote(
 ): Promise<{ sessionId: string; url: string }> {
   const stripe = getStripe()
   const price = quote.price_snapshot_json as { gesamt_netto?: number; gesamt_brutto?: number }
-  const amountCents = Math.round(getStripeChargeAmount({ gesamt_brutto: price.gesamt_brutto || 0 }) * 100)
+  const amountCents = getAcceptedGrossCents(quote.price_snapshot_json) ?? Math.round(getStripeChargeAmount({ gesamt_brutto: price.gesamt_brutto || 0 }) * 100)
 
   if (amountCents <= 0) {
     throw new Error("Ungültiger Betrag für Stripe")

@@ -11,11 +11,12 @@ import { Button } from "@/components/ui/button"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { Input } from "@/components/ui/input"
 
-export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient }: {
+export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agreedPrice = false }: {
   quoteId: number
   invoice: InvoiceReview | null
   editable: boolean
   recipient: string
+  agreedPrice?: boolean
 }) {
   const router = useRouter()
   const [pending, setPending] = useState(false)
@@ -75,7 +76,7 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient }: {
       {revision && invoice && offerGrossCents != null && invoiceGrossCents != null && (
         <>
           <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
-            <div><dt className="text-muted-foreground">Angebotssumme brutto</dt><dd className="font-medium">{formatEur(offerGrossCents / 100)}</dd></div>
+            <div><dt className="text-muted-foreground">{agreedPrice ? "Vereinbarter Gesamtpreis brutto" : "Angebotssumme brutto"}</dt><dd className="font-medium">{formatEur(offerGrossCents / 100)}</dd></div>
             <div><dt className="text-muted-foreground">Rechnungssumme brutto</dt><dd className="font-medium">{formatEur(invoiceGrossCents / 100)}</dd></div>
           </dl>
           <Button asChild variant="outline">

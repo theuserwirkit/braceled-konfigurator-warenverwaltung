@@ -34,13 +34,15 @@ import {
 import { modusAnzeige } from "@/lib/konfigurator/product-info"
 import type { BookingWithRelations } from "@/lib/types"
 import { formatDate } from "@/lib/utils/date"
+import { confirmQuoteReservation } from "@/lib/actions/quote-booking"
 import { getBookingTypeLabel } from "@/lib/utils/booking"
 import { Loader2, Package, Plus, Trash2 } from "lucide-react"
 
 type QuoteWarehouseAllocationFormProps = {
   quoteId: number
   requiredMenge: number
-  booking: BookingWithRelations
+  booking: BookingWithRelations | null
+  mode?: "allocation" | "reservation"
   bandBatchPools: BandBatchPool[]
   stationInfo: QuoteStationInfo | null
   availableBases: QuoteWarehouseBaseOption[]
@@ -59,6 +61,7 @@ export function QuoteWarehouseAllocationForm({
   quoteId,
   requiredMenge,
   booking,
+  mode = "allocation",
   bandBatchPools,
   stationInfo,
   availableBases,
@@ -69,7 +72,7 @@ export function QuoteWarehouseAllocationForm({
   const [loading, setLoading] = useState(false)
 
   const currentAllocations = useMemo(() => {
-    return booking.items
+    return (booking?.items ?? [])
       .filter((item) => item.group_id != null)
       .map((item) => ({
         groupId: item.group_id as number,
@@ -78,11 +81,11 @@ export function QuoteWarehouseAllocationForm({
         groupName: item.group?.name || "",
         batchCode: item.batch?.code || "",
       }))
-  }, [booking.items])
+  }, [booking])
 
   const [rows, setRows] = useState<BandAllocationLine[]>([])
 
-  const existingBaseItem = booking.items.find((item) => item.base_id != null)
+  const existingBaseItem = booking?.items.find((item) => item.base_id != null)
   const defaultBaseAnzahl =
     stationInfo?.station === "pro" ? Math.max(stationInfo.gruppen, 1) : 1
   const [baseId, setBaseId] = useState(
@@ -107,7 +110,8 @@ export function QuoteWarehouseAllocationForm({
 
   const assignedTotal = rows.reduce((sum, row) => sum + (Number(row.anzahl) || 0), 0)
   const sumOk = assignedTotal === requiredMenge
-  const needsBase = stationInfo != null
+  const reserving = mode === "reservation"
+  const needsBase = !reserving && stationInfo != null
   const selectedBase = availableBases.find((b) => String(b.id) === baseId)
 
   const applySuggestion = () => {
@@ -159,14 +163,14 @@ export function QuoteWarehouseAllocationForm({
 
     setLoading(true)
     try {
-      const bandResult = await saveQuoteBandAllocations(
-        quoteId,
-        rows.map((row) => ({
-          groupId: row.groupId,
-          batchId: row.batchId,
-          anzahl: Number(row.anzahl),
-        })),
-      )
+      const selection = rows.map((row) => ({
+        groupId: row.groupId,
+        batchId: row.batchId,
+        anzahl: Number(row.anzahl),
+      }))
+      const bandResult = reserving
+        ? await confirmQuoteReservation(quoteId, selection)
+        : await saveQuoteBandAllocations(quoteId, selection)
 
       if (!bandResult.success) {
         toast({
@@ -200,7 +204,7 @@ export function QuoteWarehouseAllocationForm({
 
       toast({
         title: "Gespeichert",
-        description: "Material-Zuweisung wurde für den Auftrag gespeichert.",
+        description: reserving ? "Die bestätigten Gruppen sind reserviert." : "Die Materialzuweisung wurde gespeichert.",
       })
       router.refresh()
       onSuccess()
@@ -223,21 +227,21 @@ export function QuoteWarehouseAllocationForm({
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-6 py-4">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 rounded-lg border bg-muted/30 p-4 text-sm">
-        <div>
+        {booking && <div>
           <span className="text-muted-foreground">Buchungstyp</span>
           <p className="font-medium">{getBookingTypeLabel(booking.booking_type)}</p>
-        </div>
+        </div>}
         <div>
           <span className="text-muted-foreground">Auftragsmenge</span>
           <p className="font-medium font-mono">{requiredMenge} Bänder</p>
         </div>
-        {booking.customer?.name && (
+        {booking?.customer?.name && (
           <div>
             <span className="text-muted-foreground">Kunde</span>
             <p className="font-medium">{booking.customer.name}</p>
           </div>
         )}
-        {booking.datum_ausgabe && (
+        {booking?.datum_ausgabe && (
           <div>
             <span className="text-muted-foreground">Zeitraum</span>
             <p className="font-medium">
@@ -536,7 +540,7 @@ export function QuoteWarehouseAllocationForm({
           className="min-w-[240px] h-12 bg-gradient-to-r from-wristlink-cyan to-wristlink-purple hover:from-wristlink-cyan/90 hover:to-wristlink-purple/90 text-white font-semibold shadow-lg hover:shadow-xl transition-all"
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {loading ? "Wird gespeichert…" : "Zuweisung speichern"}
+          {loading ? "Wird gespeichert …" : reserving ? "Reservierung bestätigen" : "Zuweisung speichern"}
         </Button>
       </div>
     </form>

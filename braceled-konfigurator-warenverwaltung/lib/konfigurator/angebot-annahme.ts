@@ -18,6 +18,13 @@ export function isOfferAwaitingAcceptance(
     !isOfferExpired({ expires_at: quote.expires_at ?? null })
 }
 
+export function canRecordStaffOfferDecision(
+  quote: Pick<QuoteRequest, "status" | "accepted_at" | "manual_offer_delivery">,
+): boolean {
+  return quote.status === "approved" && !quote.accepted_at &&
+    (!quote.manual_offer_delivery || quote.manual_offer_delivery === "email_sent")
+}
+
 export function canPayOnline(
   quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at">>,
 ): boolean {

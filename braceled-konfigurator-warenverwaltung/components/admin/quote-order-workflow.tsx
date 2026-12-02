@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
+import Link from "next/link"
 import dynamic from "next/dynamic"
 import { ArrowLeft, ArrowRight, Check, Loader2, Package, Printer } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -9,12 +10,15 @@ import { Button } from "@/components/ui/button"
 import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
 import { QuoteApprovalActions } from "@/components/admin/quote-approval-actions"
 import { QuotePaymentActions } from "@/components/admin/quote-payment-actions"
+import { QuoteInvoiceReview } from "@/components/admin/quote-invoice-review"
+import { QuoteStockBooking } from "@/components/admin/quote-stock-booking"
+import { requiresInvoiceReview, type InvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { formatDateTime } from "@/lib/utils/date"
 import { QuoteFulfillmentWorkflow } from "@/components/admin/quote-fulfillment-workflow"
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
 import {
   getOrderPipelinePhase,
-  getOrderPipelineProgressIndex,
   getOrderPipelineSteps,
   isOrderPipelineComplete,
   type OrderPipelineStepKey,
@@ -53,6 +57,8 @@ export function QuoteOrderWorkflow({
   warehousePanelProps,
   emailStepHref,
   offerReview,
+  approvalHistory,
+  invoiceReview,
 }: {
   /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
   quote: Omit<QuoteRequest, "public_token">
@@ -66,6 +72,8 @@ export function QuoteOrderWorkflow({
   warehousePanelProps: QuoteWarehousePanelProps
   emailStepHref?: string
   offerReview?: ReactNode
+  approvalHistory?: ReactNode
+  invoiceReview: InvoiceReview | null
 }) {
   const router = useRouter()
   const [openMaterial, setOpenMaterial] = useState(false)
@@ -75,17 +83,19 @@ export function QuoteOrderWorkflow({
   const isTerminalStatus = TERMINAL_STATUSES.includes(quote.status)
   const hasDruck = Boolean(quote.config_json?.druck)
   const hasEmailStep = Boolean(emailStepHref)
-  const steps = getOrderPipelineSteps(hasDruck, hasEmailStep)
+  const hasInvoiceStep = requiresInvoiceReview(quote) && (quote.status !== "paid" || Boolean(invoiceReview?.created))
+  const steps = getOrderPipelineSteps(hasDruck, hasEmailStep, hasInvoiceStep)
   const awaitingOfferDispatch = Boolean(offerReview && quote.manual_offer_delivery !== "email_sent")
-  const phase = awaitingOfferDispatch ? "freigabe" : getOrderPipelinePhase(quote, hasDruck, warehouseContext)
-  const currentIndex = (awaitingOfferDispatch ? 0 : getOrderPipelineProgressIndex(quote, hasDruck, warehouseContext)) + Number(hasEmailStep)
+  const awaitingPayment = quote.status === "approved" || quote.status === "payment_pending"
+  const stockPending = quote.status === "paid" && quote.config_json.modus === "kauf" && !quote.booking_id
+  const awaitingInvoice = hasInvoiceStep && awaitingPayment && !invoiceReview?.reviewedAt
+  const phase = awaitingOfferDispatch ? "freigabe"
+    : awaitingInvoice ? "rechnung" : getOrderPipelinePhase(quote, hasDruck, warehouseContext)
+  const currentIndex = phase ? Math.max(0, steps.findIndex((step) => step.key === phase)) : steps.length - 1
   const [viewIndex, setViewIndex] = useState(currentIndex)
   const complete = isOrderPipelineComplete(quote, hasDruck)
   const orderContext = buildOrderContext(quote)
-  const viewStep = steps[viewIndex]
-  const viewKey = viewStep?.key
   const isViewingCurrent = viewIndex === currentIndex
-  const isViewingPast = viewIndex < currentIndex
   const primaryBooking = warehousePanelProps.warehouseData.primaryBooking
 
   useEffect(() => {
@@ -99,6 +109,9 @@ export function QuoteOrderWorkflow({
       return
     }
     setViewIndex(index)
+    const section = document.getElementById(`auftrag-schritt-${steps[index]?.key}`)
+    section?.focus({ preventScroll: true })
+    section?.scrollIntoView({ block: "start" })
   }
 
   async function handleConfirmPrint() {
@@ -124,7 +137,7 @@ export function QuoteOrderWorkflow({
   }
 
   function handlePrimaryAction() {
-    if (!isViewingCurrent || !phase) return
+    if (!phase || stockPending) return
 
     if (phase === "material_zuweisen") {
       if (!warehouseContext.allocationComplete) {
@@ -164,7 +177,7 @@ export function QuoteOrderWorkflow({
 
   const showFooter = !complete || viewIndex > 0
   const showPrimary =
-    isViewingCurrent &&
+    !stockPending &&
     (userCanAdmin || phase === "material_zuweisen" || phase === "unterlagen_drucken") &&
     (isWarehousePhase || (quote.status === "paid" && phase && phase !== "freigabe" && phase !== "geldeingang"))
 
@@ -180,24 +193,30 @@ export function QuoteOrderWorkflow({
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground">
-            Keine weitere Abwicklung – Status:{" "}
+            Status der Auftragsabwicklung {" "}
             {STATUS_LABELS[quote.status] || quote.status}.
           </p>
+          {approvalHistory && <div className="mt-4">{approvalHistory}</div>}
+          {invoiceReview?.created && <div className="mt-4"><QuoteInvoiceReview quoteId={quote.id} invoice={invoiceReview} editable={false} /></div>}
         </CardContent>
       </Card>
     )
   }
 
-  function renderStepContent() {
-    if (!viewKey) return null
-    if (viewKey === "freigabe" && awaitingOfferDispatch) return offerReview
-    if (viewKey === "geldeingang" && offerReview && !userCanAdmin) return offerReview
-    if ((!userCanAdmin || (quote.manual_offer_delivery && quote.manual_offer_delivery !== "email_sent")) &&
-        (viewKey === "freigabe" || viewKey === "geldeingang")) {
-      return null
-    }
+  function renderStepContent(step: OrderPipelineStepKey, completed: boolean) {
+    if (step === "emailanfrage") return (
+      <Link href={emailStepHref!} className="text-sm text-primary underline">E-Mail-Anfrage öffnen</Link>
+    )
 
-    if (viewKey === "freigabe" && quote.status === "submitted") {
+    if (step === "freigabe") {
+      if (awaitingOfferDispatch) return offerReview
+      if (completed) return (
+        <div className="space-y-3">
+          {approvalHistory ?? <p className="text-sm text-muted-foreground">Angebot freigegeben.</p>}
+          {offerReview}
+        </div>
+      )
+      if (!userCanAdmin) return <p className="text-sm text-muted-foreground">Das Angebot wartet auf die Freigabe.</p>
       return (
         <QuoteApprovalActions
           quoteId={quote.id}
@@ -213,97 +232,69 @@ export function QuoteOrderWorkflow({
       )
     }
 
-    if (viewKey === "geldeingang") {
+    if (step === "rechnung") {
       return (
         <div className="space-y-4">
-          {offerReview}
-          <QuotePaymentActions
-            quoteId={quote.id}
-            status={quote.status}
-            stripePaymentLinkUrl={quote.stripe_payment_link_url}
-            offerPdfFilename={quote.offer_pdf_filename}
-            sevdeskConfigured={sevdeskConfigured}
-            sevdeskOrderNumber={quote.sevdesk_order_number}
-            embedded
-          />
-          {(quote.status === "approved" || quote.status === "payment_pending") && (
-            <QuoteApprovalActions
-              quoteId={quote.id}
-              status={quote.status}
-              source={quote.source}
-              stripeConfigured={stripeConfigured}
-              offerPdfFilename={quote.offer_pdf_filename}
-              sevdeskConfigured={sevdeskConfigured}
-              sevdeskOrderNumber={quote.sevdesk_order_number}
-              embedded
-            />
-          )}
+          <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id} invoice={invoiceReview}
+            editable={userCanAdmin && awaitingPayment && !quote.manual_offer_delivery} />
+          {awaitingInvoice && userCanAdmin && <QuoteApprovalActions quoteId={quote.id} status={quote.status}
+            source={quote.source} stripeConfigured={stripeConfigured} embedded />}
         </div>
       )
     }
 
-    if (viewKey === "material_zuweisen") {
-      return (
-        <div className="space-y-3">
-          <QuoteWarehousePanel {...warehousePanelProps} embedded variant="reference" />
+    if (step === "geldeingang") {
+      if (completed) return (
+        <div className="space-y-2 text-sm">
+          <p>Geldeingang bestätigt am {formatDateTime(quote.paid_at)}.</p>
+          {quote.payment_note && <p className="whitespace-pre-wrap">{quote.payment_note}</p>}
         </div>
       )
-    }
-
-    if (viewKey === "unterlagen_drucken") {
-      return (
-        <p className="text-sm text-muted-foreground">
-          {STEP_INTRO.unterlagen_drucken}
-          {isViewingPast && " (Schritt bereits erledigt.)"}
-        </p>
-      )
-    }
-
-    if (viewKey === "verpackt") {
+      if (!userCanAdmin) return <p className="text-sm text-muted-foreground">Der Geldeingang wartet auf Bestätigung.</p>
       return (
         <div className="space-y-4">
-          <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
-          {userCanAdmin && isViewingCurrent && leadEmail && (
-            <QuoteFulfillmentWorkflow
-              quote={quote}
-              leadEmail={leadEmail}
-              events={events}
-              blockMessage={warehouseBlockMessage}
-              embedded
-              hideAdvanceButtons
-            />
-          )}
+          <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={quote.stripe_payment_link_url} embedded />
+          <QuoteApprovalActions quoteId={quote.id} status={quote.status} source={quote.source}
+            stripeConfigured={stripeConfigured} embedded />
         </div>
       )
     }
 
-    if (
-      userCanAdmin && quote.status === "paid" &&
-      leadEmail &&
-      typeof viewKey === "string" &&
-      !["freigabe", "geldeingang", "material_zuweisen", "unterlagen_drucken"].includes(viewKey)
-    ) {
+    if (stockPending && step === phase) {
+      return <QuoteStockBooking quoteId={quote.id} canManage={userCanAdmin} />
+    }
+
+    if (completed) {
+      if (step === "material_zuweisen") return <QuoteWarehousePanel {...warehousePanelProps} embedded variant="reference" />
+      const event = events.find((entry) => entry.to_status === step)
       return (
-        <QuoteFulfillmentWorkflow
-          quote={quote}
-          leadEmail={leadEmail}
-          events={events}
-          blockMessage={warehouseBlockMessage}
-          embedded
-          hideAdvanceButtons={isViewingCurrent}
-        />
+        <div className="space-y-2 text-sm text-muted-foreground">
+          <p>{event ? `Abgeschlossen am ${formatDateTime(event.created_at)}.` : "Schritt abgeschlossen."}</p>
+          {event?.comment && <p className="whitespace-pre-wrap">{event.comment}</p>}
+        </div>
       )
     }
 
-    if (complete) {
-      return <p className="text-sm text-muted-foreground">Alle Schritte abgeschlossen.</p>
-    }
+    if (step === "material_zuweisen") return <QuoteWarehousePanel {...warehousePanelProps} embedded variant="reference" />
+    if (step === "unterlagen_drucken") return <p className="text-sm text-muted-foreground">{STEP_INTRO.unterlagen_drucken}</p>
+    const fulfillment = userCanAdmin && quote.status === "paid" && leadEmail && !complete ? (
+      <QuoteFulfillmentWorkflow
+        quote={quote}
+        leadEmail={leadEmail}
+        events={events}
+        blockMessage={warehouseBlockMessage}
+        embedded
+        hideAdvanceButtons
+      />
+    ) : null
 
-    return (
-      <p className="text-sm text-muted-foreground">
-        {STEP_INTRO[viewKey as OrderPipelineStepKey] ?? "Schritt ausstehend."}
-      </p>
+    if (step === "verpackt") return (
+      <div className="space-y-4">
+        <OrderPackingChecklistUi quote={quote} primaryBooking={primaryBooking} events={events} />
+        {fulfillment}
+      </div>
     )
+    return fulfillment ?? <p className="text-sm text-muted-foreground">{complete ? "Alle Schritte abgeschlossen." : "Schritt in Bearbeitung."}</p>
   }
 
   return (
@@ -365,64 +356,75 @@ export function QuoteOrderWorkflow({
                     type="button"
                     variant="secondary"
                     className="w-full sm:w-auto"
-                    onClick={() => setViewIndex(currentIndex)}
+                    onClick={() => selectStep(currentIndex)}
                   >
                     Zum aktuellen Schritt
                     <ArrowRight className="h-4 w-4" />
                   </Button>
                 )}
 
-                {isViewingCurrent && phase === "unterlagen_drucken" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="w-full sm:w-auto"
-                    disabled={!warehousePanelProps.canPrint}
-                    onClick={() => setOpenPrint(true)}
-                  >
-                    <Printer className="h-4 w-4" />
-                    Lagerunterlagen öffnen
-                  </Button>
-                )}
-
-                {isViewingCurrent && showPrimary && (
-                  <Button
-                    type="button"
-                    className="w-full gap-2 sm:w-auto"
-                    disabled={
-                      actionPending ||
-                      (phase === "material_zuweisen" && !primaryBooking) ||
-                      (phase === "unterlagen_drucken" && !warehousePanelProps.allocationReady)
-                    }
-                    onClick={handlePrimaryAction}
-                  >
-                    {actionPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : phase === "material_zuweisen" && !warehouseContext.allocationComplete ? (
-                      <Package className="h-4 w-4" />
-                    ) : (
-                      <Check className="h-4 w-4" />
-                    )}
-                    {primaryLabel()}
-                  </Button>
-                )}
               </div>
             </div>
           )}
         </CardHeader>
 
-        <CardContent className="space-y-4 border-t pt-6">
-          {viewStep && (
-            <div className="space-y-1">
-              <h3 className="text-lg font-semibold">{viewStep.label}</h3>
-              {STEP_INTRO[viewKey as OrderPipelineStepKey] && viewKey !== "unterlagen_drucken" && (
-                <p className="text-sm text-muted-foreground">
-                  {STEP_INTRO[viewKey as OrderPipelineStepKey]}
-                </p>
-              )}
-            </div>
-          )}
-          {renderStepContent()}
+        <CardContent className="divide-y border-t">
+          {steps.map((step, index) => {
+            const active = index === currentIndex && !complete
+            const completed = index < currentIndex || complete
+            return (
+              <section key={step.key} id={`auftrag-schritt-${step.key}`} tabIndex={-1}
+                aria-labelledby={`auftrag-titel-${step.key}`} className="scroll-mt-4 space-y-3 py-5 outline-none">
+                <h3 id={`auftrag-titel-${step.key}`} className="text-lg font-semibold">{step.label}</h3>
+                {active && STEP_INTRO[step.key] && step.key !== "unterlagen_drucken" && (
+                  <p className="text-sm text-muted-foreground">{STEP_INTRO[step.key]}</p>
+                )}
+                {active || completed ? renderStepContent(step.key, completed) : (
+                  <p className="text-sm text-muted-foreground">
+                    {step.key === "geldeingang" && awaitingInvoice ? "Wartet auf die Rechnungsprüfung." : "Noch ausstehend."}
+                  </p>
+                )}
+                {active && (showPrimary || phase === "unterlagen_drucken") && (
+                  <div className="flex flex-wrap gap-2">
+                    {phase === "unterlagen_drucken" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full sm:w-auto"
+                        disabled={!warehousePanelProps.canPrint}
+                        onClick={() => setOpenPrint(true)}
+                      >
+                        <Printer className="h-4 w-4" />
+                        Lagerunterlagen öffnen
+                      </Button>
+                    )}
+
+                    {showPrimary && (
+                      <Button
+                        type="button"
+                        className="w-full gap-2 sm:w-auto"
+                        disabled={
+                          actionPending ||
+                          (phase === "material_zuweisen" && !primaryBooking) ||
+                          (phase === "unterlagen_drucken" && !warehousePanelProps.allocationReady)
+                        }
+                        onClick={handlePrimaryAction}
+                      >
+                        {actionPending ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : phase === "material_zuweisen" && !warehouseContext.allocationComplete ? (
+                          <Package className="h-4 w-4" />
+                        ) : (
+                          <Check className="h-4 w-4" />
+                        )}
+                        {primaryLabel()}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )
+          })}
         </CardContent>
       </Card>
     </>

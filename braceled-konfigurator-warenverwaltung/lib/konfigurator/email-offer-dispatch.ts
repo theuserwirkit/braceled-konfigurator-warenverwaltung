@@ -14,6 +14,7 @@ import { emailOfferDraftIsStale, ensureManualOfferHold, getManualOfferConfigurat
 import { markSevdeskOfferAsEmailed } from "./sevdesk-offer"
 import { isStripeConfigured } from "./stripe"
 import type { OfferPaymentMode, QuoteRequest } from "./types"
+import { orderEmailMessageSchema } from "./order-email"
 
 export const MAX_DISPATCH_BODY_LENGTH = 20000
 
@@ -33,7 +34,7 @@ type DispatchResult = {
   dispatchPreview?: DispatchPreview
   previewChanged?: boolean
 }
-type DispatchRequest = { kind: "preview" } | { kind: "send"; previewId?: string; body?: string }
+type DispatchRequest = { kind: "preview" } | { kind: "send"; previewId?: string; body?: string; subject?: string }
 type DispatchMessage = Pick<DispatchPreview, "subject" | "body">
 
 type DispatchOffer = {
@@ -71,7 +72,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
   const rows = await sql`
     SELECT qr.id, qr.public_token, qr.config_json, qr.price_snapshot_json, qr.status, qr.source, qr.booking_id,
       qr.sevdesk_order_id, qr.sevdesk_order_number, qr.offer_pdf_filename, qr.offer_payment_mode, qr.expires_at,
-      qr.manual_submission_id, qr.email_dispatch_key, qr.email_dispatch_started_at, qr.email_dispatch_message,
+      qr.manual_submission_id, qr.email_dispatch_key, qr.email_dispatch_started_at, qr.email_dispatch_message, qr.offer_pdf_changed_at,
       qr.offer_email_sent_at, qr.sevdesk_sent_at, l.email AS lead_email
     FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
     WHERE qr.external_ref = ${reference} AND qr.id = ANY(${ids}::int[]) AND qr.archived_at IS NULL
@@ -154,6 +155,9 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
       reference, ids, recipient, message, reserved, previewAttachments,
       offers.map(({ orderId, paymentMode }) => ({ orderId, paymentMode })),
     ]))
+    if (rows.some(({ offer_pdf_changed_at }) => Boolean(offer_pdf_changed_at))) {
+      hash.update(JSON.stringify(rows.map(({ offer_pdf_changed_at }) => asIsoString(offer_pdf_changed_at))))
+    }
     for (const { content } of attachments) hash.update(createHash("sha256").update(content).digest())
     const id = hash.digest("hex")
     if (request.kind === "preview") {
@@ -169,10 +173,9 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
         error: "Das Angebot oder die Mailvorschau hat sich geändert. Bitte öffne die Vorschau erneut.",
       }
     }
-    const body = reserved ? message.body : request.body
-    if (!body?.trim() || body.length > MAX_DISPATCH_BODY_LENGTH) {
-      return { success: false, error: "Bitte prüfe den Mailtext." }
-    }
+    const edited = orderEmailMessageSchema.safeParse(reserved ? message : { subject: request.subject ?? message.subject, body: request.body })
+    if (!edited.success) return { success: false, error: "Bitte prüfe Betreff und Mailtext." }
+    const { subject, body } = edited.data
     const configurationError = getManualOfferConfigurationError("send")
     if (configurationError) return { success: false, error: configurationError }
 
@@ -197,7 +200,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
           offer_payment_mode = COALESCE(offer_payment_mode, ${isStripeConfigured() ? "stripe" : "manual"}),
           accepted_at = NULL, accepted_ip = NULL, stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL,
           email_dispatch_key = ${key}, email_dispatch_started_at = NOW(),
-          email_dispatch_message = ${JSON.stringify({ subject: message.subject, body })}::jsonb,
+          email_dispatch_message = ${JSON.stringify({ subject, body })}::jsonb,
           updated_at = NOW()
         WHERE id IN (SELECT id FROM candidates) AND (SELECT COUNT(*) FROM candidates) = ${ids.length}
         RETURNING id
@@ -207,7 +210,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
 
     const result = await sendTemplatedEmail({
       email: recipient,
-      subject: message.subject,
+      subject,
       text: body,
       attachments,
       idempotencyKey: key,

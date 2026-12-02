@@ -76,10 +76,13 @@ import { toSafeErrorMessage } from "@/lib/safe-error"
 import { asIsoString } from "@/lib/utils/date"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { markSevdeskOfferAsEmailed } from "@/lib/konfigurator/sevdesk-offer"
+import { requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
+import type { OrderEmailMessage } from "@/lib/konfigurator/order-email"
 export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
   const {
     offer_pdf_data: _pdf, offer_pdf_mime_type: _mime,
-    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at,
+    manual_submission_id, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at, offer_pdf_changed_at,
     email_dispatch_message: _dispatchMessage, ...safeRow
   } = row
   return {
@@ -115,7 +118,7 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
         : row.offer_payment_mode && ["submitted", "approved"].includes(String(row.status))
           ? row.offer_pdf_filename && row.sevdesk_order_id
             ? "draft_ready"
-            : offer_draft_rejected_at && row.sevdesk_order_id ? "draft_rejected" : "pending"
+            : offer_draft_rejected_at && !offer_pdf_changed_at && row.sevdesk_order_id ? "draft_rejected" : "pending"
           : undefined
       : undefined,
     config_json: typeof row.config_json === "string" ? JSON.parse(row.config_json) : row.config_json,
@@ -393,7 +396,7 @@ export async function getQuoteByIdInternal(id: number, lockQuery?: TxQuery): Pro
       qr.offer_payment_mode, qr.accepted_at, qr.accepted_ip, qr.paid_at, qr.expires_at, qr.cancelled_at,
       qr.fulfillment_status, qr.tracking_number, qr.versand_dienstleister, qr.payment_method, qr.payment_note,
       qr.return_booking_id, qr.offer_pdf_filename, qr.sevdesk_order_id, qr.sevdesk_order_number,
-      qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at,
+      qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at, qr.offer_pdf_changed_at,
       qr.packing_docs_printed_at, qr.archived_at, qr.druckkosten_netto, qr.created_at, qr.updated_at,
       l.email AS lead_email
     FROM quote_requests qr
@@ -533,6 +536,7 @@ export async function sendApprovalCustomerEmail(params: {
   quote: QuoteRequest
   paymentMode: OfferPaymentMode
   idempotencyKey?: string
+  message?: OrderEmailMessage
 }) {
   const pdf = await getQuoteOfferPdfForEmail(params.quoteId)
   if (params.idempotencyKey && !pdf) {
@@ -544,6 +548,7 @@ export async function sendApprovalCustomerEmail(params: {
     paymentMode: params.paymentMode,
     attachments: pdf ? [{ filename: pdf.filename, content: pdf.data }] : undefined,
     idempotencyKey: params.idempotencyKey,
+    message: params.message,
   })
 }
 
@@ -553,6 +558,9 @@ function scheduleApprovalCustomerEmail(params: Parameters<typeof sendApprovalCus
       const mailResult = await sendApprovalCustomerEmail(params)
       if (!mailResult.success) {
         console.error("Approval email failed:", mailResult.error)
+      } else {
+        await getDb()`UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = ${params.message ? JSON.stringify(params.message) : null}
+          WHERE id = ${params.quoteId}`
       }
     } catch (e) {
       console.error("Approval email failed:", e)
@@ -589,7 +597,7 @@ export async function revalidateAvailability(quote: QuoteRequest): Promise<strin
   return null
 }
 
-async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, paymentMode: OfferPaymentMode) {
+async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, paymentMode: OfferPaymentMode, message?: OrderEmailMessage) {
   const orderId = quote.sevdesk_order_id
   if (!orderId || !quote.offer_pdf_filename) {
     return { success: false, error: "Das sevDesk-Angebots-PDF muss vor der Freigabe fertig sein." }
@@ -612,9 +620,10 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
         quoteId: quote.id, email, paymentMode,
         quote: { ...quote, status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
         idempotencyKey: `braceled-forwarded-offer/${quote.id}/${orderId}`,
+        message,
       })
       if (!mail.success) throw new Error("Angebotsmail konnte nicht versendet werden.")
-      await query("UPDATE quote_requests SET offer_email_sent_at = NOW() WHERE id = $1", [quote.id])
+      await query("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1", [quote.id, message ? JSON.stringify(message) : null])
       return true
     })
     if (!approved) return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
@@ -638,7 +647,7 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
 
 export async function approveQuoteRequest(
   quoteId: number,
-  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean; offerExpiresAt?: string },
+  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean; offerExpiresAt?: string; message?: OrderEmailMessage },
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const quote = await getQuoteByIdInternal(quoteId)
@@ -660,7 +669,7 @@ export async function approveQuoteRequest(
 
     if (quote.source === "n8n_email" && isForwardedEmailReference(quote.external_ref)) {
       const paymentMode = !options?.skipStripe && isStripeConfigured() ? "stripe" : "manual"
-      return approveForwardedEmailOffer(quote, lead.email, paymentMode)
+      return approveForwardedEmailOffer(quote, lead.email, paymentMode, options?.message)
     }
 
     if (quote.source === "n8n_email") {
@@ -713,6 +722,7 @@ export async function approveQuoteRequest(
         expires_at: expiresAt,
       },
       paymentMode,
+      message: options?.message,
     })
 
     revalidatePath("/warenverwaltung/auftraege")
@@ -1019,8 +1029,11 @@ export async function finalizeQuoteAsPaid(
     paymentNote?: string
     stripeEventId?: string
     sendMail?: boolean
+    message?: OrderEmailMessage
+    allowMissingSaleStock?: boolean
+    requireReviewedInvoice?: boolean
   },
-): Promise<{ success: boolean; error?: string; alreadyProcessed?: boolean }> {
+): Promise<{ success: boolean; error?: string; alreadyProcessed?: boolean; stockUnavailable?: boolean }> {
   // Ablaufjob und Zahlung sperren dieselbe Auftragszeile. Buchung, Zahlung und
   // Fulfillment-Eintrag werden gemeinsam geschrieben, bevor die Sperre frei wird.
   const settlement = await withInteractiveTransaction(async (query) => {
@@ -1029,6 +1042,9 @@ export async function finalizeQuoteAsPaid(
     if (quote.status === "paid") return { success: true, alreadyProcessed: true } as const
     if (quote.status !== "payment_pending" && quote.status !== "approved") {
       return { success: false, error: `Status ${quote.status} kann nicht als bezahlt markiert werden` } as const
+    }
+    if (options.requireReviewedInvoice && requiresInvoiceReview(quote) && !(await getOrderInvoiceReview(quote, query))?.reviewedAt) {
+      return { success: false, error: "Bitte zuerst die sevdesk-Rechnung abrufen und die Rechnungsprüfung bestätigen." } as const
     }
 
     const lead = await getLeadById(quote.lead_id)
@@ -1043,7 +1059,9 @@ export async function finalizeQuoteAsPaid(
       query,
     })
 
-    if (!bookingResult.success) {
+    const stockPending = !bookingResult.success && bookingResult.stockUnavailable === true &&
+      options.allowMissingSaleStock === true && options.paymentMethod !== "stripe"
+    if (!bookingResult.success && !stockPending) {
       console.error(`Booking finalization failed for quote #${quoteId}:`, bookingResult.error)
       await query(`
         UPDATE quote_requests SET
@@ -1053,16 +1071,20 @@ export async function finalizeQuoteAsPaid(
       `, [quoteId, `[System] Buchung fehlgeschlagen: ${bookingResult.error}`])
       return {
         success: false,
-        error: `Buchung fehlgeschlagen, Status bleibt ${quote.status} (Retry über "Als bezahlt markieren" möglich): ${bookingResult.error}`,
+        error: bookingResult.error ?? "Die Lagerbuchung ist fehlgeschlagen.",
+        stockUnavailable: bookingResult.stockUnavailable,
       } as const
     }
 
     await query(`
       UPDATE quote_requests SET
         status = 'paid', paid_at = NOW(), payment_method = $2, payment_note = $3,
-        stripe_event_id = $4, fulfillment_status = 'angenommen', updated_at = NOW()
+        stripe_event_id = $4, fulfillment_status = $5::text, updated_at = NOW(),
+        notes = CASE WHEN $5::text IS NULL THEN COALESCE(notes || E'\n', '') || 'Geldeingang bestätigt, Verkaufsbuchung offen.' ELSE notes END
       WHERE id = $1
-    `, [quoteId, options.paymentMethod, options.paymentNote?.trim() || null, options.stripeEventId || null])
+    `, [quoteId, options.paymentMethod, options.paymentNote?.trim() || null, options.stripeEventId || null, stockPending ? null : "angenommen"])
+
+    if (stockPending) return { success: true, lead, fulfillmentEventId: undefined, stockPending } as const
 
     const insertedEvent = await query(`
       INSERT INTO quote_fulfillment_events (
@@ -1070,11 +1092,11 @@ export async function finalizeQuoteAsPaid(
       ) VALUES ($1, NULL, 'angenommen', 'Zahlung eingegangen', false, NULL, $2)
       RETURNING id
     `, [quoteId, options.paymentMethod === "stripe" ? "stripe" : "admin"])
-    return { success: true, lead, fulfillmentEventId: insertedEvent[0]?.id as number | undefined } as const
+    return { success: true, lead, fulfillmentEventId: insertedEvent[0]?.id as number | undefined, stockPending } as const
   })
 
   if (!("lead" in settlement)) return settlement
-  const { lead, fulfillmentEventId } = settlement
+  const { lead, fulfillmentEventId, stockPending } = settlement
   revalidateBookingPaths()
 
   const sql = getDb()
@@ -1090,6 +1112,8 @@ export async function finalizeQuoteAsPaid(
         email: lead.email,
         quote: paidQuote,
         paymentNote: options.paymentNote,
+        message: options.message,
+        stockPending,
         attachments: pdf ? [{ filename: pdf.filename, content: pdf.data }] : undefined,
       })
       mailSent = mailResult.success
@@ -1105,7 +1129,7 @@ export async function finalizeQuoteAsPaid(
     await sql`
       UPDATE quote_fulfillment_events SET
         mail_sent = true,
-        mail_subject = 'Zahlung eingegangen'
+        mail_subject = ${options.message?.subject ?? "Zahlung eingegangen"}
       WHERE id = ${fulfillmentEventId}
     `
   }
@@ -1113,5 +1137,31 @@ export async function finalizeQuoteAsPaid(
   revalidatePath("/warenverwaltung/auftraege")
   revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
   return { success: true }
+}
+
+export async function finalizeOutstandingSaleBooking(quoteId: number) {
+  const result = await withInteractiveTransaction(async (query) => {
+    const quote = await getQuoteByIdInternal(quoteId, query)
+    if (!quote || quote.archived_at || quote.status !== "paid" || quote.config_json.modus !== "kauf") {
+      return { success: false, error: "Für diesen Auftrag ist keine offene Verkaufsbuchung vorhanden." }
+    }
+    if (quote.booking_id) return { success: true }
+    const lead = await getLeadById(quote.lead_id)
+    const booking = await finalizeQuoteBookingOnPayment(quoteId, { ...quote, fulfillment_status: "angenommen" }, {
+      query, leadEmail: lead?.email, leadName: lead?.name, leadFirma: lead?.firma,
+    })
+    if (!booking.success || !booking.bookingId) return { success: false, error: booking.error ?? "Verkaufsbuchung fehlgeschlagen." }
+    await query("UPDATE quote_requests SET fulfillment_status = 'angenommen', updated_at = NOW() WHERE id = $1", [quoteId])
+    await query(`
+      INSERT INTO quote_fulfillment_events (quote_id, from_status, to_status, comment, mail_sent, created_by)
+      VALUES ($1, NULL, 'angenommen', 'Verkaufsbuchung nach Geldeingang zugeordnet', false, 'admin')
+    `, [quoteId])
+    return { success: true }
+  })
+  if (result.success) {
+    revalidateBookingPaths()
+    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+  }
+  return result
 }
 

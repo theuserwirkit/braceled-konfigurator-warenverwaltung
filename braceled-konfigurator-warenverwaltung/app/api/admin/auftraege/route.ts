@@ -7,7 +7,8 @@ import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { dispatchEmailOffers, MAX_DISPATCH_BODY_LENGTH } from "@/lib/konfigurator/email-offer-dispatch"
 import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
 import { emailFingerprintPattern } from "@/lib/konfigurator/email-offer-reference"
-import { acceptEmailOfferData, manualSubmissionSchema, processManualOffer } from "@/lib/konfigurator/manual-offer"
+import { orderEmailMessageSchema } from "@/lib/konfigurator/order-email"
+import { acceptEmailOfferData, manualSubmissionSchema, processEmailOfferPdf, processManualOffer } from "@/lib/konfigurator/manual-offer"
 
 export const maxDuration = 180
 
@@ -16,11 +17,11 @@ const quoteIds = z.array(z.number().int().positive().max(2147483647)).min(1).max
 const existingOfferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("prepare"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("preview"), quoteId: z.number().int().positive(), reviewed: z.literal(true) }),
-  z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), previewId: z.string().regex(/^[a-f0-9]{64}$/) }),
+  z.object({ action: z.literal("send"), quoteId: z.number().int().positive(), previewId: z.string().regex(/^[a-f0-9]{64}$/), message: orderEmailMessageSchema.optional() }),
   z.object({ action: z.literal("reject"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("reimport"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("sync"), quoteId: z.number().int().positive() }),
-  z.object({ action: z.literal("refresh_pdf"), quoteId: z.number().int().positive() }),
+  z.object({ action: z.enum(["delete_pdf", "refresh_pdf"]), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("accept_email_data"), emailFingerprint: fingerprint, data: z.unknown() }),
   z.object({
     action: z.literal("prepare_email_offers"), emailFingerprint: fingerprint, revision: z.uuid(),
@@ -33,6 +34,7 @@ const existingOfferSchema = z.discriminatedUnion("action", [
     action: z.literal("dispatch_email_offers"), emailFingerprint: fingerprint,
     quoteIds, previewId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     body: z.string().max(MAX_DISPATCH_BODY_LENGTH).optional(),
+    subject: z.string().max(300).optional(),
   }),
 ])
 
@@ -69,7 +71,7 @@ export async function POST(request: Request) {
       return Response.json({ success: false, error: "Bitte bestätige zuerst die Angebotsprüfung." }, { status: 422 })
     }
     const action = existing.data
-    if (action?.action === "refresh_pdf" && !(await canAdmin(user))) {
+    if ((action?.action === "refresh_pdf" || action?.action === "delete_pdf") && !(await canAdmin(user))) {
       return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })
     }
     let result
@@ -83,18 +85,21 @@ export async function POST(request: Request) {
         })
       case "dispatch_email_offers":
         result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds, {
-          kind: "send", previewId: action.previewId, body: action.body,
+          kind: "send", previewId: action.previewId, body: action.body, subject: action.subject,
         })
         break
       case "preview_email_offers":
         result = await dispatchEmailOffers(action.emailFingerprint, action.quoteIds, { kind: "preview" })
+        break
+      case "delete_pdf":
+        result = await processEmailOfferPdf(action.quoteId, action.action)
         break
       case "refresh_pdf":
       case "prepare":
       case "reimport":
         return await acceptPreparation({ kind: "manual_action", quoteId: action.quoteId, action: action.action })
       case "send":
-        result = await processManualOffer(action.quoteId, action.action, action.previewId)
+        result = await processManualOffer(action.quoteId, action.action, action.previewId, action.message)
         break
       case "preview":
       case "reject":

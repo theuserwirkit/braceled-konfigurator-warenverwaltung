@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db"
+import { getDb, type TxQuery } from "@/lib/db"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
 
@@ -109,22 +109,21 @@ export async function ensureInitialQuoteVersion(input: {
 }
 
 /** Kopiert aktuelles Anfrage-PDF auf die höchste existierende Version. No-op wenn kein PDF. */
-export async function snapshotOfferPdfOntoLatestVersion(quoteRequestId: number): Promise<void> {
-  const sql = getDb()
-  await sql`
+export async function snapshotOfferPdfOntoLatestVersion(quoteRequestId: number, query: TxQuery = getDb().query): Promise<void> {
+  await query(`
     UPDATE quote_request_versions AS v
     SET
       offer_pdf_filename = q.offer_pdf_filename,
       offer_pdf_data = q.offer_pdf_data,
       offer_pdf_mime_type = q.offer_pdf_mime_type
     FROM quote_requests AS q
-    WHERE q.id = ${quoteRequestId}
+    WHERE q.id = $1
       AND v.quote_request_id = q.id
       AND v.version_number = (
         SELECT MAX(version_number) FROM quote_request_versions WHERE quote_request_id = ${quoteRequestId}
       )
       AND q.offer_pdf_data IS NOT NULL
-  `
+  `, [quoteRequestId])
 }
 
 export async function getOfferPdfByPublicToken(publicToken: string): Promise<{

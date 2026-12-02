@@ -16,6 +16,8 @@ import { REJECTION_REASONS, getRejectionMessage, type RejectionReasonId } from "
 import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
+import type { OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import { QuoteOfferPdfUpload } from "@/components/admin/quote-offer-pdf-upload"
 
 export function QuoteApprovalActions({
@@ -47,11 +49,13 @@ export function QuoteApprovalActions({
   )
   const [error, setError] = useState<string | null>(null)
   const [approvePreview, setApprovePreview] = useState<{ subject: string; body: string } | null>(null)
+  const [approvalDraft, setApprovalDraft] = useState<OrderEmailMessage | null>(null)
   const [rejectPreview, setRejectPreview] = useState<{ subject: string; body: string } | null>(null)
 
   const skipStripe = paymentMode === "manual"
   const isLegacyEmail = source === "n8n_email" && !forwardedEmail
   const needsImportPdf = forwardedEmail && (!offerPdfFilename || !sevdeskOrderNumber)
+  const approvalMessage = approvalDraft ?? approvePreview
 
   const loadPreviews = useCallback(async () => {
     if (status !== "submitted") return
@@ -85,6 +89,7 @@ export function QuoteApprovalActions({
     try {
       const result = await adminApproveQuote(quoteId, {
         skipStripe: source === "konfigurator" || forwardedEmail ? skipStripe : undefined,
+        message: !isLegacyEmail ? approvalMessage ?? undefined : undefined,
       })
       if (!result.success) {
         setError(result.error || "Fehler")
@@ -172,7 +177,11 @@ export function QuoteApprovalActions({
               <Label>Zahlungsart nach Annahme</Label>
               <Select
                 value={paymentMode}
-                onValueChange={(v: "stripe" | "manual") => setPaymentMode(v)}
+                onValueChange={(v: "stripe" | "manual") => {
+                  setPaymentMode(v)
+                  setApprovePreview(null)
+                  setApprovalDraft(null)
+                }}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -219,13 +228,9 @@ export function QuoteApprovalActions({
           {needsImportPdf && (
             <p className="text-sm text-muted-foreground">Das sevDesk-PDF muss vor der Freigabe fertig sein.</p>
           )}
-          {approvePreview && (
-            <div className="space-y-2">
-              <Label>Vorschau Kunden-Mail</Label>
-              <QuoteEmailPreview subject={approvePreview.subject} body={approvePreview.body} />
-            </div>
-          )}
-          <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf} className="w-full sm:w-auto">
+          {approvalMessage && <QuoteEmailEditor value={approvalMessage} onChange={setApprovalDraft} disabled={loading !== null} />}
+          <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf ||
+            (!isLegacyEmail && (!approvalMessage?.subject.trim() || !approvalMessage.body.trim()))} className="w-full sm:w-auto">
             {loading === "approve" ? <Loader2 className="h-4 w-4 animate-spin" /> : approveLabel}
           </Button>
         </CardContent>

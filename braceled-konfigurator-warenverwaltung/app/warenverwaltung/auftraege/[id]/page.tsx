@@ -1,4 +1,5 @@
 import Link from "next/link"
+import { Suspense } from "react"
 import { notFound, redirect } from "next/navigation"
 import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { getQuoteById, getQuoteRequestStats } from "@/lib/actions/quotes"
@@ -6,6 +7,7 @@ import { listFulfillmentEvents } from "@/lib/actions/fulfillment"
 import { getQuoteAllocationReadiness, getQuoteWarehouseSummary } from "@/lib/konfigurator/warehouse-summary"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
+import { buildOfferHeader, readSevdeskOfferHeader } from "@/lib/konfigurator/sevdesk-offer"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,8 +22,26 @@ import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
 import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
 import { ManualOfferReview } from "@/components/admin/manual-quote-form"
+import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
+import { getDb } from "@/lib/db"
+import { formatDateTime } from "@/lib/utils/date"
 
 export const dynamic = "force-dynamic"
+
+async function SevdeskOfferTitle({ orderId, fallback }: { orderId: string; fallback: string }) {
+  const title = await readSevdeskOfferHeader(orderId).catch(() => null)
+  return title ?? fallback
+}
+
+function offerTitle(orderId: string | null | undefined, fallback: string) {
+  return orderId ? (
+    <Suspense fallback={fallback}>
+      <SevdeskOfferTitle orderId={orderId} fallback={fallback} />
+    </Suspense>
+  ) : fallback
+}
 
 export default async function AuftragDetailPage({
   params,
@@ -45,13 +65,15 @@ export default async function AuftragDetailPage({
 
   const config = quote.config_json ?? ({} as NonNullable<typeof quote.config_json>)
 
-  const [events, warehouseData, versions, emailIntake] = await Promise.all([
+  const [events, warehouseData, versions, emailIntake, invoiceReview, approvalMail] = await Promise.all([
     userCanAdmin && ["paid", "approved", "payment_pending", "submitted"].includes(quote.status)
       ? listFulfillmentEvents(quoteId).catch(() => [])
       : [],
     getQuoteWarehouseSummary(quote),
     listQuoteVersions(quote.id),
     emailFingerprint ? getEmailOfferIntake(emailFingerprint) : null,
+    requiresInvoiceReview(quote) ? getOrderInvoiceReview(quote) : null,
+    userCanAdmin && quote.approved_at ? getDb()`SELECT offer_email_sent_at, email_dispatch_message FROM quote_requests WHERE id = ${quote.id}`.then(([row]) => row) : null,
   ])
   const { baseComplete, bandComplete } = getQuoteAllocationReadiness(quote, warehouseData.primaryBooking)
   const allocationComplete = quote.status === "paid" && baseComplete && bandComplete
@@ -73,23 +95,48 @@ export default async function AuftragDetailPage({
     ? `${EMAIL_OFFER_INBOX}/${emailFingerprint}?auftrag=${quote.id}`
     : undefined
   const linkedOffer = emailIntake?.offers.find((offer) => offer.id === quote.id)
+  const additionalOffer = linkedOffer && !linkedOffer.email_dispatch_key ? emailIntake?.offers.find((candidate) =>
+    candidate.modus !== linkedOffer.modus && candidate.can_manage_pdf && !candidate.revise_pending &&
+    candidate.recipient.trim().toLowerCase() === linkedOffer.recipient.trim().toLowerCase()) : undefined
   const emailDispatch = emailIntake && emailFingerprint && linkedOffer && (
-    (quote.status === "submitted" && quote.manual_offer_delivery === "draft_ready") ||
+    (quote.status === "submitted" && (quote.manual_offer_delivery === "draft_ready" ||
+      (quote.manual_offer_delivery === "pending" && linkedOffer.can_manage_pdf))) ||
     (linkedOffer.email_dispatch_key && ["draft_ready", "email_sent"].includes(quote.manual_offer_delivery ?? ""))
-  ) ? { fingerprint: emailFingerprint, offer: linkedOffer, relatedOffers: emailIntake.offers } : undefined
+  ) ? {
+    fingerprint: emailFingerprint,
+    offer: linkedOffer,
+    relatedOffers: emailIntake.offers,
+    additionalOffer: additionalOffer ? {
+      ...additionalOffer,
+      displayTitle: offerTitle(additionalOffer.sevdesk_order_id, additionalOffer.title),
+    } : undefined,
+  } : undefined
   const offerReview = quote.manual_offer_delivery ? (
     <ManualOfferReview
       key={`${quote.id}:${quote.manual_offer_delivery}:${linkedOffer?.email_dispatch_key ?? ""}`}
       quoteId={quote.id}
       status={quote.manual_offer_delivery}
       orderNumber={quote.sevdesk_order_number}
-      canReject={quote.status === "submitted"}
-      canRefreshDraftPdf={Boolean(emailIntake && quote.status === "submitted")}
+      title={offerTitle(quote.sevdesk_order_id, typeof config.menge === "number" ? buildOfferHeader(config) : "Angebot")}
+      canReject={quote.status === "submitted" && !linkedOffer?.email_dispatch_key}
+      canManagePdf={Boolean(linkedOffer?.can_manage_pdf)}
       emailDispatch={emailDispatch}
     />
   ) : undefined
   const showSyncAboveWorkflow = quote.manual_offer_delivery === "email_sent" &&
     quote.status !== "approved" && quote.status !== "payment_pending"
+  const sentMessage = approvalMail?.offer_email_sent_at ? approvalMail.email_dispatch_message : null
+  const approvalHistory = quote.approved_at ? (
+    <div className="space-y-3 rounded-lg border bg-muted/25 p-4 text-sm">
+      <p className="font-medium">Angebot freigegeben am {formatDateTime(quote.approved_at)}</p>
+      {approvalMail?.offer_email_sent_at && <p>Mail versendet am {formatDateTime(approvalMail.offer_email_sent_at)}</p>}
+      {quote.sevdesk_order_number && <p>sevdesk-Angebot {quote.sevdesk_order_number}</p>}
+      {userCanAdmin && quote.offer_pdf_filename && <Link className="text-primary underline" href={`/api/admin/quotes/${quote.id}/offer-pdf`} target="_blank" rel="noopener">
+        {quote.offer_pdf_filename}
+      </Link>}
+      {sentMessage && <QuoteEmailPreview subject={sentMessage.subject} body={sentMessage.body} />}
+    </div>
+  ) : undefined
 
   const warehouseContext = {
     allocationComplete,
@@ -153,6 +200,8 @@ export default async function AuftragDetailPage({
           warehousePanelProps={warehousePanelProps}
           emailStepHref={emailStepHref}
           offerReview={showSyncAboveWorkflow ? undefined : offerReview}
+          approvalHistory={approvalHistory}
+          invoiceReview={invoiceReview}
           infoTab={<AuftragInfoTab quote={quote} config={config} price={price} versions={versions} />}
         />
       </div>

@@ -9,7 +9,7 @@ import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { createQuoteWithHold, getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { PROBEDRUCK_OPTION_VALUES } from "./product-info"
-import type { AcceptedEmailOfferData } from "./email-offer-draft"
+import { EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData } from "./email-offer-draft"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, workdaysUntilEvent } from "./lieferpaket"
 import { checkGroupProgrammingAvailability } from "./group-allocation"
@@ -17,6 +17,7 @@ import { gruppenVerteilungGueltig, normalizeGruppenGroessen } from "./gruppen-co
 import { resolveKanalanzahlForConfig } from "./resolve-kanalanzahl"
 import { checkStationAvailability } from "./station-availability"
 import { ensureInitialQuoteVersion } from "./quote-versions"
+import { buildOfferHeader } from "./sevdesk-offer"
 import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import type { QuoteConfig, QuoteRequest } from "./types"
 
@@ -79,8 +80,11 @@ type EmailOfferIntake = {
 export type LinkedOffer = {
   id: number
   modus: "kauf" | "miete"
+  sevdesk_order_id: string | null
   sevdesk_order_number: string | null
+  title: string
   has_pdf: boolean
+  can_manage_pdf: boolean
   has_print: boolean
   rental_hold_pending: boolean
   revise_pending: boolean
@@ -157,8 +161,11 @@ export async function getEmailOfferIntake(fingerprint: string) {
       FROM email_offer_intakes AS intake WHERE external_ref = $1
     `, [reference]),
     sql`
-      SELECT qr.id, qr.config_json->>'modus' AS modus, qr.sevdesk_order_number,
+      SELECT qr.id, qr.config_json->>'modus' AS modus, qr.config_json, qr.sevdesk_order_id, qr.sevdesk_order_number,
         qr.offer_pdf_filename IS NOT NULL AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_pdf_data IS NOT NULL AS has_pdf,
+        (qr.status = 'submitted' AND qr.sevdesk_order_id IS NOT NULL AND qr.offer_email_sent_at IS NULL
+          AND qr.email_dispatch_key IS NULL AND (qr.offer_draft_rejected_at IS NULL OR qr.offer_pdf_changed_at IS NOT NULL
+            OR (qr.offer_pdf_filename IS NOT NULL AND qr.offer_pdf_data IS NOT NULL))) AS can_manage_pdf,
         qr.status, l.email AS recipient, qr.email_dispatch_key, qr.manual_submission_id AS manual_request_id,
         COALESCE(qr.config_json->>'druck' = 'true', false) AS has_print,
         (qr.source = 'manual' AND qr.status = 'submitted' AND qr.booking_id IS NULL
@@ -178,8 +185,9 @@ export async function getEmailOfferIntake(fingerprint: string) {
   const draftRequestIds = (intake.accepted_data as AcceptedEmailOfferData | null)?.requestIds
   return {
     ...(intake as EmailOfferIntake),
-    offers: offers.map((offer) => ({
+    offers: offers.map(({ config_json: config, ...offer }) => ({
       ...offer,
+      title: typeof config?.menge === "number" ? buildOfferHeader(config) : EMAIL_OFFER_MODE_LABELS[offer.modus as "miete" | "kauf"] || "Angebot",
       revise_pending: Boolean(offer.manual_request_id && !offer.email_sent && draftRequestIds?.[offer.modus as "miete" | "kauf"] &&
         draftRequestIds[offer.modus as "miete" | "kauf"] !== offer.manual_request_id),
     })) as LinkedOffer[],

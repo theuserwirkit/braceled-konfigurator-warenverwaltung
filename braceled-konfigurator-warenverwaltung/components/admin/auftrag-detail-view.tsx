@@ -6,6 +6,7 @@ import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components
 import type { WarehousePipelineContext } from "@/lib/konfigurator/order-pipeline"
 import type { QuoteFulfillmentEvent, QuoteRequest } from "@/lib/konfigurator/types"
 import type { ReactNode } from "react"
+import type { InvoiceReview } from "@/lib/konfigurator/invoice-review"
 
 type AuftragDetailViewProps = {
   /** Ohne `public_token` – der Token wird ausschließlich im Info-Tab serverseitig gerendert. */
@@ -21,6 +22,8 @@ type AuftragDetailViewProps = {
   infoTab: ReactNode
   emailStepHref?: string
   offerReview?: ReactNode
+  approvalHistory?: ReactNode
+  invoiceReview: InvoiceReview | null
 }
 
 export function AuftragDetailView({
@@ -36,6 +39,8 @@ export function AuftragDetailView({
   infoTab,
   emailStepHref,
   offerReview,
+  approvalHistory,
+  invoiceReview,
 }: AuftragDetailViewProps) {
   return (
     <Tabs defaultValue="abwicklung" className="gap-4">
@@ -58,6 +63,8 @@ export function AuftragDetailView({
           warehousePanelProps={warehousePanelProps}
           emailStepHref={emailStepHref}
           offerReview={offerReview}
+          approvalHistory={approvalHistory}
+          invoiceReview={invoiceReview}
         />
       </TabsContent>
 

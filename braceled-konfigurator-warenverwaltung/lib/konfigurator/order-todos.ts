@@ -43,7 +43,7 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
     SELECT qr.id, qr.status, qr.source, qr.config_json, qr.fulfillment_status,
       qr.created_at, qr.submitted_at, qr.paid_at, qr.packing_docs_printed_at,
       qr.offer_pdf_filename, qr.sevdesk_order_id, qr.offer_payment_mode, qr.manual_submission_id,
-      qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at, qr.stripe_payment_link_url, l.email AS lead_email
+      qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at, qr.offer_pdf_changed_at, qr.stripe_payment_link_url, l.email AS lead_email
     FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
     WHERE qr.archived_at IS NULL
       AND qr.status IN ('submitted', 'approved', 'payment_pending', 'paid')

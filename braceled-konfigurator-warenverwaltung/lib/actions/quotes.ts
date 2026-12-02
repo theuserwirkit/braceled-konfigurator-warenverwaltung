@@ -7,6 +7,7 @@ import { getVerifiedLead } from "@/lib/actions/leads"
 import { getLeadById } from "@/lib/actions/leads-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { renderEmailPreview } from "@/lib/konfigurator/email"
+import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import type { PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus, FulfillmentStatus } from "@/lib/konfigurator/types"
 import { formatAblehnungsgrundBlock } from "@/lib/konfigurator/email-template-render"
 import { type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
@@ -16,6 +17,7 @@ import {
   cancelQuoteRequest,
   createQuoteWithHold,
   finalizeQuoteAsPaid,
+  finalizeOutstandingSaleBooking,
   getQuoteByIdInternal,
   mapQuoteRow,
   rejectQuoteRequest,
@@ -189,7 +191,7 @@ export async function listQuoteRequests(
         qr.manual_submission_id,
         qr.offer_email_sent_at,
         qr.sevdesk_sent_at,
-        qr.offer_draft_rejected_at,
+        qr.offer_draft_rejected_at, qr.offer_pdf_changed_at,
         qr.sevdesk_order_id,
         qr.offer_pdf_filename,
         qr.booking_id,
@@ -286,9 +288,11 @@ export async function getQuoteRequestStats(options?: {
   return stats
 }
 
-export async function adminApproveQuote(quoteId: number, options?: { skipStripe?: boolean }) {
+export async function adminApproveQuote(quoteId: number, options?: { skipStripe?: boolean; message?: OrderEmailMessage }) {
   await requireRole(["ADMIN"])
-  return approveQuoteRequest(quoteId, { skipStripe: options?.skipStripe })
+  const message = options?.message === undefined ? undefined : orderEmailMessageSchema.safeParse(options.message)
+  if (message && !message.success) return { success: false, error: "Betreff oder Mailtext sind ungültig." }
+  return approveQuoteRequest(quoteId, { skipStripe: options?.skipStripe, message: message?.data })
 }
 
 export async function adminRejectQuote(quoteId: number, reasonId: RejectionReasonId) {
@@ -303,14 +307,27 @@ export async function adminCancelQuote(quoteId: number, reason?: string) {
 
 export async function adminMarkQuotePaid(
   quoteId: number,
-  input?: { paymentMethod?: PaymentMethod; paymentNote?: string; sendMail?: boolean },
+  input?: { paymentMethod?: PaymentMethod; paymentNote?: string; sendMail?: boolean; message?: OrderEmailMessage; allowMissingSaleStock?: boolean },
 ) {
   await requireRole(["ADMIN"])
+  const message = input?.message === undefined ? undefined : orderEmailMessageSchema.safeParse(input.message)
+  if (message && !message.success) return { success: false, error: "Betreff oder Mailtext sind ungültig." }
+  if (input?.paymentMethod && !["manual", "bank_transfer"].includes(input.paymentMethod)) {
+    return { success: false, error: "Ungültige Zahlungsart." }
+  }
   return finalizeQuoteAsPaid(quoteId, {
     paymentMethod: input?.paymentMethod || "bank_transfer",
     paymentNote: input?.paymentNote,
     sendMail: input?.sendMail,
+    message: message?.data,
+    allowMissingSaleStock: input?.allowMissingSaleStock === true,
+    requireReviewedInvoice: true,
   })
+}
+
+export async function adminFinalizeOutstandingSaleBooking(quoteId: number) {
+  await requireRole(["ADMIN"])
+  return finalizeOutstandingSaleBooking(quoteId)
 }
 
 /** Soft-Archive: aus Liste ausblenden. Bei stornierbaren Status zusätzlich Hold freigeben + Storno-Mail. */

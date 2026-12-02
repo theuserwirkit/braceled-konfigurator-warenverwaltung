@@ -1,14 +1,20 @@
 "use client"
 
-import { useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react"
+import { useId, useRef, useState, useTransition, type ComponentProps, type FormEvent, type ReactNode } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FileText, Loader2, TriangleAlert } from "lucide-react"
 import { OfferPreparationProgress } from "@/components/admin/offer-preparation-progress"
 import { EmailOfferDispatchReview } from "@/components/admin/email-offer-dispatch-review"
+import { OfferReviewCard, OfferReviewPdfActions } from "@/components/admin/offer-review-card"
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
 import { EmailOfferDraftDialog } from "@/components/admin/email-offer-draft-dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,8 +28,8 @@ import {
   TEXTILBAND_MAX_GRUPPEN, VARIANTE_OPTIONS, type DruckArt, type ProbedruckOption,
 } from "@/lib/konfigurator/product-info"
 import { configForEmailOfferMode, type AcceptedEmailOfferData, type EmailOfferMode } from "@/lib/konfigurator/email-offer-draft"
-import type { ManualOfferAction, ManualOfferResult } from "@/lib/konfigurator/manual-offer"
-import type { EmailOfferFields, LinkedOffer } from "@/lib/konfigurator/email-offer-intake"
+import type { EmailOfferPdfAction, ManualOfferAction, ManualOfferResult } from "@/lib/konfigurator/manual-offer"
+import type { EmailOfferFields } from "@/lib/konfigurator/email-offer-intake"
 import { submitOffer } from "@/lib/konfigurator/staff-offer-request"
 import type { OfferPaymentMode, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
@@ -43,29 +49,32 @@ const reviewActionLabels: Record<ManualOfferAction, string> = {
   prepare: "Angebotsentwurf fertigstellen",
   preview: "Mailvorschau öffnen",
   send: "Angebot per E-Mail senden",
-  reject: "Angebot ablehnen",
+  reject: "Entwurf ablehnen",
   reimport: "Aus sevdesk neu importieren",
   sync: "sevdesk-Versandstatus aktualisieren",
-  refresh_pdf: "PDF aus sevDesk neu erzeugen",
 }
 
-export function ManualOfferReview({ quoteId, status, orderNumber, canReject, canRefreshDraftPdf = false, emailDispatch }: {
+export function ManualOfferReview({ quoteId, status, orderNumber, title, canReject, canManagePdf = false, emailDispatch }: {
   quoteId: number
   status: NonNullable<QuoteRequest["manual_offer_delivery"]>
   orderNumber: string | null
+  title: ReactNode
   canReject: boolean
-  canRefreshDraftPdf?: boolean
-  emailDispatch?: { fingerprint: string; offer: LinkedOffer; relatedOffers: LinkedOffer[] }
+  canManagePdf?: boolean
+  emailDispatch?: Omit<ComponentProps<typeof EmailOfferDispatchReview>, "disabled" | "otherPdfAction" | "onPdfAction" | "children">
 }) {
   const router = useRouter()
   const [refreshing, startRefresh] = useTransition()
   const [queued, setQueued] = useState(false)
   const [pendingAction, setPendingAction] = useState<ManualOfferAction | null>(null)
+  const [pdfRequest, setPdfRequest] = useState<{ action: EmailOfferPdfAction; quoteId: number } | null>(null)
+  const [pdfRevision, setPdfRevision] = useState(0)
   const [reviewed, setReviewed] = useState(false)
   const [preview, setPreview] = useState<ManualOfferResult["preview"]>()
   const [error, setError] = useState("")
-  const pending = pendingAction !== null || refreshing
+  const pending = pendingAction !== null || pdfRequest !== null || refreshing
   const draftReady = status === "draft_ready"
+  const hasPdf = emailDispatch?.offer.has_pdf ?? draftReady
   const action = ({
     pending: "prepare",
     draft_ready: "preview",
@@ -73,8 +82,8 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     email_sent: "sync",
   } as const)[status]
   const description = {
-    pending: "Der sevdesk-Entwurf oder das PDF steht noch aus.",
-    draft_ready: "Der sevdesk-Entwurf ist bereit zur Prüfung.",
+    pending: canManagePdf ? null : "Der sevdesk-Entwurf oder das PDF steht noch aus.",
+    draft_ready: null,
     draft_rejected: orderNumber
       ? `Überarbeite Angebot ${orderNumber} in sevdesk und importiere es anschließend erneut.`
       : "Überarbeite das verknüpfte Angebot in sevdesk und importiere es anschließend erneut.",
@@ -87,7 +96,9 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     setPendingAction(nextAction)
     setError("")
     try {
-      const result = await submitOffer({ action: nextAction, quoteId, reviewed, previewId: preview?.id }, undefined, () => setQueued(true))
+      const result = await submitOffer({ action: nextAction, quoteId, reviewed, previewId: preview?.id,
+        message: nextAction === "send" && preview ? { subject: preview.subject, body: preview.body } : undefined,
+      }, undefined, () => setQueued(true))
       if (!result.success) {
         setError(result.error || "Die Verarbeitung ist fehlgeschlagen.")
         if (nextAction === "send") setPreview(undefined)
@@ -107,7 +118,6 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
         reimport: "Angebot aus sevdesk importiert",
         send: "Angebot versendet",
         sync: "sevdesk-Status aktualisiert",
-        refresh_pdf: "Entwurfs-PDF neu erzeugt",
       }[nextAction] })
       startRefresh(() => router.refresh())
     } catch {
@@ -118,63 +128,126 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     }
   }
 
+  async function submitPdf(action: EmailOfferPdfAction, targetQuoteId: number) {
+    if (pending) return
+    setPdfRequest({ action, quoteId: targetQuoteId })
+    setError("")
+    try {
+      const result = await submitOffer({ action, quoteId: targetQuoteId }, undefined, () => setQueued(true))
+      if (!result.success) {
+        setError(result.error || "Die PDF-Aktion ist fehlgeschlagen.")
+        return
+      }
+      setReviewed(false)
+      setPreview(undefined)
+      setPdfRevision((revision) => revision + 1)
+      toast({ title: action === "delete_pdf" ? "PDF aus dem Angebot gelöscht" : "PDF aus sevdesk abgerufen" })
+      startRefresh(() => router.refresh())
+    } catch {
+      setError("Die Verbindung wurde unterbrochen. Bitte erneut versuchen.")
+      setReviewed(false)
+      setPreview(undefined)
+      setPdfRevision((revision) => revision + 1)
+      startRefresh(() => router.refresh())
+    } finally {
+      setQueued(false)
+      setPdfRequest(null)
+    }
+  }
+
+  const reviewCard = (
+    <OfferReviewCard
+      caption="Angebot zu diesem Auftrag"
+      title={title}
+      reference={orderNumber ? `sevdesk-Angebot ${orderNumber}` : `Auftrag #${quoteId}`}
+    >
+      {description && <p className="text-sm text-muted-foreground" role="status">{description}</p>}
+      {(draftReady || canManagePdf) && (
+        <OfferReviewPdfActions quoteId={quoteId} hasPdf={hasPdf} canManage={canManagePdf} disabled={pending}
+          pendingAction={pdfRequest?.quoteId === quoteId ? pdfRequest.action : undefined} onAction={submitPdf} />
+      )}
+      {draftReady && canReject && (
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button type="button" variant="outline" className="w-fit text-destructive" disabled={pending}>
+              {pendingAction === "reject" && <Loader2 className="size-4 animate-spin" />}
+              {reviewActionLabels.reject}
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Entwurf intern ablehnen?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Wristlink entfernt das bisherige PDF aus der Freigabe. Der Auftrag bleibt offen und das Angebot bleibt in sevdesk bestehen.
+                Nach der Überarbeitung kannst du es aus sevdesk neu importieren. Die Aktion ist rein intern.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Abbrechen</AlertDialogCancel>
+              <AlertDialogAction className="bg-destructive bg-none text-white hover:bg-destructive/90" onClick={() => submit("reject")} disabled={pending}>
+                {reviewActionLabels.reject}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+      {!draftReady && !emailDispatch && !canManagePdf && (
+        <div className="flex flex-wrap gap-2">
+          {status === "draft_rejected" && (
+            <Button asChild variant="outline">
+              <a href="https://my.sevdesk.de/" target="_blank" rel="noopener noreferrer">sevdesk öffnen</a>
+            </Button>
+          )}
+          <Button type="button" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => submit(action)} disabled={pending}>
+            {pendingAction === action && <Loader2 className="size-4 animate-spin" />}
+            {reviewActionLabels[action]}
+          </Button>
+        </div>
+      )}
+    </OfferReviewCard>
+  )
+
   return (
     <Card>
       <CardHeader><CardTitle>Angebotsprüfung</CardTitle></CardHeader>
       <CardContent className="grid gap-4">
-        {queued ? <OfferPreparationProgress /> : <p className="text-sm text-muted-foreground" role="status">{description}</p>}
-        {draftReady && (
+        {queued && <OfferPreparationProgress message={pdfRequest ? "PDF wird aus sevdesk abgerufen …" : undefined} />}
+        {emailDispatch ? (
+          <EmailOfferDispatchReview key={pdfRevision} {...emailDispatch} disabled={pending} onPdfAction={submitPdf}
+            otherPdfAction={pdfRequest?.quoteId === emailDispatch.additionalOffer?.id ? pdfRequest?.action : undefined}>
+            {reviewCard}
+          </EmailOfferDispatchReview>
+        ) : reviewCard}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {draftReady && !emailDispatch && (
           <>
-            <Button asChild variant="outline" className="w-fit">
-              <Link href={pdfHref} target="_blank" rel="noopener">
-                <FileText className="size-4" /> Angebots-PDF öffnen
-              </Link>
-            </Button>
-            {canRefreshDraftPdf && (
-              <Button type="button" className="w-fit" variant="outline" disabled={pending} onClick={() => submit("refresh_pdf")}>
-                {reviewActionLabels.refresh_pdf}
-              </Button>
-            )}
-            {!emailDispatch && <label className="flex items-start gap-2 text-sm">
+            <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" className="mt-0.5" checked={reviewed} disabled={pending}
                 onChange={(event) => {
                   setReviewed(event.target.checked)
                   setPreview(undefined)
                 }} />
               <span>Ich habe das Angebots-PDF geprüft.</span>
-            </label>}
+            </label>
+            {!preview && (
+              <Button type="button" className="w-fit" onClick={() => submit("preview")} disabled={pending || !reviewed}>
+                {pendingAction === "preview" && <Loader2 className="size-4 animate-spin" />}
+                {reviewActionLabels.preview}
+              </Button>
+            )}
           </>
         )}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <div className="flex flex-wrap gap-2">
-          {!preview && !emailDispatch && (
-            <Button type="button" onClick={() => submit(action)} disabled={pending || (draftReady && !reviewed)}>
-              {pendingAction === action && <Loader2 className="size-4 animate-spin" />}
-              {reviewActionLabels[action]}
-            </Button>
-          )}
-          {draftReady && canReject && (
-            <Button type="button" variant="outline" className="text-destructive" onClick={() => submit("reject")} disabled={pending}>
-              {pendingAction === "reject" && <Loader2 className="size-4 animate-spin" />}
-              {reviewActionLabels.reject}
-            </Button>
-          )}
-          {status === "draft_rejected" && (
-            <Button asChild variant="outline">
-              <a href="https://my.sevdesk.de/" target="_blank" rel="noopener noreferrer">sevdesk öffnen</a>
-            </Button>
-          )}
-        </div>
-        {emailDispatch && <EmailOfferDispatchReview {...emailDispatch} disabled={pending} />}
         {draftReady && reviewed && preview && (
           <section aria-label="Vorschau der Angebotsmail" className="min-w-0 space-y-3">
             <h3 className="text-sm font-semibold">Vorschau der Angebotsmail</h3>
             <p className="break-words text-sm">An: <strong>{preview.recipient}</strong></p>
-            <QuoteEmailPreview subject={preview.subject} body={preview.body} />
+            {preview.editable === false ? <QuoteEmailPreview subject={preview.subject} body={preview.body} /> : (
+              <QuoteEmailEditor value={preview} disabled={pending} onChange={(message) => setPreview({ ...preview, ...message })} />
+            )}
             <p className="break-words text-sm">
               Anhang: <Link href={pdfHref} target="_blank" rel="noopener" className="text-primary underline">{preview.attachment}</Link>
             </p>
-            <Button type="button" onClick={() => submit("send")} disabled={pending}>
+            <Button type="button" onClick={() => submit("send")} disabled={pending || !preview.subject.trim() || !preview.body.trim()}>
               {pendingAction === "send" && <Loader2 className="size-4 animate-spin" />}
               {reviewActionLabels.send}
             </Button>

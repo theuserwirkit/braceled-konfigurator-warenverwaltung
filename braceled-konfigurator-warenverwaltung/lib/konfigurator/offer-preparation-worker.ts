@@ -6,7 +6,7 @@ import { after } from "next/server"
 import { getDb } from "@/lib/db"
 import { importForwardedEmail } from "./email-offer-intake"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
-import { createAcceptedEmailOfferDrafts, createManualOfferDraft, processManualOffer } from "./manual-offer"
+import { createAcceptedEmailOfferDrafts, createManualOfferDraft, processEmailOfferPdf, processManualOffer } from "./manual-offer"
 import type { OfferPreparation } from "./offer-preparation-jobs"
 
 const maxAttempts = 3
@@ -18,7 +18,9 @@ async function execute(job: OfferPreparation) {
         ? new File([Buffer.from(job.logo.png, "base64")], job.logo.name, { type: "image/png" })
         : null)
     case "manual_action":
-      return processManualOffer(job.quoteId, job.action)
+      return job.action === "refresh_pdf"
+        ? processEmailOfferPdf(job.quoteId, job.action)
+        : processManualOffer(job.quoteId, job.action)
     case "email_drafts": {
       const result = await createAcceptedEmailOfferDrafts(job.fingerprint, job.revision, job.modes)
       if (result.results?.some((draft) => draft.retryable)) return { ...result, retryable: true }

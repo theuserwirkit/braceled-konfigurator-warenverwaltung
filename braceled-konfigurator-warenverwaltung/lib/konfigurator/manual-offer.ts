@@ -16,7 +16,7 @@ import {
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { computeOfferExpiry } from "./angebot-annahme"
 import { renderEmailPreview, sendTemplatedEmail } from "./email"
-import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference, isForwardedEmailReference } from "./email-offer-reference"
+import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference, getEmailFingerprint, isForwardedEmailReference } from "./email-offer-reference"
 import { configForEmailOfferMode, EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData, type EmailOfferMode } from "./email-offer-draft"
 import { gruppenVerteilungGueltig } from "./gruppen-config"
 import { daysUntilEvent } from "./availability-stress"
@@ -35,6 +35,7 @@ import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import { isStripeConfigured } from "./stripe"
 import { ensureInitialQuoteVersion, snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
 import type { QuoteConfig, QuoteRequest } from "./types"
+import type { OrderEmailMessage } from "./order-email"
 
 export const manualSubmissionSchema = z.object({
   requestId: z.uuid(),
@@ -73,6 +74,7 @@ type ManualOfferPreview = {
   body: string
   recipient: string
   attachment: string
+  editable?: boolean
 }
 
 export type ManualOfferResult = {
@@ -91,6 +93,8 @@ type ManualOfferJob = {
   offer_email_sent_at: string | null
   sevdesk_sent_at: string | null
   offer_draft_rejected_at?: string | null
+  offer_pdf_changed_at?: string | null
+  email_dispatch_message?: OrderEmailMessage | null
 }
 
 export function getManualOfferConfigurationError(stage: "prepare" | "send" = "prepare") {
@@ -129,7 +133,8 @@ function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["c
   return null
 }
 
-export type ManualOfferAction = "prepare" | "preview" | "send" | "reject" | "reimport" | "sync" | "refresh_pdf"
+export type ManualOfferAction = "prepare" | "preview" | "send" | "reject" | "reimport" | "sync"
+export type EmailOfferPdfAction = "delete_pdf" | "refresh_pdf"
 
 async function reviseManualOffer(quote: QuoteRequest, action: "reject" | "reimport"): Promise<ManualOfferResult> {
   const { id: quoteId, sevdesk_order_id: orderId } = quote
@@ -142,7 +147,7 @@ async function reviseManualOffer(quote: QuoteRequest, action: "reject" | "reimpo
   if (action === "reject") {
     const [rejected] = await sql`
       UPDATE quote_requests SET offer_draft_rejected_at = NOW(), updated_at = NOW(),
-        offer_pdf_filename = NULL, offer_pdf_data = NULL, offer_pdf_mime_type = NULL
+        offer_pdf_filename = NULL, offer_pdf_data = NULL, offer_pdf_mime_type = NULL, offer_pdf_changed_at = NULL
       WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL
         AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL AND sevdesk_order_id = ${orderId} AND offer_pdf_data IS NOT NULL
       RETURNING id
@@ -197,11 +202,12 @@ async function renderManualOfferMail(quote: QuoteRequest, recipient: string, job
     .update(JSON.stringify([
       quote.id, quote.sevdesk_order_id, job.offer_draft_rejected_at,
       paymentMode, recipient, content.subject, content.body, pdf.filename,
+      ...(job.offer_pdf_changed_at ? [job.offer_pdf_changed_at] : []),
     ]))
     .update(pdf.data)
     .digest("hex")
   return {
-    preview: { id, ...content, recipient, attachment: pdf.filename },
+    preview: { id, ...(job.email_dispatch_message ?? content), recipient, attachment: pdf.filename, editable: !job.email_dispatch_message },
     pdf, paymentMode, expiresAt,
   }
 }
@@ -231,6 +237,7 @@ async function continueManualOffer(
   query: TxQuery,
   action: ManualOfferAction,
   previewId?: string,
+  message?: OrderEmailMessage,
 ): Promise<ManualOfferResult> {
   const quoteId = job.id
   const sql = getDb()
@@ -254,28 +261,6 @@ async function continueManualOffer(
     }
     if (quote.manual_offer_delivery === "draft_rejected") {
       return { success: false, quoteId, error: "Bitte das überarbeitete Angebot aus sevdesk importieren." }
-    }
-    if (action === "refresh_pdf") {
-      stage = "Das sevDesk-PDF konnte nicht neu erzeugt werden."
-      if (!quote.external_ref || !isForwardedEmailReference(quote.external_ref) || quote.status !== "submitted" ||
-          !quote.sevdesk_order_id || job.offer_email_sent_at || job.email_dispatch_key) {
-        return { success: false, quoteId, error: "Nur ein unveröffentlichter E-Mail-Entwurf kann neu gerendert werden." }
-      }
-      const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [quote.external_ref])
-      if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet.", retryable: true }
-      if (await emailOfferDraftIsStale(quoteId)) {
-        return { success: false, quoteId, error: "Bitte zuerst die akzeptierten Daten in den Entwurf übernehmen." }
-      }
-      const pdf = await renderSevdeskDraftPdf(quote.sevdesk_order_id, quoteId)
-      const updated = await sql`
-        UPDATE quote_requests SET offer_pdf_filename = ${pdf.filename}, offer_pdf_data = ${pdf.pdfBuffer},
-          offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
-        WHERE id = ${quoteId} AND status = 'submitted' AND archived_at IS NULL
-          AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL RETURNING id
-      `
-      if (!updated.length) return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
-      await snapshotOfferPdfOntoLatestVersion(quoteId)
-      return { success: true, quoteId, orderNumber: quote.sevdesk_order_number ?? undefined }
     }
     if (job.offer_email_sent_at && (job.sevdesk_sent_at || action === "prepare")) {
       return { success: true, quoteId, orderNumber: quote.sevdesk_order_number ?? undefined }
@@ -343,10 +328,14 @@ async function continueManualOffer(
       if (!quote || quote.status !== "approved" || !quote.offer_payment_mode || !quote.lead_email) {
         return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
       }
+      const sentMessage = job.email_dispatch_message ?? message ?? { subject: mail.preview.subject, body: mail.preview.body }
+      if (!job.email_dispatch_message) {
+        await sql`UPDATE quote_requests SET email_dispatch_message = ${JSON.stringify(sentMessage)} WHERE id = ${quoteId}`
+      }
       const sent = await sendTemplatedEmail({
         email: mail.preview.recipient,
-        subject: mail.preview.subject,
-        text: mail.preview.body,
+        subject: sentMessage.subject,
+        text: sentMessage.body,
         attachments: [{ filename: mail.pdf.filename, content: mail.pdf.data }],
         idempotencyKey: `braceled-manual-offer/${job.manual_submission_id}/${quote.sevdesk_order_id}`,
       })
@@ -354,7 +343,7 @@ async function continueManualOffer(
         console.error("Manual offer email failed:", sent.error)
         return { success: false, quoteId, error: stage }
       }
-      await sql`UPDATE quote_requests SET offer_email_sent_at = NOW() WHERE id = ${quoteId}`
+      await sql`UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = ${JSON.stringify(sentMessage)} WHERE id = ${quoteId}`
     }
 
     stage = "Die Kundenmail wurde versendet. Der Versandstatus in sevdesk konnte noch nicht aktualisiert werden."
@@ -365,7 +354,7 @@ async function continueManualOffer(
   } catch (error) {
     console.error("Manual offer failed:", quoteId, stage, error)
     return { success: false, quoteId, error: error instanceof SevdeskCreationPending ? error.message : stage,
-      retryable: action === "prepare" || action === "refresh_pdf" || action === "reimport" }
+      retryable: action === "prepare" || action === "reimport" }
   } finally {
     if (action !== "preview") {
       revalidatePath("/warenverwaltung/auftraege")
@@ -374,12 +363,16 @@ async function continueManualOffer(
   }
 }
 
+async function tryManualOfferLock(query: TxQuery, requestId: string) {
+  const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [
+    `braceled-manual-offer:${requestId}`,
+  ])
+  return Boolean(lock?.acquired)
+}
+
 async function withManualOfferLock(requestId: string, fn: (query: TxQuery) => Promise<ManualOfferResult>) {
   return withInteractiveTransaction(async (query) => {
-    const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [
-      `braceled-manual-offer:${requestId}`,
-    ])
-    if (!lock?.acquired) return { success: false, error: "Der Auftrag wird bereits verarbeitet.", retryable: true }
+    if (!(await tryManualOfferLock(query, requestId))) return { success: false, error: "Der Auftrag wird bereits verarbeitet.", retryable: true }
     return fn(query)
   })
 }
@@ -621,7 +614,7 @@ export async function createAcceptedEmailOfferDrafts(fingerprint: string, revisi
   return { success: failures.length === 0, results, error }
 }
 
-export async function processManualOffer(quoteId: number, action: ManualOfferAction, previewId?: string): Promise<ManualOfferResult> {
+export async function processManualOffer(quoteId: number, action: ManualOfferAction, previewId?: string, message?: OrderEmailMessage): Promise<ManualOfferResult> {
   const sql = getDb()
   const [job] = await sql`
     SELECT manual_submission_id FROM quote_requests
@@ -630,10 +623,66 @@ export async function processManualOffer(quoteId: number, action: ManualOfferAct
   if (!job?.manual_submission_id) return { success: false, error: "Auftrag nicht gefunden." }
   return withManualOfferLock(String(job.manual_submission_id), async (query) => {
     const [current] = await sql`
-      SELECT id, manual_submission_id, email_dispatch_key, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at
+      SELECT id, manual_submission_id, email_dispatch_key, offer_email_sent_at, sevdesk_sent_at, offer_draft_rejected_at, offer_pdf_changed_at, email_dispatch_message
       FROM quote_requests WHERE id = ${quoteId}
     `
     if (!current) return { success: false, error: "Auftrag nicht gefunden." }
-    return continueManualOffer(current as ManualOfferJob, query, action, previewId)
+    return continueManualOffer(current as ManualOfferJob, query, action, previewId, message)
   })
+}
+
+export async function processEmailOfferPdf(quoteId: number, action: EmailOfferPdfAction): Promise<ManualOfferResult> {
+  const [target] = await getDb()`SELECT external_ref FROM quote_requests WHERE id = ${quoteId}`
+  const reference = target?.external_ref as string | undefined
+  if (!reference || !isForwardedEmailReference(reference)) {
+    return { success: false, quoteId, error: "Der Auftrag ist mit keiner E-Mail-Anfrage verknüpft." }
+  }
+
+  try {
+    const result = await withInteractiveTransaction(async (query) => {
+      const [lock] = await query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [reference])
+      if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet." }
+
+      const [draft] = await query(`
+        SELECT sevdesk_order_id, sevdesk_order_number, manual_submission_id,
+          (offer_pdf_filename IS NOT NULL OR offer_pdf_data IS NOT NULL OR offer_pdf_mime_type IS NOT NULL) AS has_pdf_fields
+        FROM quote_requests
+        WHERE id = $1 AND external_ref = $2 AND source IN ('manual', 'n8n_email')
+          AND status = 'submitted' AND archived_at IS NULL AND sevdesk_order_id IS NOT NULL
+          AND offer_email_sent_at IS NULL AND email_dispatch_key IS NULL
+          AND (offer_draft_rejected_at IS NULL OR offer_pdf_changed_at IS NOT NULL
+            OR (offer_pdf_filename IS NOT NULL AND offer_pdf_data IS NOT NULL))
+        FOR UPDATE
+      `, [quoteId, reference])
+      if (!draft) return { success: false, quoteId, error: "Die PDF-Aktion ist nur für offene sevdesk-Entwürfe möglich." }
+      if (draft.manual_submission_id && !(await tryManualOfferLock(query, String(draft.manual_submission_id)))) {
+        return { success: false, quoteId, error: "Der Auftrag wird bereits verarbeitet." }
+      }
+
+      if (action === "refresh_pdf" && await emailOfferDraftIsStale(quoteId)) {
+        return { success: false, quoteId, error: "Bitte zuerst die akzeptierten Daten in den Entwurf übernehmen." }
+      }
+      const pdf = action === "refresh_pdf" ? await renderSevdeskDraftPdf(String(draft.sevdesk_order_id), quoteId) : null
+      if (pdf || draft.has_pdf_fields) {
+        await query(`
+          UPDATE quote_requests SET offer_pdf_filename = $2, offer_pdf_data = $3, offer_pdf_mime_type = $4,
+            offer_pdf_changed_at = NOW(), updated_at = NOW()
+          WHERE id = $1
+        `, [quoteId, pdf?.filename ?? null, pdf?.pdfBuffer ?? null, pdf ? "application/pdf" : null])
+      }
+      if (pdf) await snapshotOfferPdfOntoLatestVersion(quoteId, query)
+      return { success: true, quoteId, orderNumber: draft.sevdesk_order_number ?? undefined }
+    })
+    if (result.success) {
+      revalidatePath("/warenverwaltung/auftraege")
+      revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+      revalidatePath(`${EMAIL_OFFER_INBOX}/${getEmailFingerprint(reference)}`)
+    }
+    return result
+  } catch (error) {
+    console.error("Email offer PDF action failed:", quoteId, action, error)
+    return { success: false, quoteId, error: action === "delete_pdf"
+      ? "Das PDF konnte nicht aus dem Angebot gelöscht werden."
+      : "Das PDF konnte nicht aus sevdesk abgerufen werden." }
+  }
 }

@@ -143,7 +143,7 @@ export async function finalizeQuoteBookingOnPayment(
     leadFirma?: string | null
     query?: TxQuery
   },
-): Promise<{ success: boolean; bookingId?: number; error?: string }> {
+): Promise<{ success: boolean; bookingId?: number; error?: string; stockUnavailable?: boolean }> {
   const config = quote.config_json
   let bookingId: number | undefined
 
@@ -187,7 +187,7 @@ export async function finalizeQuoteBookingOnPayment(
     const allocation = await findBestSaleAllocation(produkt, config.menge, kanalanzahl)
 
     if (!allocation) {
-      return { success: false, error: "Keine verfügbare Charge für Verkaufsbuchung gefunden" }
+      return { success: false, stockUnavailable: true, error: "Keine passende Charge mit ausreichendem Bestand gefunden." }
     }
 
     const dueDate = getFulfillmentDueDate(quote)

@@ -76,6 +76,9 @@ export async function advanceFulfillmentStep(
     if (quote.status !== "paid") {
       return { success: false, error: "Fulfillment nur nach Zahlung möglich" }
     }
+    if (quote.config_json.modus === "kauf" && !quote.booking_id) {
+      return { success: false, error: "Bitte zuerst die offene Verkaufsbuchung zuordnen." }
+    }
 
     const hasDruck = Boolean(quote.config_json.druck)
     const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck)

@@ -10,8 +10,10 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Loader2 } from "lucide-react"
 import { adminMarkQuotePaid, previewQuoteEmail } from "@/lib/actions/quotes"
 import type { PaymentMethod, QuoteStatus } from "@/lib/konfigurator/types"
+import { pendingStockPaymentMessage, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { QuoteOfferPdfUpload } from "@/components/admin/quote-offer-pdf-upload"
+import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
+import Link from "next/link"
 
 const PAYMENT_METHOD_LABELS: Record<Exclude<PaymentMethod, "stripe">, string> = {
   bank_transfer: "Überweisung",
@@ -22,26 +24,24 @@ export function QuotePaymentActions({
   quoteId,
   status,
   stripePaymentLinkUrl,
-  offerPdfFilename,
-  sevdeskConfigured = false,
-  sevdeskOrderNumber,
   embedded = false,
 }: {
   quoteId: number
   status: QuoteStatus
   stripePaymentLinkUrl?: string | null
-  offerPdfFilename?: string | null
-  sevdeskConfigured?: boolean
-  sevdeskOrderNumber?: string | null
   embedded?: boolean
 }) {
   const router = useRouter()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [stockUnavailable, setStockUnavailable] = useState(false)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("bank_transfer")
   const [paymentNote, setPaymentNote] = useState("")
   const [sendMail, setSendMail] = useState(true)
   const [preview, setPreview] = useState<{ subject: string; body: string } | null>(null)
+  const [edit, setEdit] = useState<OrderEmailMessage | null>(null)
+  const message = edit ?? (stockUnavailable ? pendingStockPaymentMessage(paymentNote) : preview)
+  const canSend = !sendMail || Boolean(message?.subject.trim() && message.body.trim())
 
   const loadPreview = useCallback(async () => {
     const result = await previewQuoteEmail(quoteId, "quote_paid", { paymentNote })
@@ -54,7 +54,7 @@ export function QuotePaymentActions({
 
   if (!["payment_pending", "approved"].includes(status)) return null
 
-  async function handleMarkPaid() {
+  async function handleMarkPaid(allowMissingSaleStock = false) {
     setLoading(true)
     setError(null)
     try {
@@ -62,9 +62,12 @@ export function QuotePaymentActions({
         paymentMethod,
         paymentNote,
         sendMail,
+        message: sendMail ? message ?? undefined : undefined,
+        allowMissingSaleStock,
       })
       if (!result.success) {
-        setError(result.error || "Fehler")
+        if (result.stockUnavailable) setStockUnavailable(true)
+        else setError(result.error || "Fehler")
         setLoading(false)
         return
       }
@@ -100,14 +103,14 @@ export function QuotePaymentActions({
         </div>
       )}
 
-      <QuoteOfferPdfUpload
-        quoteId={quoteId}
-        filename={offerPdfFilename ?? null}
-        sevdeskConfigured={sevdeskConfigured}
-        sevdeskOrderNumber={sevdeskOrderNumber}
-      />
-
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {stockUnavailable && (
+        <div role="status" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm dark:bg-amber-950/30">
+          <p className="font-medium">Für den Verkauf fehlt eine verfügbare Charge.</p>
+          <p>Buche unter <Link className="font-medium underline" href="/warenverwaltung/buchungen">Buchungen</Link> einen Zugang für die passende Produktgruppe mit ausreichendem Bestand in einer Charge. Bestätige den Geldeingang anschließend erneut.</p>
+          <p>Du kannst den Geldeingang auch jetzt erfassen und die Verkaufsbuchung später am Auftrag nachholen.</p>
+        </div>
+      )}
       <div className="space-y-2">
         <Label>Manuelle Zahlungsart (bei Bestätigung)</Label>
         <Select value={paymentMethod} onValueChange={(v) => setPaymentMethod(v as PaymentMethod)}>
@@ -126,8 +129,9 @@ export function QuotePaymentActions({
         </Select>
       </div>
       <div className="space-y-2">
-        <Label>Notiz (optional, erscheint in der Kunden-Mail)</Label>
+        <Label htmlFor="payment-note">Notiz (optional, wird in die Mailvorlage übernommen)</Label>
         <Textarea
+          id="payment-note"
           value={paymentNote}
           onChange={(e) => setPaymentNote(e.target.value)}
           placeholder="z. B. Überweisung vom 07.07.2026, Verwendungszweck …"
@@ -144,17 +148,14 @@ export function QuotePaymentActions({
           Kunden-Mail bei Geldeingang senden
         </Label>
       </div>
-      {sendMail && preview && (
+      {sendMail && message && (
         <div className="space-y-2">
           <Label>Vorschau Kunden-Mail</Label>
-          <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
-            <p className="font-medium text-muted-foreground">Betreff: {preview.subject}</p>
-            <pre className="whitespace-pre-wrap font-sans">{preview.body}</pre>
-          </div>
+          <QuoteEmailEditor value={message} onChange={setEdit} disabled={loading} />
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => void handleMarkPaid()} disabled={loading}>
+        <Button onClick={() => void handleMarkPaid()} disabled={loading || !canSend}>
           {loading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : sendMail ? (
@@ -163,6 +164,9 @@ export function QuotePaymentActions({
             "Geldeingang bestätigen (ohne Mail)"
           )}
         </Button>
+        {stockUnavailable && <Button variant="outline" disabled={loading || !canSend} onClick={() => void handleMarkPaid(true)}>
+          Geldeingang trotz fehlender Charge bestätigen
+        </Button>}
       </div>
     </div>
   )
@@ -170,7 +174,6 @@ export function QuotePaymentActions({
   if (embedded) {
     return (
       <div className="space-y-4 rounded-lg border border-amber-200 p-4 dark:border-amber-900">
-        <p className="font-medium">Geldeingang</p>
         {body}
       </div>
     )

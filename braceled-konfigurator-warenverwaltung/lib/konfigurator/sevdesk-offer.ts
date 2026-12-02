@@ -102,7 +102,7 @@ function formatDateRange(von?: string, bis?: string, month: "long" | "2-digit" =
   return formatDeDate(von, month)
 }
 
-function buildOfferHeader(config: QuoteConfig): string {
+export function buildOfferHeader(config: Pick<QuoteConfig, "technikerAdresse" | "kontaktOrt" | "von" | "bis" | "menge" | "modus">): string {
   const placeParts = (config.technikerAdresse ?? "").split(/[,\n]/)
     .map((part) => part.trim())
     .filter((part) => part && !/^(DE|AT|CH|Deutschland|Österreich|Schweiz)$/i.test(part))
@@ -110,6 +110,15 @@ function buildOfferHeader(config: QuoteConfig): string {
   const city = postalCity?.replace(/^.*\b\d{4,5}\s+/, "") || placeParts.at(-1) || config.kontaktOrt?.trim()
   const date = formatDateRange(config.von, config.bis, "2-digit")
   return `Angebot: ${config.menge.toLocaleString("de-DE")} Bänder | ${city || "Ort nach Absprache"} | ${date || "Termin nach Absprache"} | ${modusLabel(config.modus)}`
+}
+
+export async function readSevdeskOfferHeader(orderId: string): Promise<string | null> {
+  if (!isSevdeskConfigured()) return null
+  const { objects } = await sevdeskJson<{
+    objects: { id: string; orderType: string; header?: string | null }[] | { id: string; orderType: string; header?: string | null }
+  }>(`Order/${encodeURIComponent(orderId)}`, { cache: "no-store", signal: AbortSignal.timeout(2500) })
+  const order = Array.isArray(objects) ? objects[0] : objects
+  return String(order?.id) === orderId && order?.orderType === "AN" ? order.header?.trim() || null : null
 }
 
 function szenarioLabel(value?: string): string | null {
@@ -498,13 +507,13 @@ export async function downloadSevdeskOfferPdf(orderId: string, preventSendBy = f
 }
 
 export async function renderSevdeskDraftPdf(orderId: string, quoteId: number) {
-  const { objects } = await sevdeskJson<{ objects: SevdeskOrderRef[] }>(`Order/${orderId}`, { cache: "no-store" })
-  const draft = objects?.[0]
+  const { objects } = await sevdeskJson<{ objects: SevdeskOrderRef | SevdeskOrderRef[] }>(`Order/${encodeURIComponent(orderId)}`, { cache: "no-store" })
+  const draft = Array.isArray(objects) ? objects[0] : objects
   if (!draft || String(draft.id) !== orderId || Number(draft.status) !== 100 ||
       draft.customerInternalNote !== `Wristlink Auftrag #${quoteId}`) {
     throw new Error("Der sevDesk-Entwurf gehört nicht zu diesem Auftrag oder wurde bereits freigegeben.")
   }
-  const rendered = await sevdeskJson<{ pdf?: string }>(`Order/${orderId}/render`, {
+  const rendered = await sevdeskJson<{ pdf?: string }>(`Order/${encodeURIComponent(orderId)}/render`, {
     method: "POST",
     body: JSON.stringify({ forceReload: true }),
   })

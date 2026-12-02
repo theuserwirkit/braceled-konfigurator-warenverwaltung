@@ -14,6 +14,7 @@ import {
 import { getGlobalCcEmail, resolveCcRecipients } from "@/lib/konfigurator/email-settings"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import type { OfferPaymentMode, QuoteRequest, VersandDienstleister } from "@/lib/konfigurator/types"
+import { pendingStockPaymentMessage, type OrderEmailMessage } from "./order-email"
 
 function getResend() {
   const key = process.env.RESEND_API_KEY
@@ -176,7 +177,12 @@ export async function sendCustomerApprovedEmail(params: {
   paymentMode: OfferPaymentMode
   attachments?: EmailAttachment[]
   idempotencyKey?: string
+  message?: OrderEmailMessage
 }): Promise<{ success: boolean; error?: string }> {
+  if (params.message) return sendTemplatedEmail({
+    email: params.email, subject: params.message.subject, text: params.message.body,
+    attachments: params.attachments, idempotencyKey: params.idempotencyKey,
+  })
   return sendFromTemplateKey({
     templateKey: params.paymentMode === "stripe" ? "quote_approved_stripe" : "quote_approved_manual",
     email: params.email,
@@ -259,7 +265,14 @@ export async function sendCustomerPaidEmail(params: {
   quote: QuoteRequest
   paymentNote?: string
   attachments?: EmailAttachment[]
+  message?: OrderEmailMessage
+  stockPending?: boolean
 }): Promise<{ success: boolean; error?: string }> {
+  if (params.message) return sendTemplatedEmail({ email: params.email, subject: params.message.subject, text: params.message.body, attachments: params.attachments })
+  if (params.stockPending) {
+    const message = pendingStockPaymentMessage(params.paymentNote)
+    return sendTemplatedEmail({ email: params.email, subject: message.subject, text: message.body, attachments: params.attachments })
+  }
   return sendFromTemplateKey({
     templateKey: "quote_paid",
     email: params.email,

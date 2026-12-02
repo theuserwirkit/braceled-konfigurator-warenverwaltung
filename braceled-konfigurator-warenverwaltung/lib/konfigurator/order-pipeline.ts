@@ -12,6 +12,7 @@ export type WarehousePipelineStepKey = "material_zuweisen" | "unterlagen_drucken
 export type OrderPipelineStepKey =
   | "emailanfrage"
   | "freigabe"
+  | "rechnung"
   | "geldeingang"
   | FulfillmentStatus
   | WarehousePipelineStepKey
@@ -26,16 +27,18 @@ export type WarehousePipelineContext = {
   packingDocsPrinted: boolean
 }
 
-export function getOrderPipelineSteps(hasDruck: boolean, hasEmailIntake = false): OrderPipelineStep[] {
+export function getOrderPipelineSteps(hasDruck: boolean, hasEmailIntake = false, hasInvoice = false): OrderPipelineStep[] {
   const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck)
   const verpacktIdx = fulfillmentSteps.indexOf("verpackt")
   const beforeVerpackt = fulfillmentSteps.slice(0, verpacktIdx)
   const fromVerpackt = fulfillmentSteps.slice(verpacktIdx)
 
   const emailStep: OrderPipelineStep[] = hasEmailIntake ? [{ key: "emailanfrage", label: "E-Mailanfrage" }] : []
+  const invoiceStep: OrderPipelineStep[] = hasInvoice ? [{ key: "rechnung", label: "Rechnung" }] : []
   return [
     ...emailStep,
     { key: "freigabe", label: "Freigabe" },
+    ...invoiceStep,
     { key: "geldeingang", label: "Geldeingang" },
     ...beforeVerpackt.map((key) => ({
       key,

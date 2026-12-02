@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { OfferPreparationProgress } from "@/components/admin/offer-preparation-progress"
 import { waitForOfferPreparation } from "@/lib/konfigurator/staff-offer-request"
 
 export function PendingEmailImport({ id }: { id: string }) {
@@ -18,7 +19,9 @@ export function PendingEmailImport({ id }: { id: string }) {
     return () => controller.abort()
   }, [id])
 
-  return <p className="text-sm text-muted-foreground" role="status">
-    {unavailable ? "Importstatus gerade nicht erreichbar. Bitte lade die Seite erneut." : "Die Anfrage wird im Hintergrund importiert …"}
-  </p>
+  if (unavailable) {
+    return <p className="text-sm text-muted-foreground" role="status">Importstatus gerade nicht erreichbar. Bitte lade die Seite erneut.</p>
+  }
+
+  return <OfferPreparationProgress message="Die Anfrage wird im Hintergrund importiert …" />
 }

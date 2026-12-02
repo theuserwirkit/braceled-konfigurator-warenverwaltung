@@ -183,3 +183,13 @@
     border-color: oklch(0.65 0.2 290);
   }
 }
+
+
+@keyframes offer-preparation-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}

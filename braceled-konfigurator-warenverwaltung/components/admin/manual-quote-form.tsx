@@ -4,6 +4,7 @@ import { useId, useRef, useState, useTransition, type FormEvent, type ReactNode 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FileText, Loader2, TriangleAlert } from "lucide-react"
+import { OfferPreparationProgress } from "@/components/admin/offer-preparation-progress"
 import { EmailOfferDispatchReview } from "@/components/admin/email-offer-dispatch-review"
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
 import { EmailOfferDraftDialog } from "@/components/admin/email-offer-draft-dialog"
@@ -121,7 +122,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, canReject, can
     <Card>
       <CardHeader><CardTitle>Angebotsprüfung</CardTitle></CardHeader>
       <CardContent className="grid gap-4">
-        <p className="text-sm text-muted-foreground" role="status">{queued ? "Angebotsvorbereitung läuft im Hintergrund …" : description}</p>
+        {queued ? <OfferPreparationProgress /> : <p className="text-sm text-muted-foreground" role="status">{description}</p>}
         {draftReady && (
           <>
             <Button asChild variant="outline" className="w-fit">
@@ -487,7 +488,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {!emailReview && <p className="text-sm text-muted-foreground">Versand nach Prüfung und Freigabe.</p>}
             {!emailReview && <>
               {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
-              {queued && <p className="text-sm text-muted-foreground" role="status">Angebotsvorbereitung läuft im Hintergrund …</p>}
+              {queued && <OfferPreparationProgress />}
               {failure && <Alert variant="destructive"><AlertDescription>{failure.error || "Die Verarbeitung ist fehlgeschlagen."}</AlertDescription></Alert>}
               {failure?.quoteId ? (
                 <Button asChild><Link href={`/warenverwaltung/auftraege/${failure.quoteId}`}>Auftrag öffnen und fortsetzen</Link></Button>
@@ -525,7 +526,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
             {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
           </div>
-          {queued && <p className="text-sm text-muted-foreground" role="status">Angebotsvorbereitung läuft im Hintergrund …</p>}
+          {queued && <OfferPreparationProgress />}
           {(failure?.error || configurationError) && (
             <Alert variant="destructive"><AlertDescription>{failure?.error || configurationError}</AlertDescription></Alert>
           )}

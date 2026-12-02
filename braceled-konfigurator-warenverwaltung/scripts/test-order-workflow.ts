@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { canPrepareOrderShipping, getOrderNextStep, getOrderReopenTarget, getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
 import { getAcceptedGrossCents, parseAcceptedGrossPrice } from "../lib/konfigurator/offer-acceptance-price"
+import { getQuoteStatusLabel } from "../lib/konfigurator/quote-status"
 import type { QuoteRequest } from "../lib/konfigurator/types"
 
 const now = "2026-12-02T10:00:00Z"
@@ -22,6 +23,11 @@ assert.equal(getOrderWorkflow(offer, facts).annahme, "waiting")
 assert.equal(getOrderWorkflow({ ...offer, offer_payment_mode: null }, { allocationComplete: false }).annahme, "waiting")
 assert.equal(getOrderWorkflow(offer, facts).rechnung, "blocked")
 const accepted = { ...offer, status: "payment_pending", accepted_at: now } as const
+assert.equal(getQuoteStatusLabel(accepted), "Angebot angenommen")
+assert.equal(getQuoteStatusLabel(accepted, "created"), "Rechnung erstellt")
+assert.equal(getQuoteStatusLabel(accepted, "sent"), "Rechnung versendet")
+assert.equal(getQuoteStatusLabel({ ...accepted, status: "paid" }, "sent"), "Gebucht")
+assert.equal(getQuoteStatusLabel({ ...accepted, status: "cancelled" }, "sent"), "Storniert")
 const invoice = getOrderWorkflow(accepted, facts)
 assert.equal(invoice.annahme, "done")
 assert.equal(invoice.rechnung, "ready")

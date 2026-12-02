@@ -19,7 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Archive, ArchiveRestore, MoreHorizontal, Plus, Search } from "lucide-react"
-import { archiveQuote, unarchiveQuote } from "@/lib/actions/quotes"
+import { archiveQuote, unarchiveQuote, type QuoteListItem } from "@/lib/actions/quotes"
 import { toast } from "@/hooks/use-toast"
 import {
   STATUS_LABELS,
@@ -37,7 +37,7 @@ import { EMAIL_OFFER_INBOX, getEmailFingerprint, isForwardedEmailReference } fro
 import { PRODUCT_OPTIONS } from "@/lib/konfigurator/product-info"
 import type { OrderEmailIntake } from "@/lib/konfigurator/email-offer-intake"
 import type { OrderTodo } from "@/lib/konfigurator/order-todo-priority"
-import type { QuoteRequest, QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
+import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 
 const FILTER_STATUSES: (QuoteStatus | "all" | "active" | "fulfillment_open")[] = [
   "all",
@@ -53,7 +53,7 @@ const FILTER_STATUSES: (QuoteStatus | "all" | "active" | "fulfillment_open")[] =
 ]
 
 type EmailRow = OrderEmailIntake & { action: string | null }
-type OrderRow = { kind: "quote"; quote: QuoteRequest; date: string } | { kind: "email"; intake: EmailRow; date: string }
+type OrderRow = { kind: "quote"; quote: QuoteListItem; date: string } | { kind: "email"; intake: EmailRow; date: string }
 
 function NextStepCell({ todo, children }: { todo?: OrderTodo; children: ReactNode }) {
   return (
@@ -68,7 +68,7 @@ function NextStepCell({ todo, children }: { todo?: OrderTodo; children: ReactNod
 }
 
 interface QuotesListPanelProps {
-  quotes: QuoteRequest[]
+  quotes: QuoteListItem[]
   stats: Record<string, number>
   emailRows: EmailRow[]
   emailRequestCount: number
@@ -378,7 +378,7 @@ export function QuotesListPanel({
                         </TableCell>
                         <TableCell>
                           <Badge variant={statusBadgeVariant(q.status)}>
-                            {q.payment_received_at && q.status !== "paid" ? "Bezahlt · Lager klären" : getQuoteStatusLabel(q)}
+                            {q.payment_received_at && q.status !== "paid" ? "Bezahlt · Lager klären" : getQuoteStatusLabel(q, q.invoiceStatus)}
                           </Badge>
                         </TableCell>
                         <TableCell>

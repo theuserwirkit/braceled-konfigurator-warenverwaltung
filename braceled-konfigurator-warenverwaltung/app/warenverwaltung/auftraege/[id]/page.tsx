@@ -83,6 +83,7 @@ export default async function AuftragDetailPage({
     quote.status === "paid" && config.druck ? getPrintProof(quoteId) : null,
   ])
   const activeBooking = warehouseData.primaryBooking?.status === "STORNIERT" ? null : warehouseData.primaryBooking
+  const invoiceStatus = invoiceReview?.sentAt ? "sent" : invoiceReview?.created ? "created" : null
   const { baseComplete, bandComplete } = getQuoteAllocationReadiness(quote, activeBooking)
   const allocationComplete = quote.status === "paid" && baseComplete && bandComplete
   const price = quote.price_snapshot_json as {
@@ -167,7 +168,7 @@ export default async function AuftragDetailPage({
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">{SOURCE_LABELS[quote.source]}</Badge>
             <Badge variant={statusBadgeVariant(quote.status)}>
-              {getQuoteStatusLabel(quote)}
+              {getQuoteStatusLabel(quote, invoiceStatus)}
             </Badge>
           </div>
         </div>

@@ -30,6 +30,7 @@ import {
 } from "@/lib/konfigurator/angebot-access"
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
+import type { QuoteInvoiceStatus } from "@/lib/konfigurator/quote-status"
 import { formatDate } from "@/lib/utils/date"
 
 export type { ExternalQuoteInput }
@@ -47,6 +48,8 @@ export type QuoteListOptions = {
   limit?: number
   offset?: number
 }
+
+export type QuoteListItem = QuoteRequest & { invoiceStatus: QuoteInvoiceStatus | null }
 
 const ACTIVE_QUOTE_STATUSES: QuoteStatus[] = ["submitted", "payment_pending", "approved"]
 
@@ -153,7 +156,7 @@ export async function getQuoteById(id: number): Promise<QuoteRequest | null> {
 export async function listQuoteRequests(
   filters?: QuoteListFilters,
   options?: QuoteListOptions,
-): Promise<QuoteRequest[]> {
+): Promise<QuoteListItem[]> {
   await requireRole(["ADMIN", "EDITOR"])
 
   const sql = getDb()
@@ -211,9 +214,13 @@ export async function listQuoteRequests(
         qr.archived_at,
         qr.created_at,
         qr.updated_at,
-        l.email AS lead_email
+        l.email AS lead_email,
+        invoice.sevdesk_invoice_id IS NOT NULL AS invoice_created,
+        invoice.sent_at IS NOT NULL AS invoice_sent
       FROM quote_requests qr
       JOIN leads l ON l.id = qr.lead_id
+      LEFT JOIN quote_sevdesk_invoices invoice
+        ON qr.status = 'payment_pending' AND invoice.quote_id = qr.id AND invoice.sevdesk_order_id = qr.sevdesk_order_id
       WHERE qr.status != 'draft'
         AND (${statusFilter}::text[] IS NULL OR qr.status = ANY(${statusFilter}::text[]))
         AND (${!fulfillmentOpenOnly}::boolean OR qr.fulfillment_status IS NULL OR qr.fulfillment_status != 'zurueckgepackt')
@@ -252,7 +259,10 @@ export async function listQuoteRequests(
       LIMIT ${safeLimit} OFFSET ${offset}
     `
 
-  return rows.map((row) => mapQuoteRow(row))
+  return rows.map(({ invoice_created, invoice_sent, ...row }) => ({
+    ...mapQuoteRow(row),
+    invoiceStatus: invoice_sent ? "sent" : invoice_created ? "created" : null,
+  }))
 }
 
 export async function getQuoteRequestStats(options?: {

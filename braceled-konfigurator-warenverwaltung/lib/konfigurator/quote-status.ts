@@ -17,7 +17,16 @@ export const SOURCE_LABELS: Record<QuoteSource, string> = {
   manual: "Manuell",
 }
 
-export function getQuoteStatusLabel(quote: Pick<QuoteRequest, "status" | "manual_offer_delivery">): string {
+export type QuoteInvoiceStatus = "created" | "sent"
+
+export function getQuoteStatusLabel(
+  quote: Pick<QuoteRequest, "status" | "manual_offer_delivery">,
+  invoiceStatus: QuoteInvoiceStatus | null = null,
+): string {
+  if (quote.status === "payment_pending") {
+    if (invoiceStatus === "sent") return "Rechnung versendet"
+    if (invoiceStatus === "created") return "Rechnung erstellt"
+  }
   if (quote.manual_offer_delivery === "draft_ready") return "Angebot zur Prüfung"
   if (quote.manual_offer_delivery === "draft_rejected") return "Angebotsentwurf abgelehnt"
   if (quote.manual_offer_delivery === "pending") return "Angebotsentwurf ausstehend"

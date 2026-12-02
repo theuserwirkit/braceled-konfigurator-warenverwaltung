@@ -83,10 +83,10 @@ export function OrderTodos({ compact = false }: { compact?: boolean }) {
         <details className="text-sm text-muted-foreground">
           <summary className="cursor-pointer font-medium">Wann ist ein Task fällig?</summary>
           <ul className="mt-2 list-disc space-y-1 pl-5">
-            <li>Auf Annahme, Zahlung oder Probedruck-Kommentare reagiert das Team bis zum nächsten Arbeitstag. Ein früherer Versandtermin zieht die Frist vor.</li>
+            <li>Für interne Reaktionen wie Angebotsprüfung, Rechnungsversand und Probedruck-Kommentare hat das Team zwei Werktage. Eine frühere Versandfrist zieht die Reaktionsfrist vor.</li>
             <li>Für Packen, Druck und Versand zählt der frühere Termin aus geplanter Abholung und spätestem Versand laut Lieferpaket. Für Rückgaben zählt der Rückgabetermin.</li>
-            <li>Grün gilt ab fünf Kalendertagen Restfrist und für Tasks ohne feste Frist. Gelb gilt bei zwei bis vier Tagen Restfrist. Rot gilt ab dem Tag vor der Frist und bleibt bei überfälligen Tasks.</li>
-            <li>Arbeitstage sind Montag bis Freitag. Die Fristen richten sich nach dem Datum in Deutschland.</li>
+            <li>Gelb gilt ab vier Kalendertagen vor der Frist bis einschließlich Fälligkeitstag. Rot gilt ab dem Tag danach. Grün gilt ab fünf Kalendertagen Restfrist und für Tasks ohne feste Frist.</li>
+            <li>Werktage sind Montag bis Freitag. Die Fristen richten sich nach dem Datum in Deutschland.</li>
           </ul>
         </details>
       </CardContent>

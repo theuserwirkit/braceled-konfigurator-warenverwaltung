@@ -6,13 +6,16 @@ import {
 
 const friday = orderTodoDay("2026-12-04")!
 const monday = orderTodoDay("2026-12-07")!
+const tuesday = orderTodoDay("2026-12-08")!
 const response = orderResponseDeadline("2026-12-04T20:00:00Z", "Antwort bis")
 
 assert.equal(orderTodoDay("2026-12-03T23:10:00Z")?.getTime(), friday.getTime())
-assert.equal(response?.day.getTime(), monday.getTime())
+assert.equal(orderResponseDeadline("2026-12-02", "Antwort bis")?.day.getTime(), friday.getTime())
+assert.equal(response?.day.getTime(), tuesday.getTime(), "Zwei Werktage übers Wochenende")
 assert.equal(orderTodoUrgency(response, friday).priority, "due_soon", "Restfrist zählt in Kalendertagen")
-assert.equal(orderTodoUrgency(response, monday).priority, "due_today")
-assert.equal(orderTodoUrgency(response, orderTodoDay("2026-12-08")!).priority, "overdue")
+assert.equal(orderTodoUrgency(response, monday).priority, "due_tomorrow")
+assert.equal(orderTodoUrgency(response, tuesday).priority, "due_today")
+assert.equal(orderTodoUrgency(response, orderTodoDay("2026-12-09")!).priority, "overdue")
 
 for (const [deadline, expected] of [
   ["2026-12-05", "due_tomorrow"],
@@ -26,7 +29,9 @@ for (const [deadline, expected] of [
 assert.equal(orderTodoUrgency(undefined, friday).priority, "scheduled")
 
 const earlierPickup = orderTodoDeadline("2026-12-04", "Abholung am")
-assert.equal(firstOrderDeadline(response, earlierPickup), earlierPickup, "Fixer Versandtermin zieht die Reaktionsfrist vor")
+const deadlineWithPickup = firstOrderDeadline(response, earlierPickup)
+assert.equal(deadlineWithPickup, earlierPickup, "Fixer Versandtermin zieht die Reaktionsfrist vor")
+assert.equal(orderTodoUrgency(deadlineWithPickup, friday).priority, "due_today")
 assert.equal(orderTodoUrgency(earlierPickup, monday).priority, "overdue")
 
 const todo = (href: string, orderId?: number, priority: OrderTodo["priority"] = "scheduled", commissioned = true) => ({

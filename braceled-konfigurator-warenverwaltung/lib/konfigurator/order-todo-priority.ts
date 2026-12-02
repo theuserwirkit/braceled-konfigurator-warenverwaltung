@@ -30,7 +30,7 @@ export function orderTodoDeadline(value: string | Date | null | undefined, label
 
 export function orderResponseDeadline(value: string | Date | null | undefined, label: string) {
   const day = orderTodoDay(value)
-  return day ? { day: addWorkdays(day, 1), label } : undefined
+  return day ? { day: addWorkdays(day, 2), label } : undefined
 }
 
 export function firstOrderDeadline(a: OrderTodoDeadline | undefined, b: OrderTodoDeadline | undefined) {

@@ -59,7 +59,7 @@ function NextStepCell({ todo, children }: { todo?: OrderTodo; children: ReactNod
   return (
     <TableCell className="text-sm">
       {todo ? (
-        <Link href={todo.href} className="inline-block min-w-36 hover:underline" onClick={(event) => event.stopPropagation()}>
+        <Link href={todo.href} className="grid min-w-36 hover:underline" onClick={(event) => event.stopPropagation()}>
           <OrderTaskBadge todo={todo} />
         </Link>
       ) : children}

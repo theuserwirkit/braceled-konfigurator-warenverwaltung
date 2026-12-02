@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import { BRACELED_EMAIL_FOOTER, stripBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import type { OrderEmailMessage } from "@/lib/konfigurator/order-email"
 
 export function OrderMailForm({ recipient, draft, attachment, label = "Freigeben und senden", send }: {
@@ -15,7 +16,7 @@ export function OrderMailForm({ recipient, draft, attachment, label = "Freigeben
   send: (message: OrderEmailMessage) => Promise<{ success: boolean; error?: string }>
 }) {
   const router = useRouter()
-  const [message, setMessage] = useState(draft)
+  const [message, setMessage] = useState(() => ({ ...draft, body: stripBraceledEmailFooter(draft.body) }))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
 
@@ -48,6 +49,10 @@ export function OrderMailForm({ recipient, draft, attachment, label = "Freigeben
         <Textarea required maxLength={20000} rows={7} disabled={pending} value={message.body}
           onChange={(event) => setMessage({ ...message, body: event.target.value })} />
       </label>
+      <details className="text-sm text-muted-foreground">
+        <summary className="cursor-pointer">Signatur und Impressum</summary>
+        <p className="mt-2 whitespace-pre-wrap break-words">{BRACELED_EMAIL_FOOTER}</p>
+      </details>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex justify-end">
         <Button disabled={pending || !message.subject.trim() || !message.body.trim()}>{pending ? "Wird gesendet …" : label}</Button>

@@ -11,6 +11,7 @@ import {
 } from "@/lib/konfigurator/product-info"
 import { getQuotePaymentAmountCents, QUOTE_PAYMENT_CURRENCY } from "@/lib/konfigurator/quote-payment"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
+import { readStripeOfferFeeNetCents } from "@/lib/konfigurator/stripe-offer-fee"
 
 const STRIPE_NAME_MAX = 250
 const STRIPE_DESCRIPTION_MAX = 500
@@ -139,6 +140,7 @@ export async function createCheckoutSessionForQuote(
   ])).digest("hex")
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
+    ...((readStripeOfferFeeNetCents(quote.price_snapshot_json) ?? 0) > 0 ? { payment_method_types: ["card"] as ["card"] } : {}),
     customer_email: customerEmail,
     invoice_creation: { enabled: false },
     adaptive_pricing: { enabled: false },

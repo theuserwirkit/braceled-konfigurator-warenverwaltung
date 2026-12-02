@@ -5,6 +5,7 @@ import { getVersandDienstleisterLabel } from "@/lib/konfigurator/versand-dienstl
 import { formatDate } from "@/lib/utils/date"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { buildAnnahmeUrl, buildBezahlenUrl } from "@/lib/konfigurator/angebot-annahme"
+import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 
 export type TemplateVars = Record<string, string>
 
@@ -68,7 +69,7 @@ export function buildQuoteTemplateVars(
   const netto = price.gesamt_netto || 0
   const brutto = price.gesamt_brutto || 0
   const mwst = price.mwst_19 ?? Math.round((brutto - netto) * 100) / 100
-  const trackingNr = quote.tracking_number || extra.tracking_nr || ""
+  const trackingNr = extra.tracking_nr || quote.tracking_number || ""
   const versandDienstleister = getVersandDienstleisterLabel(
     extra.versand_dienstleister || quote.versand_dienstleister,
   )
@@ -78,6 +79,7 @@ export function buildQuoteTemplateVars(
       : `Sendungsverfolgung: ${trackingNr}`
     : ""
   const paymentUrl = quote.stripe_payment_link_url || extra.zahlungslink || ""
+  const acceptedCents = quote.accepted_at ? getAcceptedGrossCents(quote.price_snapshot_json) : null
 
   return {
     anfrage_id: String(quote.id),
@@ -93,6 +95,7 @@ export function buildQuoteTemplateVars(
     angebot_netto_eur: formatEur(netto),
     angebot_mwst_eur: formatEur(mwst),
     angebot_brutto_eur: formatEur(brutto),
+    vereinbarter_brutto_eur: formatEur(acceptedCents === null ? brutto : acceptedCents / 100),
     gueltig_bis: quote.expires_at ? formatDate(quote.expires_at) : "",
     annahme_url: buildAnnahmeUrl(statusUrl),
     bezahlen_url: buildBezahlenUrl(statusUrl),

@@ -6,6 +6,8 @@ import { getQuoteById, getQuoteRequestStats } from "@/lib/actions/quotes"
 import { listFulfillmentEvents } from "@/lib/actions/fulfillment"
 import { getQuoteAllocationReadiness, getQuoteWarehouseSummary } from "@/lib/konfigurator/warehouse-summary"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
+import { buildBezahlenUrl, canPayOnline } from "@/lib/konfigurator/angebot-annahme"
+import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { buildOfferHeader, readSevdeskOfferHeader } from "@/lib/konfigurator/sevdesk-offer"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
@@ -111,7 +113,7 @@ export default async function AuftragDetailPage({
   } : undefined
   const offerReview = quote.manual_offer_delivery ? (
     <ManualOfferReview
-      key={`${quote.id}:${quote.manual_offer_delivery}:${linkedOffer?.email_dispatch_key ?? ""}`}
+      key={`${quote.id}:${quote.manual_offer_delivery}:${quote.offer_payment_mode}:${quote.price_snapshot_json.gesamt_brutto}:${linkedOffer?.email_dispatch_key ?? ""}`}
       quoteId={quote.id}
       status={quote.manual_offer_delivery}
       orderNumber={quote.sevdesk_order_number}
@@ -176,6 +178,9 @@ export default async function AuftragDetailPage({
           leadEmail={quote.lead_email || ""}
           events={events}
           stripeConfigured={isStripeConfigured()}
+          stripePaymentUrl={userCanAdmin && isStripeConfigured() && canPayOnline(quote)
+            ? buildBezahlenUrl(new URL(`/angebot/${quote.public_token}`, getAppBaseUrl()).href)
+            : undefined}
           sevdeskConfigured={isSevdeskConfigured()}
           allocationComplete={allocationComplete}
           warehousePanelProps={warehousePanelProps}

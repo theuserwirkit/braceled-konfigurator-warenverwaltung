@@ -55,6 +55,10 @@ async function buildSevdeskOfferForQuoteId(
     }
   }
 
+  if (quote.sevdesk_order_id && quote.offer_payment_mode === "stripe" && quote.status === "submitted") {
+    return { success: false, error: "Bitte das Stripe-Angebots-PDF über die Zahlungsart aktualisieren." }
+  }
+
   if (quote.sevdesk_order_id && !options?.allowExisting) {
     return {
       success: false,

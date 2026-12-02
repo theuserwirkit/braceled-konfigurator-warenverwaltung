@@ -36,6 +36,7 @@ import {
   stripeCheckoutPaymentFailed,
 } from "@/lib/konfigurator/stripe"
 import { isSevdeskInvoiceCheckout, matchesStripeCheckoutPayment, type StripeCheckoutPayment } from "@/lib/konfigurator/quote-payment"
+import { getOfferDraftPaymentError } from "@/lib/konfigurator/stripe-offer-fee"
 import {
   canPayOnline,
   computeOfferExpiry,
@@ -45,7 +46,7 @@ import {
 } from "@/lib/konfigurator/angebot-annahme"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
-import { canCustomerEditQuoteStatus } from "@/lib/konfigurator/quote-status"
+import { canCustomerEditQuote } from "@/lib/konfigurator/quote-status"
 import { mergeCustomerEditConfig, buildChangeSummary } from "@/lib/konfigurator/quote-customer-edit"
 import {
   ensureInitialQuoteVersion,
@@ -440,7 +441,7 @@ export async function updateQuoteByPublicToken(input: {
     if (!rows.length) return { success: false, error: "Anfrage nicht gefunden" }
     const quote = mapQuoteRow(rows[0])
 
-    if (quote.payment_received_at || !canCustomerEditQuoteStatus(quote.status)) {
+    if (!canCustomerEditQuote(quote)) {
       return { success: false, error: "Änderung in diesem Status nicht möglich" }
     }
 
@@ -450,17 +451,16 @@ export async function updateQuoteByPublicToken(input: {
     if (!price.gueltig) {
       return { success: false, error: price.fehler.join("; ") }
     }
-    if (quote.stripe_checkout_session_id && !(await closeStripeCheckoutSession(quote.stripe_checkout_session_id))) {
-      return { success: false, error: "Stripe verarbeitet bereits eine Zahlung für diesen Auftrag." }
-    }
-
     const revision = await withInteractiveTransaction(async (query) => {
       await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`configurator-offer:${quote.id}`])
       const current = await getQuoteByIdInternal(quote.id, query)
-      if (!current || current.archived_at || current.payment_received_at || !canCustomerEditQuoteStatus(current.status) ||
+      if (!current || !canCustomerEditQuote(current) ||
           current.stripe_checkout_session_id !== quote.stripe_checkout_session_id ||
-          JSON.stringify(current.config_json) !== JSON.stringify(previous) ||
-          (current.accepted_at && (await getOrderInvoiceReview(current, query))?.sentAt)) return null
+          JSON.stringify(current.config_json) !== JSON.stringify(previous)) return null
+
+      if (current.stripe_checkout_session_id && !(await closeStripeCheckoutSession(current.stripe_checkout_session_id))) {
+        return null
+      }
 
       await ensureInitialQuoteVersion({
         quoteRequestId: quote.id, config: previous, price: quote.price_snapshot_json, changedBy: "system",
@@ -488,7 +488,7 @@ export async function updateQuoteByPublicToken(input: {
       }
       return { versionNumber, changeSummary }
     })
-    if (!revision) return { success: false, error: "Die Anfrage wurde geändert oder die Rechnung bereits versendet." }
+    if (!revision) return { success: false, error: "Die Anfrage wurde inzwischen geändert oder der Status lässt keine Änderung zu." }
     const { versionNumber, changeSummary } = revision
     const hold = await reserveQuoteStock(quote.id)
     if (!hold.success) {
@@ -577,9 +577,11 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
           expires_at = $3, updated_at = NOW()
         WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
           AND sevdesk_order_id = $4 AND offer_pdf_filename = $5 AND offer_pdf_data IS NOT NULL
-          AND email_dispatch_key IS NULL
+          AND email_dispatch_key IS NULL AND offer_payment_mode IS NOT DISTINCT FROM $6
+          AND price_snapshot_json = $7::jsonb
         RETURNING id
-      `, [quote.id, paymentMode, expiresAt, orderId, quote.offer_pdf_filename])
+      `, [quote.id, paymentMode, expiresAt, orderId, quote.offer_pdf_filename, quote.offer_payment_mode,
+        JSON.stringify(quote.price_snapshot_json)])
       if (!updated) return false
 
       const mail = await sendApprovalCustomerEmail({
@@ -626,6 +628,14 @@ export async function approveQuoteRequest(
       return { success: false, error: "Bitte den Angebotsentwurf am Auftrag prüfen und zum Versand freigeben." }
     }
 
+    const paymentMode: OfferPaymentMode = options?.skipStripe === undefined
+      ? quote.offer_payment_mode ?? "manual"
+      : options.skipStripe ? "manual" : "stripe"
+    if (quote.source !== "n8n_email" || isForwardedEmailReference(quote.external_ref)) {
+      const paymentError = getOfferDraftPaymentError(quote.price_snapshot_json, paymentMode, isStripeConfigured())
+      if (paymentError) return { success: false, error: paymentError }
+    }
+
     const availError = await revalidateAvailability(quote)
     if (availError) return { success: false, error: availError }
 
@@ -635,7 +645,6 @@ export async function approveQuoteRequest(
     const sql = getDb()
 
     if (quote.source === "n8n_email" && isForwardedEmailReference(quote.external_ref)) {
-      const paymentMode = !options?.skipStripe && isStripeConfigured() ? "stripe" : "manual"
       return approveForwardedEmailOffer(quote, lead.email, paymentMode, options?.message)
     }
 
@@ -657,8 +666,6 @@ export async function approveQuoteRequest(
       return { success: true }
     }
 
-    const paymentMode: OfferPaymentMode =
-      !options?.skipStripe && isStripeConfigured() ? "stripe" : "manual"
     const expiresAt = options?.offerExpiresAt ?? computeOfferExpiry().toISOString()
 
     if (!options?.deferCustomerEmail && quote.source === "konfigurator" && (!quote.offer_pdf_filename || !quote.sevdesk_order_id)) {
@@ -669,7 +676,9 @@ export async function approveQuoteRequest(
       await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`configurator-offer:${quoteId}`])
       const current = await getQuoteByIdInternal(quoteId, query)
       if (!current || current.status !== "submitted" || current.archived_at || current.booking_id == null ||
-          current.offer_pdf_filename !== quote.offer_pdf_filename || current.sevdesk_order_id !== quote.sevdesk_order_id) return false
+          current.offer_pdf_filename !== quote.offer_pdf_filename || current.sevdesk_order_id !== quote.sevdesk_order_id ||
+          current.offer_payment_mode !== quote.offer_payment_mode ||
+          JSON.stringify(current.price_snapshot_json) !== JSON.stringify(quote.price_snapshot_json)) return false
       await query(`
         UPDATE quote_requests SET status = 'approved', approved_at = NOW(), offer_payment_mode = $2,
           accepted_at = NULL, accepted_ip = NULL, expires_at = $3, stripe_checkout_session_id = NULL,

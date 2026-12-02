@@ -13,11 +13,13 @@ export function QuoteOfferPdfUpload({
   filename,
   sevdeskConfigured = false,
   sevdeskOrderNumber,
+  stripe = false,
 }: {
   quoteId: number
   filename: string | null
   sevdeskConfigured?: boolean
   sevdeskOrderNumber?: string | null
+  stripe?: boolean
 }) {
   const router = useRouter()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -101,10 +103,10 @@ export function QuoteOfferPdfUpload({
     <div className="space-y-2 rounded-md border bg-muted/20 p-3">
       <Label className="flex items-center gap-2">
         <FileText className="h-4 w-4" />
-        Angebots-PDF (sevDesk oder manuell)
+        {stripe ? "Angebots-PDF aus sevdesk" : "Angebots-PDF (sevDesk oder manuell)"}
       </Label>
       <p className="text-xs text-muted-foreground">
-        Wird bei Freigabe und Zahlungsbestätigung als Anhang an die Kunden-Mail gesendet.
+        Das Angebots-PDF wird beim Angebotsversand angehängt.
       </p>
       {sevdeskOrderNumber && (
         <p className="text-xs text-muted-foreground">
@@ -138,7 +140,7 @@ export function QuoteOfferPdfUpload({
               )}
             </Button>
           </div>
-          {sevdeskConfigured && sevdeskOrderNumber && (
+          {!stripe && sevdeskConfigured && sevdeskOrderNumber && (
             <Button
               type="button"
               variant="outline"
@@ -173,7 +175,7 @@ export function QuoteOfferPdfUpload({
               In sevDesk erstellen
             </Button>
           )}
-          {sevdeskConfigured && sevdeskOrderNumber && (
+          {!stripe && sevdeskConfigured && sevdeskOrderNumber && (
             <Button
               type="button"
               variant="outline"
@@ -189,7 +191,7 @@ export function QuoteOfferPdfUpload({
               sevDesk-Angebot erneut erstellen
             </Button>
           )}
-          <input
+          {!stripe && <input
             ref={inputRef}
             type="file"
             accept="application/pdf"
@@ -199,8 +201,8 @@ export function QuoteOfferPdfUpload({
               if (file) void handleUpload(file)
               e.target.value = ""
             }}
-          />
-          <Button
+          />}
+          {!stripe && <Button
             type="button"
             variant="outline"
             size="sm"
@@ -213,7 +215,7 @@ export function QuoteOfferPdfUpload({
               <Upload className="mr-2 h-4 w-4" />
             )}
             PDF hochladen
-          </Button>
+          </Button>}
         </div>
       )}
     </div>

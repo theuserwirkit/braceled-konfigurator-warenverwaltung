@@ -1,7 +1,8 @@
 import type { VerificationTarget } from "@/lib/konfigurator/verification-target"
 import { Resend } from "resend"
-import { EMAIL_KONFIGURATOR, EMAIL_TECH, RESEND_FROM_DEFAULT } from "@/lib/contact-emails"
+import { EMAIL_KONFIGURATOR, RESEND_FROM_DEFAULT } from "@/lib/contact-emails"
 import { buildEmailBodies } from "@/lib/konfigurator/email-html"
+import { withBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 import { getEmailTemplateByKey } from "@/lib/konfigurator/email-template-store"
 import {
@@ -102,7 +103,7 @@ export async function renderEmailPreview(params: {
   const vars = buildQuoteTemplateVars(params.quote, params.leadEmail, params.extraVars)
   return {
     subject: renderTemplateText(template.subject, vars),
-    body: renderTemplateText(template.body, vars),
+    body: withBraceledEmailFooter(renderTemplateText(template.body, vars)),
   }
 }
 
@@ -123,19 +124,14 @@ export async function sendVerificationEmail(email: string, token: string, target
 
   const body = `Hallo,
 
-bitte bestätige deine E-Mail-Adresse, um den ${destination} zu nutzen:
+du hast den Zugang zum ${destination} angefragt. Bestätige bitte deine E-Mail-Adresse über diesen Link:
 
 ${verifyUrl}
 
-Der Link ist 24 Stunden gültig.
-
-Bitte nicht auf diese E-Mail antworten. Fragen bitte an ${EMAIL_TECH}
-
-Viele Grüße
-Dein WIRKUNG-Team`
+Der Link ist 24 Stunden gültig. Danach kannst du deine Konfiguration erstellen und eine Anfrage an uns senden. Falls du den Zugang nicht angefragt hast, kannst du diese Nachricht ignorieren.`
   const result = await sendTemplatedEmail({
     email,
-    subject: "Bitte bestätige deine E-Mail – WIRKUNG Wristlink",
+    subject: "Bestätige deine E-Mail-Adresse für BraceLED",
     text: body,
   })
 
@@ -289,7 +285,7 @@ export async function sendCustomerPaidEmail(params: {
 export async function sendN8nApprovedOfferEmail(params: { email: string; offerText: string }) {
   return sendTemplatedEmail({
     email: params.email,
-    subject: "Ihr WIRKUNG Wristlink Angebot",
+    subject: "Dein Angebot für BraceLED LED-Armbänder",
     text: params.offerText,
   })
 }
@@ -301,18 +297,14 @@ export async function sendCustomerSubmittedEmail(params: {
 }) {
   const body = `Hallo,
 
-vielen Dank für deinen Auftrag #${params.quoteId}. Wir prüfen deine Konfiguration und melden uns in Kürze bei dir – bald wissen wir mehr über die Verfügbarkeit für dein Event.
+vielen Dank für deine Anfrage #${params.quoteId}. Wir prüfen jetzt deine Konfiguration, den gewünschten Termin und die Verfügbarkeit der LED-Armbänder. Sobald das Angebot vorliegt, informieren wir dich per E-Mail.
 
-Status und Angebot findest du hier (Zugang mit der Postleitzahl deiner Firmenadresse):
+Den aktuellen Stand deiner Anfrage findest du hier. Für den Zugang brauchst du die Postleitzahl deiner Firmenadresse:
 ${params.offerUrl}
-
-Bitte nicht auf diese E-Mail antworten. Fragen bitte an ${EMAIL_TECH}
-
-Viele Grüße
-Dein WIRKUNG-Team`
+`
   return sendTemplatedEmail({
     email: params.email,
-    subject: "Auftrag eingegangen – WIRKUNG Wristlink",
+    subject: `Deine BraceLED-Anfrage #${params.quoteId} ist eingegangen`,
     text: body,
   })
 }

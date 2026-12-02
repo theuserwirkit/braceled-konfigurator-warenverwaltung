@@ -1,5 +1,8 @@
 import type { QuoteStatus } from "@/lib/konfigurator/types"
 import { REJECTION_REASONS } from "@/lib/konfigurator/rejection-reasons"
+import { toBerlinDate } from "@/lib/utils/date"
+
+export { toBerlinDate }
 
 export type KpiPeriodTyp = "jahr" | "quartal" | "monat"
 
@@ -65,19 +68,6 @@ function pad2(n: number): string {
 
 function ymd(year: number, month: number, day: number): string {
   return `${year}-${pad2(month)}-${pad2(day)}`
-}
-
-const berlinDateFormat = new Intl.DateTimeFormat("sv-SE", {
-  timeZone: "Europe/Berlin",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-})
-
-/** Kalenderdatum (YYYY-MM-DD) in Europe/Berlin; reine Datumsstrings bleiben unverändert. */
-export function toBerlinDate(value: string | Date): string {
-  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value
-  return berlinDateFormat.format(typeof value === "string" ? new Date(value) : value)
 }
 
 export function monthKey(date: string): string {

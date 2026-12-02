@@ -1,6 +1,6 @@
 import { getQuoteByPublicToken } from "@/lib/actions/quotes"
 import { hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { canCustomerEditQuoteStatus } from "@/lib/konfigurator/quote-status"
+import { canCustomerEditQuote } from "@/lib/konfigurator/quote-status"
 
 export async function GET(
   _req: Request,
@@ -13,7 +13,7 @@ export async function GET(
   }
   const quote = await getQuoteByPublicToken(token)
   if (!quote) return Response.json({ error: "Nicht gefunden" }, { status: 404 })
-  if (quote.payment_received_at || !canCustomerEditQuoteStatus(quote.status)) {
+  if (!canCustomerEditQuote(quote)) {
     return Response.json({ error: "Nicht editierbar" }, { status: 409 })
   }
   return Response.json({

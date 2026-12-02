@@ -46,13 +46,9 @@ export function statusBadgeVariant(
 
 export const ACTIVE_STATUSES: QuoteStatus[] = ["submitted", "payment_pending", "approved"]
 
-/** Status, in denen Kunden die Anfrage noch ändern dürfen (bis Zahlung). */
-export const CUSTOMER_EDITABLE_STATUSES: QuoteStatus[] = [
-  "submitted",
-  "approved",
-  "payment_pending",
-]
-
-export function canCustomerEditQuoteStatus(status: QuoteStatus): boolean {
-  return CUSTOMER_EDITABLE_STATUSES.includes(status)
+export function canCustomerEditQuote(
+  quote: Pick<QuoteRequest, "status" | "accepted_at" | "payment_received_at" | "archived_at">,
+): boolean {
+  return (quote.status === "submitted" || quote.status === "approved") &&
+    !quote.accepted_at && !quote.payment_received_at && !quote.archived_at
 }

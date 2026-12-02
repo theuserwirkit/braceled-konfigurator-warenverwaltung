@@ -68,15 +68,20 @@ export function OrderProofStep({ quoteId, customer, proof, editable }: {
           <p className="whitespace-pre-wrap break-words">{proof.comment}</p>
         </div>}
       </>}
-      {editable && proof && !proof.sentAt && (draft ? (
-        <OrderMailForm recipient={customer} draft={draft} attachment="BraceLED-Probedruck.jpg"
-          send={(message) => updateOrderOperations(quoteId, { kind: "proof_mail", proofId: proof.id, message })} />
-      ) : <OrderStepAction action={async () => {
-        const message = await previewOrderProofMail(quoteId)
-        if (!message) return { success: false, error: "Die Mailvorschau ist nicht verfügbar." }
-        setDraft(message)
-        return { success: true }
-      }}>Mailvorschau öffnen</OrderStepAction>)}
+      {editable && proof && !proof.sentAt && (
+        <div className="space-y-3">
+          <p className="text-sm">Versende die Freigabe-Mail, damit der Kunde den Probedruck in seiner Auftragsübersicht ansehen und freigeben kann.</p>
+          {draft ? (
+            <OrderMailForm recipient={customer} draft={draft} attachment="BraceLED-Probedruck.jpg" label="Probedruck-Mail senden"
+              send={(message) => updateOrderOperations(quoteId, { kind: "proof_mail", proofId: proof.id, message })} />
+          ) : <OrderStepAction disabled={!customer} action={async () => {
+            const message = await previewOrderProofMail(quoteId, proof.id)
+            if (!message) return { success: false, error: "Für dieses Foto ist keine Mailvorschau verfügbar. Bitte lade den Auftrag neu." }
+            setDraft(message)
+            return { success: true }
+          }}>Freigabe-Mail vorbereiten</OrderStepAction>}
+        </div>
+      )}
       {editable && <>
         <label className="grid gap-1 text-sm font-medium">
           {proof ? "Neues Probedruckfoto" : "Probedruckfoto"}
@@ -173,8 +178,8 @@ export function OrderShippingStep({ quoteId, customer, operations, carrier, trac
         {mailed ? <p className="text-sm">Tracking-Mail gesendet.</p> : editable && savedTracking && <OrderMailForm
           recipient={customer}
           draft={{
-            subject: "Sendungsverfolgung für deine BraceLED-Bestellung",
-            body: `Hallo,\n\nder Versand deiner Bestellung ist ${handedOver ? "bereits erfolgt" : "beauftragt"}.\n\n${getVersandDienstleisterLabel(savedCarrier)}\nTrackingnummer: ${savedTracking}\n\nViele Grüße\nDein BraceLED-Team`,
+            subject: handedOver ? "Deine BraceLED-Sendung ist unterwegs" : "Sendungsverfolgung für deinen BraceLED-Auftrag",
+            body: `Hallo,\n\n${handedOver ? "wir haben deine LED-Armbänder an den Versanddienstleister übergeben." : "wir haben den Versand deiner LED-Armbänder beauftragt."}\n\nVersanddienstleister: ${getVersandDienstleisterLabel(savedCarrier)}\nSendungsnummer: ${savedTracking}\n\nMit der Sendungsnummer kannst du den Zustellstatus beim Versanddienstleister abrufen. Die erste Meldung erscheint in der Regel nach dem ersten Scan.`,
           }}
           send={(message) => updateOrderOperations(quoteId, { kind: "shipping_mail", message })}
         />}

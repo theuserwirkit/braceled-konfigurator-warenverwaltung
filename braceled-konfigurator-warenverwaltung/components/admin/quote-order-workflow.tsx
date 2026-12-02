@@ -15,6 +15,10 @@ import { QuotePaymentWarehouseNotice } from "@/components/admin/quote-payment-wa
 import { QuoteWarehousePanel, type QuoteWarehousePanelProps } from "@/components/admin/quote-warehouse-panel"
 import { QuoteStockBooking } from "@/components/admin/quote-stock-booking"
 import { OfferDecision } from "@/components/admin/offer-decision"
+import { OrderOfferSummary } from "@/components/admin/order-offer-summary"
+import { StripePaymentLink } from "@/components/admin/stripe-payment-link"
+import { QuoteOfferPaymentSettings } from "@/components/admin/quote-offer-payment-settings"
+import { readStripeOfferFeeNetCents } from "@/lib/konfigurator/stripe-offer-fee"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { OrderProofStep, OrderShippingStep, OrderStepAction } from "@/components/admin/order-step-actions"
 import { advanceFulfillmentStep, reopenOrderFulfillmentStep } from "@/lib/actions/fulfillment"
@@ -23,8 +27,10 @@ import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
 import { canPrepareOrderShipping, getOrderNextStep, getOrderReturnOpenQuantity, getOrderWorkflow, getOrderReopenTarget, ORDER_STEPS, PACKING_PRINT_SKIPPED_NOTE, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
 import { canRecordStaffOfferDecision } from "@/lib/konfigurator/angebot-annahme"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
+import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
+import { buildOrderPaymentMailDraft, buildOrderPrintMailDraft } from "@/lib/konfigurator/order-email"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
-import { grossCents, type InvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { type InvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { PACKING_DOCUMENTS, type PackingDocument } from "@/lib/konfigurator/packing-sheet"
 import { formatEur } from "@/lib/pricing/preis-engine"
@@ -73,6 +79,7 @@ export type QuoteOrderWorkflowProps = {
   approvalHistory?: ReactNode
   invoiceReview: InvoiceReview | null
   offerSent: boolean
+  stripePaymentUrl?: string
   operations: OrderOperations | null
   proof: PrintProof | null
   initialStep?: OrderStep
@@ -80,7 +87,7 @@ export type QuoteOrderWorkflowProps = {
 
 export function QuoteOrderWorkflow({
   quote, userCanAdmin, leadEmail, events, stripeConfigured, sevdeskConfigured, allocationComplete,
-  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, operations, proof, initialStep,
+  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, stripePaymentUrl, operations, proof, initialStep,
 }: QuoteOrderWorkflowProps) {
   const legacyPaymentMail = events.some((event) => event.to_status === "angenommen" && event.mail_sent)
   const legacyPrintMail = events.some((event) => event.to_status === "bedruckt" && event.mail_sent)
@@ -122,6 +129,8 @@ export function QuoteOrderWorkflow({
   const tracking = operations?.shippingTracking ?? quote.tracking_number
   const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
   const acceptedGross = getAcceptedGrossCents(quote.price_snapshot_json)
+  const orderNumber = formatAuftragsNr(quote)
+  const paidGross = acceptedGross ?? Number(quote.price_snapshot_json.gesamt_brutto) * 100
   const nextBlocker = paymentBlocked ? "Bestandsbuchung offen." : next?.status === "waiting" ? "Wartet auf Kunden" :
     next?.step === "vorbereitung" && !primaryBooking ? "Bestandsbuchung fehlt." :
     next?.step === "vorbereitung" && !allocationComplete ? "Materialzuordnung offen." :
@@ -167,6 +176,20 @@ export function QuoteOrderWorkflow({
     )
   }
 
+  const offerSummary = <OrderOfferSummary quote={quote} canOpenPdf={userCanAdmin} />
+  const decisionForm = editable && canRecordStaffOfferDecision(quote) &&
+    <OfferDecision quoteId={quote.id} stripe={quote.offer_payment_mode === "stripe"} />
+  const paymentLink = stripePaymentUrl && <StripePaymentLink url={stripePaymentUrl} />
+  const feeNetCents = readStripeOfferFeeNetCents(quote.price_snapshot_json)
+  const paymentMode = quote.offer_payment_mode ?? "manual"
+  const paymentSettings = editable && quote.status === "submitted" &&
+    (quote.source !== "n8n_email" || isForwardedEmailReference(quote.external_ref)) && (
+      <QuoteOfferPaymentSettings key={`${quote.id}:${paymentMode}:${feeNetCents}`} quoteId={quote.id}
+        payment={paymentMode} stripeConfigured={stripeConfigured} feeNetCents={feeNetCents} hasSevdesk={Boolean(quote.sevdesk_order_id)}
+        pdfNeedsRefresh={quote.price_snapshot_json.stripe_offer_fee_needs_sync === true ||
+          (Boolean(quote.sevdesk_order_id && !quote.offer_pdf_filename) && quote.manual_offer_delivery !== "draft_rejected")} />
+    )
+
   function renderStep() {
     if (step === "anfrage") return <>
       <p className="text-sm">{buildOrderContext(quote)}</p>
@@ -183,45 +206,51 @@ export function QuoteOrderWorkflow({
       <p className="text-sm text-muted-foreground">
         {step === "probedruck" && quote.config_json.druck ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
       </p>
-      {step === "annahme" && renderReservation()}
+      {step === "annahme" && <>{offerSummary}{renderReservation()}</>}
     </>
 
     switch (step) {
       case "angebot":
         return <>
-          {renderReservation()}
+          {offerSummary}
+          {paymentSettings}
+          {decisionForm}
+          {paymentLink}
           {approvalHistory}
-          {editable && (offerReview || (quote.status === "submitted" && <QuoteApprovalActions quoteId={quote.id}
+          {editable && (offerReview || (quote.status === "submitted" && <QuoteApprovalActions key={`${paymentMode}:${quote.price_snapshot_json.gesamt_brutto}`} quoteId={quote.id}
             status={quote.status} source={quote.source} forwardedEmail={isForwardedEmailReference(quote.external_ref)}
-            stripeConfigured={stripeConfigured} offerPdfFilename={quote.offer_pdf_filename}
+            stripeConfigured={stripeConfigured} paymentMode={paymentMode} stripeOfferPrepared={Boolean(feeNetCents)}
+            paymentSettingsPending={quote.price_snapshot_json.stripe_offer_fee_needs_sync === true}
+            offerPdfFilename={quote.offer_pdf_filename}
             sevdeskConfigured={sevdeskConfigured} sevdeskOrderNumber={quote.sevdesk_order_number} embedded />))}
           {editable && ["approved", "payment_pending"].includes(quote.status) && <details className="rounded-md border p-3">
             <summary className="cursor-pointer text-sm font-medium">Auftrag stornieren</summary>
             <div className="mt-3"><QuoteApprovalActions quoteId={quote.id} status={quote.status} source={quote.source}
               stripeConfigured={stripeConfigured} embedded /></div>
           </details>}
+          {renderReservation()}
         </>
       case "annahme":
         if (status === "declined") return <>
+          {offerSummary}
           <p className="text-sm font-medium">Absagegrund</p>
           <p className="whitespace-pre-wrap break-words text-sm">{quote.rejection_reason}</p>
         </>
         if (quote.accepted_at) return <>
+          {offerSummary}
           <p className="text-sm">
             {quote.config_json.modus === "kauf" ? "Kaufangebot" : "Mietangebot"}
             {quote.sevdesk_order_number && ` ${quote.sevdesk_order_number}`} angenommen am {formatDateTime(quote.accepted_at)}.
           </p>
           {acceptedGross !== null && <p className="text-sm">Vereinbarter Gesamtpreis brutto <strong>{formatEur(acceptedGross / 100)}</strong></p>}
+          {paymentLink}
           {renderReservation()}
         </>
         return <>
-          <p className="text-sm">
-            {quote.offer_payment_mode && "Der Kunde kann online annehmen. "}
-            Eine bereits erhaltene Zusage oder Absage kannst du hier erfassen.
-          </p>
+          {offerSummary}
+          {quote.offer_payment_mode && <p className="text-sm text-muted-foreground">Der Kunde kann auf der Angebotsseite zusagen.</p>}
+          {decisionForm}
           {renderReservation()}
-          {editable && canRecordStaffOfferDecision(quote) && <OfferDecision quoteId={quote.id}
-            offerGrossCents={grossCents(quote.price_snapshot_json.gesamt_brutto)} stripe={quote.offer_payment_mode === "stripe"} />}
         </>
       case "rechnung":
         return quote.sevdesk_order_id
@@ -232,14 +261,17 @@ export function QuoteOrderWorkflow({
       case "geldeingang":
         if (paymentBlocked) return <QuotePaymentWarehouseNotice quoteId={quote.id} error={quote.payment_booking_error} canManage={editable} />
         if (quote.status !== "paid") return editable
-          ? <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={quote.stripe_payment_link_url} recordOnly embedded />
+          ? <>
+            {paymentLink}
+            <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={stripePaymentUrl ? undefined : quote.stripe_payment_link_url} recordOnly embedded />
+          </>
           : <p className="text-sm">Wartet auf Bestätigung des Geldeingangs.</p>
         return <>
           <p className="text-sm">Geldeingang erfasst am {formatDateTime(quote.paid_at)}.</p>
           {quote.payment_note && <p className="whitespace-pre-wrap text-sm">{quote.payment_note}</p>}
           {status === "done" ? <p className="text-sm">Bestätigung an den Kunden gesendet.</p> : editable && <OrderMailForm
             recipient={leadEmail}
-            draft={{ subject: "Zahlung eingegangen · BraceLED", body: "Hallo,\n\nwir haben deine Zahlung erhalten. Vielen Dank!\n\nViele Grüße\nDein BraceLED-Team" }}
+            draft={buildOrderPaymentMailDraft(orderNumber, Number.isFinite(paidGross) ? formatEur(paidGross / 100) : undefined)}
             send={(message) => updateOrderOperations(quote.id, { kind: "payment_mail", message })}
           />}
         </>
@@ -285,7 +317,7 @@ export function QuoteOrderWorkflow({
         return reached("bedruckt") ? <>
           <p className="text-sm">Seriendruck abgeschlossen.</p>
           {status === "done" ? <p className="text-sm">Druckinfo an den Kunden gesendet.</p> : editable && <OrderMailForm
-            recipient={leadEmail} draft={{ subject: "Deine BraceLED-Bänder sind bedruckt", body: "Hallo,\n\ndeine Bänder sind fertig bedruckt.\n\nViele Grüße\nDein BraceLED-Team" }}
+            recipient={leadEmail} draft={buildOrderPrintMailDraft(orderNumber)}
             send={(message) => updateOrderOperations(quote.id, { kind: "print_mail", message })}
           />}
         </> : <>

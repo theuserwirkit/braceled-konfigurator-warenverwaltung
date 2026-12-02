@@ -1,3 +1,5 @@
+import { BRACELED_EMAIL_FOOTER, stripBraceledEmailFooter, withBraceledEmailFooter } from "./email-footer"
+
 const URL_RE = /https?:\/\/[^\s<>\n]+/g
 const BROKEN_URL_RE = /(https?:\/\/[^\s<>\n/]+)\s*\n\s*(\/[^\s<>\n]*)/g
 
@@ -27,6 +29,9 @@ export function linkLabel(url: string): string {
     }
     if (parsed.pathname.startsWith("/angebot/") && parsed.searchParams.has("annehmen")) {
       return "Angebot ansehen & annehmen"
+    }
+    if (parsed.pathname.startsWith("/angebot/") && parsed.hash === "#probedruck") {
+      return "Probedruck ansehen und freigeben"
     }
     if (parsed.pathname.startsWith("/angebot/")) {
       return "Angebot und Status öffnen"
@@ -110,10 +115,6 @@ function renderParagraph(paragraph: string, state: { buttonCount: number }): str
   const lines = paragraph.split("\n").map((l) => l.trim()).filter(Boolean)
   if (!lines.length) return ""
 
-  if (paragraph.startsWith("Bitte nicht auf diese E-Mail")) {
-    return `<p style="${FONT}margin:24px 0 0;font-size:12px;line-height:1.5;color:#6b7280;">${linkifyEscapedText(lines.join("\n")).replace(/\n/g, "<br>")}</p>`
-  }
-
   const urlLine = lines[lines.length - 1]
   const labelLines = lines.slice(0, -1)
   if (ONLY_URL_RE.test(urlLine) && labelLines.length <= 1 && linkLabel(urlLine) !== urlLine) {
@@ -137,12 +138,18 @@ function renderParagraph(paragraph: string, state: { buttonCount: number }): str
 }
 
 export function plainTextToHtml(text: string): string {
-  const normalized = normalizeBrokenUrls(text).replace(/\r\n/g, "\n").trim()
+  const normalized = stripBraceledEmailFooter(normalizeBrokenUrls(text))
   const state = { buttonCount: 0 }
   const body = normalized
     .split(/\n{2,}/)
     .map((p) => renderParagraph(p, state))
     .join("\n")
+  const footer = escapeHtml(BRACELED_EMAIL_FOOTER)
+    .replace(/www\.(?:braceled-led-armband|led-leuchtarmbaender)\.com/g, (domain) =>
+      `<a href="https://${domain}/" style="color:#374151;">${domain}</a>`)
+    .replace("info@wirkung-digital.de", '<a href="mailto:info@wirkung-digital.de" style="color:#374151;">info@wirkung-digital.de</a>')
+    .replace("0800 WIRKUNG (+49 800 9475 864)", '<a href="tel:+498009475864" style="color:#374151;">0800 WIRKUNG (+49 800 9475 864)</a>')
+    .replace(/\n/g, "<br>\n")
   return `<!DOCTYPE html>
 <html lang="de">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -150,9 +157,10 @@ export function plainTextToHtml(text: string): string {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 12px;">
 <tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e5e7eb;">
-<tr><td style="${FONT}background:#111827;color:#ffffff;padding:18px 28px;font-size:16px;font-weight:700;letter-spacing:0.3px;">WIRKUNG Wristlink</td></tr>
+<tr><td style="${FONT}background:#111827;color:#ffffff;padding:18px 28px;font-size:16px;font-weight:700;letter-spacing:0.3px;">BraceLED | Wristlink</td></tr>
 <tr><td style="padding:12px 28px 28px;">
 ${body}
+<p style="${FONT}margin:24px 0 0;padding-top:16px;border-top:1px solid #e5e7eb;font-size:13px;line-height:1.6;color:#4b5563;">${footer}</p>
 </td></tr>
 </table>
 </td></tr>
@@ -164,7 +172,7 @@ ${body}
 export function buildEmailBodies(text: string): { text: string; html: string } {
   const normalized = normalizeBrokenUrls(text)
   return {
-    text: wrapUrlsForPlainText(normalized),
+    text: wrapUrlsForPlainText(withBraceledEmailFooter(normalized)),
     html: plainTextToHtml(normalized),
   }
 }

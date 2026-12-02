@@ -78,11 +78,11 @@ export default async function DashboardPage() {
         }
       >
         <div className="flex flex-col gap-8">
+          {userCanEdit && <OrderTodos todos={todos} compact />}
+
           <section>
             <KPICards stats={stats} />
           </section>
-
-          {userCanEdit && <OrderTodos todos={todos} compact />}
 
           <section>
             <AvailabilityTable stats={stats} baseStats={baseStats} />

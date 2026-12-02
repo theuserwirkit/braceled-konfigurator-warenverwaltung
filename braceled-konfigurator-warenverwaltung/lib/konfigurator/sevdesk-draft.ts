@@ -1,7 +1,7 @@
 import "server-only"
 
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
-import { createSevdeskOrderForQuote, downloadSevdeskOfferPdf, findSevdeskOffer } from "./sevdesk-offer"
+import { createSevdeskOrderForQuote, downloadSevdeskOfferPdf, findSevdeskOffer, syncSevdeskOfferPayment } from "./sevdesk-offer"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { getNextVersionNumber } from "./quote-versions"
 import { isSevdeskConfigured } from "./sevdesk"
@@ -49,10 +49,15 @@ export async function prepareSevdeskDraft(quote: QuoteRequest, query: TxQuery) {
     `
   }
   if (!quote.offer_pdf_filename) {
-    const pdf = await downloadSevdeskOfferPdf(orderId, true)
+    const refreshed = quote.offer_payment_mode === "stripe"
+      ? await syncSevdeskOfferPayment({ ...quote, sevdesk_order_id: orderId }, "stripe")
+      : null
+    const pdf = refreshed?.pdf ?? await downloadSevdeskOfferPdf(orderId, true)
     await sql`
       UPDATE quote_requests SET offer_pdf_filename = ${pdf.filename}, offer_pdf_data = ${pdf.pdfBuffer},
-        offer_pdf_mime_type = 'application/pdf', updated_at = NOW()
+        offer_pdf_mime_type = 'application/pdf',
+        price_snapshot_json = COALESCE(${refreshed ? JSON.stringify(refreshed.price) : null}::jsonb, price_snapshot_json),
+        updated_at = NOW()
       WHERE id = ${quote.id}
     `
   }

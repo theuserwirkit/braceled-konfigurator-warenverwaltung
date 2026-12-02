@@ -13,8 +13,10 @@ import { getAppBaseUrl } from "./lead-auth"
 import { emailOfferDraftIsStale, ensureManualOfferHold, getManualOfferConfigurationError } from "./manual-offer"
 import { markSevdeskOfferAsEmailed } from "./sevdesk-offer"
 import { isStripeConfigured } from "./stripe"
+import { getOfferDraftPaymentError } from "./stripe-offer-fee"
 import type { OfferPaymentMode, QuoteRequest } from "./types"
 import { orderEmailMessageSchema } from "./order-email"
+import { withBraceledEmailFooter } from "./email-footer"
 
 export const MAX_DISPATCH_BODY_LENGTH = 20000
 
@@ -62,7 +64,7 @@ async function renderDispatchMessage(offers: DispatchOffer[], recipient: string)
   })
   return {
     subject: "Deine BraceLED-Angebote für Miete und Kauf",
-    body: `Hallo,\n\nim Anhang findest du dein Mietangebot und dein Kaufangebot für die LED-Armbänder. Bitte wähle das passende Angebot aus:\n\n${links.join("\n\n")}\n\nViele Grüße\nDein WIRKUNG-Team`,
+    body: withBraceledEmailFooter(`Hallo,\n\nvielen Dank für deine Anfrage. Im Anhang findest du zwei getrennte Angebote für deine LED-Armbänder: zur Miete und zum Kauf. Die PDFs enthalten den Preis und die Leistungen der jeweiligen Variante.\n\nBitte bestätige nur das Angebot, das du beauftragen möchtest. Für den Zugang brauchst du die Postleitzahl deiner Firmenadresse.\n\n${links.join("\n\n")}`),
   }
 }
 
@@ -97,7 +99,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
   const offers: DispatchOffer[] = rows.map((row) => ({
     quote: mapQuoteRow(row),
     orderId: String(row.sevdesk_order_id || ""),
-    paymentMode: row.offer_payment_mode || (isStripeConfigured() ? "stripe" : "manual"),
+    paymentMode: row.offer_payment_mode || "manual",
     emailSent: Boolean(row.offer_email_sent_at),
     sevdeskSynced: Boolean(row.sevdesk_sent_at),
   }))
@@ -115,6 +117,12 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
   }
 
   if (offers.some((offer) => !offer.emailSent)) {
+    if (!reserved) {
+      for (const { quote, paymentMode } of offers) {
+        const paymentError = getOfferDraftPaymentError(quote.price_snapshot_json, paymentMode, isStripeConfigured())
+        if (paymentError) return { success: false, error: `Auftrag #${quote.id}: ${paymentError}` }
+      }
+    }
     if (!reserved && (await Promise.all(ids.map(emailOfferDraftIsStale))).some(Boolean)) {
       return { success: false, error: "Bitte zuerst die Entwurfs-PDFs mit den akzeptierten Daten aktualisieren." }
     }
@@ -197,7 +205,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
         )
         UPDATE quote_requests
         SET status = 'approved', approved_at = NOW(), expires_at = ${expiresAt},
-          offer_payment_mode = COALESCE(offer_payment_mode, ${isStripeConfigured() ? "stripe" : "manual"}),
+          offer_payment_mode = COALESCE(offer_payment_mode, 'manual'),
           accepted_at = NULL, accepted_ip = NULL, stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL,
           email_dispatch_key = ${key}, email_dispatch_started_at = NOW(),
           email_dispatch_message = ${JSON.stringify({ subject, body })}::jsonb,

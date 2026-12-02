@@ -4,12 +4,13 @@ import { revalidatePath } from "next/cache"
 import { requireRole } from "@/lib/auth"
 import { withInteractiveTransaction } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
-import { getOrderOperations } from "@/lib/konfigurator/order-operations"
+import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
 import { sendTemplatedEmail } from "@/lib/konfigurator/email"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import { canPrepareOrderShipping, orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister"
+import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import type { QuoteRequest } from "@/lib/konfigurator/types"
 
 type OperationMail = "proof_mail" | "print_mail" | "shipping_mail" | "payment_mail"
@@ -30,13 +31,18 @@ function proofLink(quote: QuoteRequest) {
   return `${getAppBaseUrl()}/angebot/${quote.public_token}#probedruck`
 }
 
-export async function previewOrderProofMail(quoteId: number) {
+export async function previewOrderProofMail(quoteId: number, proofId: string): Promise<OrderEmailMessage | null> {
   await requireRole(["ADMIN"])
   const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote || quote.status !== "paid" || quote.archived_at || !quote.config_json.druck) return null
+  if (!quote || quote.status !== "paid" || quote.archived_at || !quote.config_json.druck || !quote.lead_email ||
+      !reachedStatus(quote.fulfillment_status, "verpackt") || reachedStatus(quote.fulfillment_status, "bedruckt")) return null
+  const proof = await getPrintProof(quoteId)
+  if (!proof || proof.id !== proofId || proof.sentAt) return null
+  const number = formatAuftragsNr(quote)
+  const name = quote.config_json.kontaktName?.trim()
   return {
-    subject: "Dein Probedruck zur Freigabe · BraceLED",
-    body: `Hallo,\n\nim Anhang findest du das Foto deines Probedrucks. Bitte gib es in deinem Kundenbereich frei oder hinterlasse dort einen Kommentar.\n\n${proofLink(quote)}\n\nViele Grüße\nDein BraceLED-Team`,
+    subject: `Bitte prüfe deinen Probedruck · Auftrag ${number}`,
+    body: `Hallo${name ? ` ${name}` : ""},\n\nim Anhang findest du das Foto des Probedrucks für deinen Auftrag ${number}. Bitte prüfe das Motiv, seine Position und die Lesbarkeit auf dem Armband.\n\nÖffne den Probedruck in deiner Auftragsübersicht. Dort kannst du das Foto freigeben oder uns mitteilen, was wir ändern sollen.\n${proofLink(quote)}\n\nSobald deine Freigabe vorliegt, starten wir den Seriendruck.`,
   }
 }
 
@@ -142,7 +148,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
           WHERE quote_id = $1 AND is_current AND id::text = $2
         `, [quoteId, action.proofId])
         if (!proof) return { success: false, error: "Das aktuelle Probedruckfoto fehlt." }
-        if (proof.sent_at) return { success: true }
+        if (proof.sent_at) return { success: true, offerPath: `/angebot/${quote.public_token}` }
         const sent = await sendTemplatedEmail({
           email: quote.lead_email,
           subject: message.data.subject,
@@ -152,7 +158,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
         })
         if (!sent.success) return { success: false, error: "Die Probedruck-Mail konnte nicht gesendet werden." }
         await query("UPDATE quote_print_proofs SET sent_at = NOW() WHERE id = $1", [proof.id])
-        return { success: true }
+        return { success: true, offerPath: `/angebot/${quote.public_token}` }
       }
 
       const column = MAIL_COLUMNS[action.kind]
@@ -182,8 +188,9 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
     if (result.success) {
       revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
       revalidatePath("/warenverwaltung/auftraege")
+      if (result.offerPath) revalidatePath(result.offerPath)
     }
-    return result
+    return { success: result.success, error: result.error }
   } catch (error) {
     console.error("Auftragsaktion fehlgeschlagen", quoteId, action?.kind, error instanceof Error ? error.name : "unknown")
     return { success: false, error: "Die Auftragsaktion ist fehlgeschlagen. Bitte erneut versuchen." }

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import Link from "next/link"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
+import { getQuotePaymentAmountCents } from "@/lib/konfigurator/quote-payment"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { formatPriceSummary } from "@/lib/pricing/display"
 import { PRICING_NOTICE_B2B } from "@/lib/konfigurator/consent"
@@ -18,7 +19,7 @@ import { LogisticsTimeline } from "@/components/konfigurator/logistics-timeline"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { CheckCircle2, Circle, Clock, CreditCard, Package, Pencil, XCircle } from "lucide-react"
+import { CheckCircle2, Circle, Clock, CreditCard, FileText, Package, Pencil, XCircle } from "lucide-react"
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
 import { canPayOnline, isOfferAwaitingAcceptance, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
 import { orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
@@ -58,6 +59,8 @@ export function AngebotStatusView({
   fulfillmentEvents,
   versions,
   proofCard,
+  invoice,
+  stripeAvailable,
   shippingOrdered,
   approvedTracking,
   approvedCarrier,
@@ -72,6 +75,8 @@ export function AngebotStatusView({
   fulfillmentEvents: FulfillmentEvent[]
   versions: QuoteVersionRow[]
   proofCard?: ReactNode
+  invoice: { number: string | null } | null
+  stripeAvailable: boolean
   shippingOrdered?: boolean
   approvedTracking?: string | null
   approvedCarrier?: string | null
@@ -91,6 +96,9 @@ export function AngebotStatusView({
 
   const acceptedGrossCents = getAcceptedGrossCents(quote.price_snapshot_json)
   const payableGross = acceptedGrossCents === null ? price.gesamt_brutto || 0 : acceptedGrossCents / 100
+  const stripeAmountCents = getQuotePaymentAmountCents(quote)
+  const agreedPriceDiffers = Boolean(quote.accepted_at) && acceptedGrossCents !== null &&
+    acceptedGrossCents !== Math.round(Number(price.gesamt_brutto) * 100)
 
   const paymentReceived = Boolean(quote.payment_received_at) && quote.status !== "paid"
   const displayStatus = !paymentReceived && (quote.status === "approved" || quote.status === "payment_pending") && isOfferExpired(quote)
@@ -105,10 +113,9 @@ export function AngebotStatusView({
     orderHasReturn(quote.config_json) || (step !== "ruecksendung_angekommen" && step !== "zurueckgepackt"))
   const currentFulfillment = quote.fulfillment_status
   const showFulfillment = quote.status === "paid" && currentFulfillment
-  const awaitingAcceptance = isOfferAwaitingAcceptance(quote)
-  const payOnline = canPayOnline(quote)
-  const acceptedManual =
-    !paymentReceived && displayStatus === "payment_pending" && quote.accepted_at && quote.offer_payment_mode === "manual"
+  const awaitingAcceptance = !quote.archived_at && isOfferAwaitingAcceptance(quote)
+  const payOnline = stripeAvailable && stripeAmountCents > 0 && canPayOnline(quote)
+  const tokenPath = `/angebot/${quote.public_token}`
   const auftragsNr = formatAuftragsNr(quote)
   const gueltigBis = quote.expires_at ? formatDate(quote.expires_at) : null
 
@@ -156,7 +163,7 @@ export function AngebotStatusView({
           <Card className="border-amber-200 bg-amber-50">
             <CardContent className="pt-6 text-amber-800">
               Die Online-Zahlung konnte gerade nicht gestartet werden. Bitte versuche es gleich
-              noch einmal oder schreib uns an tech@wirkung-digital.de.
+              noch einmal oder schreib uns an info@wirkung-digital.de.
             </CardContent>
           </Card>
         )}
@@ -165,7 +172,7 @@ export function AngebotStatusView({
           <AngebotAnnehmenCard
             token={quote.public_token}
             auftragsNr={auftragsNr}
-            totalBrutto={price.gesamt_brutto || 0}
+            totalBrutto={quote.offer_payment_mode === "stripe" && stripeAmountCents > 0 ? stripeAmountCents / 100 : payableGross}
             gueltigBis={gueltigBis}
             paymentMode={quote.offer_payment_mode}
           />
@@ -201,7 +208,10 @@ export function AngebotStatusView({
               Angenommen am {formatDate(quote.accepted_at)}.{" "}
               {payOnline
                 ? `Bitte schließe die Zahlung${gueltigBis ? ` bis zum ${gueltigBis}` : ""} ab – dann ist dein Termin fest gebucht.`
-                : "Die Rechnung erhältst du per E-Mail. Mit dem Zahlungseingang ist dein Termin fest gebucht."}
+                : invoice ? "Deine Rechnung steht zum Download bereit."
+                  : quote.offer_payment_mode === "stripe"
+                    ? "Die Online-Zahlung ist derzeit nicht verfügbar. Bei Fragen erreichst du uns unter info@wirkung-digital.de."
+                    : "Sobald deine Rechnung bereitsteht, findest du sie hier und erhältst sie per E-Mail."}
             </p>
           )}
         </section>
@@ -228,22 +238,25 @@ export function AngebotStatusView({
             )}
 
             {payOnline && (
-              <Button asChild size="lg" className="w-full">
-                <a href={`/angebot/${quote.public_token}/bezahlen`}>
+              <Button asChild size="lg" className="h-auto min-h-11 w-full whitespace-normal py-2 text-center">
+                <a href={`${tokenPath}/bezahlen`} referrerPolicy="no-referrer">
                   <CreditCard className="h-4 w-4 mr-2" />
-                  Jetzt bezahlen ({formatEur(payableGross)} inkl. MwSt.)
+                  Mit Stripe bezahlen ({formatEur(stripeAmountCents / 100)} inkl. MwSt.)
+                </a>
+              </Button>
+            )}
+
+            {invoice && (
+              <Button asChild variant="outline" className="w-full">
+                <a href={`/api${tokenPath}/invoice-pdf`} target="_blank" rel="noopener noreferrer">
+                  <FileText className="h-4 w-4 mr-2" />
+                  {invoice.number ? `Rechnung ${invoice.number} als PDF` : "Rechnung als PDF"}
                 </a>
               </Button>
             )}
 
             {acceptedGrossCents !== null && quote.accepted_at && (
               <p className="text-sm">Vereinbarter Gesamtpreis {formatEur(payableGross)} inkl. MwSt.</p>
-            )}
-            {acceptedManual && (
-              <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                <Clock className="h-4 w-4 mt-0.5 shrink-0" />
-                <p>Die Rechnung erhältst du in Kürze per E-Mail.</p>
-              </div>
             )}
 
             {displayStatus === "expired" && (
@@ -263,7 +276,7 @@ export function AngebotStatusView({
             {hasOfferPdf && (
               <Button asChild variant="outline" className="w-full">
                 <a
-                  href={`/api/angebot/${quote.public_token}/offer-pdf`}
+                  href={`/api${tokenPath}/offer-pdf`}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -426,7 +439,7 @@ export function AngebotStatusView({
                       <span>{summary.mwstLabel}</span>
                     </div>
                     <div className="flex justify-between font-bold">
-                      <span>Zahlungsbetrag</span>
+                      <span>{agreedPriceDiffers ? "Gesamtbetrag laut Angebot" : "Zahlungsbetrag"}</span>
                       <span>{summary.bruttoLabel}</span>
                     </div>
                   </div>

@@ -33,6 +33,7 @@ import type { EmailOfferFields } from "@/lib/konfigurator/email-offer-intake"
 import { submitOffer } from "@/lib/konfigurator/staff-offer-request"
 import type { OfferPaymentMode, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
+import { priceWithOfferPayment } from "@/lib/konfigurator/stripe-offer-fee"
 
 const products = PRODUCT_OPTIONS.filter((product) => product.available)
 const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
@@ -342,7 +343,8 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     technikerSteuerpult: pro && techniker ? technikerSteuerpult : undefined,
     vorprogrammiertZusenden: pro && vorprogrammiertZusenden,
   }
-  const price = rechnePreis(config)
+  const basePrice = rechnePreis(config)
+  const price = basePrice.gueltig ? priceWithOfferPayment(basePrice, paymentMode) : basePrice
   const sendReady = !configurationError && Boolean(land) && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
 
   const [prepareBothModes, setPrepareBothModes] = useState(false)
@@ -566,12 +568,13 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
                 <div className="flex justify-between gap-4 font-medium"><span>Gesamt brutto</span><span>{formatEur(price.gesamt_brutto)}</span></div>
               </div>
             ) : <p className="text-sm text-destructive">{price.fehler.join(" · ")}</p>)}
-            <Field label="Zahlungsart nach Annahme">
+            <Field label="Zahlungsart im Angebot">
               <select className={selectClass} value={paymentMode} disabled={submitting || Boolean(failure?.quoteId)} onChange={(event) => setPaymentMode(event.target.value as OfferPaymentMode)}>
-                {stripeConfigured && <option value="stripe">Online-Zahlung mit Stripe</option>}
+                {stripeConfigured && <option value="stripe">Stripe (1,5 % Zahlungsabwicklung)</option>}
                 <option value="manual">Rechnung / Überweisung</option>
               </select>
             </Field>
+            {paymentMode === "stripe" && <p className="text-sm text-muted-foreground">1,5 % Zahlungsabwicklung auf den Nettobetrag. Der Zahlungslink steht nach der Annahme bereit.</p>}
             {!emailReview && <p className="text-sm text-muted-foreground">Versand nach Prüfung und Freigabe.</p>}
             {!emailReview && <>
               {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
@@ -595,7 +598,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
 
   const options = emailReview.availableModes.map((mode) => {
     const offerPrice = rechnePreis(configForEmailOfferMode(config, mode))
-    return offerPrice.gueltig ? { mode, total: offerPrice.gesamt_netto } : { mode, errors: offerPrice.fehler }
+    return offerPrice.gueltig ? { mode, total: priceWithOfferPayment(offerPrice, paymentMode).gesamt_netto } : { mode, errors: offerPrice.fehler }
   })
   return (
     <div className="space-y-5">

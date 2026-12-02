@@ -4,7 +4,7 @@ import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import { updateQuoteByPublicToken } from "@/lib/quotes-internal"
 import { getQuoteByPublicToken } from "@/lib/actions/quotes"
 import { hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { canCustomerEditQuoteStatus } from "@/lib/konfigurator/quote-status"
+import { canCustomerEditQuote } from "@/lib/konfigurator/quote-status"
 import { mergeCustomerEditConfig } from "@/lib/konfigurator/quote-customer-edit"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
@@ -32,6 +32,17 @@ export async function POST(
     return Response.json({ error: "Zugang erforderlich" }, { status: 401 })
   }
 
+  const quote = await getQuoteByPublicToken(token)
+  if (!quote) {
+    return Response.json({ error: "Anfrage nicht gefunden" }, { status: 404 })
+  }
+  if (!canCustomerEditQuote(quote)) {
+    return Response.json(
+      { error: "Änderung in diesem Status nicht möglich" },
+      { status: 409 },
+    )
+  }
+
   let rawBody: unknown
   try {
     rawBody = await request.json()
@@ -56,17 +67,6 @@ export async function POST(
     : undefined
   const config: QuoteConfig =
     kanalanzahl != null ? { ...rawConfig, kanalanzahl } : rawConfig
-
-  const quote = await getQuoteByPublicToken(token)
-  if (!quote) {
-    return Response.json({ error: "Anfrage nicht gefunden" }, { status: 404 })
-  }
-  if (quote.payment_received_at || !canCustomerEditQuoteStatus(quote.status)) {
-    return Response.json(
-      { error: "Änderung in diesem Status nicht möglich" },
-      { status: 409 },
-    )
-  }
 
   // Ampel muss auf dem server-gemergten Config berechnet werden: von/bis/produkt/modus/
   // kanalanzahl sind Locked-Felder und dürfen nicht aus dem (potenziell manipulierten)

@@ -13,7 +13,7 @@ import type { EmailTemplate } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 
 const PLACEHOLDER_HINT =
-  "Platzhalter: {{kunde_anrede}}, {{anfrage_id}}, {{auftrags_nr}}, {{kunde_email}}, {{kunde_name}}, {{menge}}, {{event_datum}}, {{lieferort}}, {{angebot_netto}}, {{angebot_brutto}}, {{angebot_netto_eur}}, {{angebot_mwst_eur}}, {{angebot_brutto_eur}}, {{gueltig_bis}}, {{annahme_url}}, {{bezahlen_url}}, {{zahlungslink}}, {{zahlungslink_block}}, {{status_url}}, {{angebot_url}}, {{tracking_nr}}, {{versand_dienstleister}}, {{tracking_info}}, {{ablehnungsgrund}}, {{zahlungsnotiz}} — Kundenkommentare werden beim Versand automatisch eingefügt."
+  "Platzhalter: {{kunde_anrede}}, {{anfrage_id}}, {{auftrags_nr}}, {{kunde_email}}, {{kunde_name}}, {{menge}}, {{event_datum}}, {{lieferort}}, {{angebot_netto}}, {{angebot_brutto}}, {{angebot_netto_eur}}, {{angebot_mwst_eur}}, {{angebot_brutto_eur}}, {{vereinbarter_brutto_eur}}, {{gueltig_bis}}, {{annahme_url}}, {{bezahlen_url}}, {{zahlungslink}}, {{zahlungslink_block}}, {{status_url}}, {{angebot_url}}, {{tracking_nr}}, {{versand_dienstleister}}, {{tracking_info}}, {{ablehnungsgrund}}, {{zahlungsnotiz}}"
 
 export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] }) {
   const router = useRouter()
@@ -116,6 +116,7 @@ export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] 
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-xs text-muted-foreground">{PLACEHOLDER_HINT}</p>
+            <p className="text-xs text-muted-foreground">Beim Versand werden der Kundenkommentar, falls vorhanden, sowie die gemeinsame Signatur mit Impressum ergänzt.</p>
             {error && <p className="text-sm text-destructive">{error}</p>}
             {success && <p className="text-sm text-emerald-600">Gespeichert.</p>}
             <div className="space-y-2">

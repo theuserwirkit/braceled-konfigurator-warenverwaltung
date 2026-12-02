@@ -105,7 +105,7 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
         })
         if (!result.success) return { success: false, error: "Die Rechnung konnte nicht versendet werden. Bitte erneut versuchen." }
         await query("UPDATE quote_sevdesk_invoices SET sent_at = NOW() WHERE quote_id = $1", [quoteId])
-        return { success: true }
+        return { success: true, publishedToken: quote.public_token }
       }
 
       if (action.kind === "review") {
@@ -174,8 +174,10 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
     if (result.success) {
       revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
       revalidatePath("/warenverwaltung/auftraege")
+      if (result.publishedToken) revalidatePath(`/angebot/${result.publishedToken}`)
     }
-    return result
+    const { publishedToken: _publishedToken, ...response } = result
+    return response
   } catch (error) {
     console.error("Order invoice action failed:", quoteId, action.kind, error instanceof Error ? error.name : "unknown")
     return { success: false, error: "Die Rechnung konnte nicht verarbeitet werden. Prüfe das verknüpfte Angebot in sevdesk." }

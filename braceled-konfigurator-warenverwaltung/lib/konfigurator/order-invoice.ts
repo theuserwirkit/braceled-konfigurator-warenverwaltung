@@ -5,6 +5,25 @@ import { asIsoString } from "@/lib/utils/date"
 import { grossCents, type InvoiceReview } from "./invoice-review"
 import type { QuoteRequest } from "./types"
 
+export async function getPublishedOrderInvoice(
+  quote: Pick<QuoteRequest, "id" | "sevdesk_order_id" | "status" | "accepted_at">,
+  includePdf = false,
+): Promise<{ number: string | null; filename: string | null; data: Uint8Array | null } | null> {
+  if (!quote.sevdesk_order_id || (quote.status !== "paid" &&
+      !(quote.status === "payment_pending" && quote.accepted_at))) return null
+
+  const [row] = await getDb().query(`
+    SELECT invoice_number, pdf_filename${includePdf ? ", pdf_data" : ""}
+    FROM quote_sevdesk_invoices
+    WHERE quote_id = $1 AND sevdesk_order_id = $2 AND sent_at IS NOT NULL AND pdf_data IS NOT NULL
+  `, [quote.id, quote.sevdesk_order_id])
+  return row ? {
+    number: row.invoice_number ?? null,
+    filename: row.pdf_filename ?? null,
+    data: row.pdf_data ?? null,
+  } : null
+}
+
 export async function getOrderInvoiceReview(
   quote: Pick<QuoteRequest, "id" | "sevdesk_order_id" | "price_snapshot_json">,
   query: TxQuery = getDb().query,

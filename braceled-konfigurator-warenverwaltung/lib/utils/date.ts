@@ -1,6 +1,19 @@
 import { format, parseISO, isBefore } from "date-fns"
 import { de } from "date-fns/locale"
 
+const berlinDateFormat = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Europe/Berlin",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+})
+
+/** Kalenderdatum in Europe/Berlin. Reine Datumsstrings bleiben erhalten. */
+export function toBerlinDate(value: string | Date): string {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value
+  return berlinDateFormat.format(typeof value === "string" ? new Date(value) : value)
+}
+
 /** Neon/pg liefert timestamptz oft als Date – Client-Props erwarten ISO-Strings. */
 export function asIsoString(value: unknown): string | null {
   if (value == null) return null

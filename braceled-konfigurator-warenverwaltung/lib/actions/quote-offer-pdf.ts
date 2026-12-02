@@ -27,12 +27,12 @@ export async function uploadQuoteOfferPdf(
       offer_pdf_data = ${buffer},
       offer_pdf_mime_type = ${file.type},
       updated_at = NOW()
-    WHERE id = ${quoteId}
+    WHERE id = ${quoteId} AND offer_payment_mode IS DISTINCT FROM 'stripe'
     RETURNING id
   `
 
   if (!rows.length) {
-    return { success: false, error: "Anfrage nicht gefunden" }
+    return { success: false, error: "Bitte den Auftrag prüfen. Stripe-Angebots-PDFs werden aus sevdesk übernommen." }
   }
 
   revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)

@@ -129,8 +129,8 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agre
         recipient={recipient}
         attachment={invoice.filename}
         draft={{
-          subject: `Deine Rechnung ${invoice.number ?? ""} · BraceLED`,
-          body: "Hallo,\n\nim Anhang findest du die Rechnung zu deiner Bestellung bei BraceLED.\n\nViele Grüße\nDein BraceLED-Team",
+          subject: `Deine BraceLED-Rechnung${invoice.number ? ` ${invoice.number}` : ""}`,
+          body: `Hallo,\n\nim Anhang findest du die Rechnung${invoice.number ? ` ${invoice.number}` : ""} für deinen BraceLED-Auftrag.${invoice.invoiceGrossCents === null ? "" : ` Die Rechnungssumme beträgt ${formatEur(invoice.invoiceGrossCents / 100)} brutto.`}\n\nDu findest das Rechnungs-PDF auch in deiner Auftragsübersicht. Falls noch eine Überweisung aussteht, findest du Zahlungsfrist, Bankverbindung und Verwendungszweck auf dem Beleg.`,
         }}
         send={(message) => updateOrderInvoice(quoteId, { kind: "send", revision, message })}
       />}

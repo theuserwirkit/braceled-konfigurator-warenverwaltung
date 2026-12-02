@@ -8,7 +8,9 @@ import {
 } from "@/lib/konfigurator/angebot-access"
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
-import { canCustomerEditQuoteStatus } from "@/lib/konfigurator/quote-status"
+import { canCustomerEditQuote } from "@/lib/konfigurator/quote-status"
+import { getPublishedOrderInvoice } from "@/lib/konfigurator/order-invoice"
+import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { AngebotPlzGate } from "@/components/angebot/plz-gate"
 import { AngebotStatusView } from "@/components/angebot/angebot-status-view"
 
@@ -35,26 +37,27 @@ export default async function AngebotPage({
     return <AngebotPlzGate token={token} quoteId={quote.id} />
   }
 
-  const [fulfillmentEvents, versions, operations, proof] = await Promise.all([
+  const [fulfillmentEvents, versions, operations, proof, invoice] = await Promise.all([
     getPublicFulfillmentEvents(token),
     listQuoteVersions(quote.id),
     quote.status === "paid" ? getOrderOperations(quote.id) : null,
     quote.status === "paid" && quote.config_json.druck ? getPrintProof(quote.id) : null,
+    getPublishedOrderInvoice(quote),
   ])
-  const canEdit = !quote.payment_received_at && canCustomerEditQuoteStatus(quote.status)
-  const hasOfferPdf = Boolean(quote.offer_pdf_filename)
 
   return (
     <AngebotStatusView
       quote={quote}
       fulfillmentEvents={fulfillmentEvents}
       versions={versions}
-      proofCard={proof?.sentAt && <ProbedruckFreigabe key={proof.id} token={token} proof={proof} />}
+      proofCard={proof?.sentAt && <ProbedruckFreigabe key={proof.id} token={token} proof={proof} readOnly={Boolean(quote.archived_at)} />}
+      invoice={invoice ? { number: invoice.number } : null}
+      stripeAvailable={isStripeConfigured()}
       shippingOrdered={Boolean(operations?.shippingOrderedAt)}
       approvedTracking={operations?.shippingMailSentAt ? operations.shippingTracking : null}
       approvedCarrier={operations?.shippingMailSentAt ? operations.shippingCarrier : null}
-      canEdit={canEdit}
-      hasOfferPdf={hasOfferPdf}
+      canEdit={canCustomerEditQuote(quote)}
+      hasOfferPdf={Boolean(quote.offer_pdf_filename)}
       paid={paid}
       cancelled={cancelled}
       justAccepted={angenommen === "1"}

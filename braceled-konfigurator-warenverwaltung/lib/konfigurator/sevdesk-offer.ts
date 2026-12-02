@@ -20,6 +20,7 @@ import { isSevdeskConfigured, sevdeskFetch, sevdeskJson } from "@/lib/konfigurat
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
+import { getStripeOfferFeeGrossCents, getStripeOfferFeeNetCents, STRIPE_OFFER_FEE_LABEL, STRIPE_OFFER_FEE_TAX_RATE, stripeOfferFeePosition } from "./stripe-offer-fee"
 
 const CUSTOMER_CATEGORY_ID = 3
 const DEFAULT_UNITY_ID = 1
@@ -49,6 +50,8 @@ type SavedOrderPosition = {
   quantity: string | number
   price: string | number
   priceNet?: string | number | null
+  taxRate?: string | number | null
+  discount?: string | number | null
   optional?: boolean | string | number
 }
 
@@ -600,6 +603,101 @@ async function deleteSevdeskPositions(positions: SavedOrderPosition[]) {
   for (const { id } of positions) {
     await sevdeskFetch(`OrderPos/${encodeURIComponent(id)}`, { method: "DELETE" })
   }
+}
+
+// Save only the dedicated fee position and retain the other positions as edited in sevdesk.
+export async function syncSevdeskOfferPayment(
+  quote: QuoteRequest, payment: "manual" | "stripe", beforeRemoteChange?: () => void,
+) {
+  const orderId = quote.sevdesk_order_id
+  if (!orderId) throw new Error("Ein sevdesk-Angebot ist erforderlich.")
+  const [detail, positions, before] = await Promise.all([
+    sevdeskJson<{ objects: SevdeskOrderRef & Record<string, unknown> | Array<SevdeskOrderRef & Record<string, unknown>> }>(
+      `Order/${encodeURIComponent(orderId)}`, { cache: "no-store" },
+    ),
+    loadSevdeskOrderPositions(orderId),
+    readSevdeskOfferTotals(orderId),
+  ])
+  const draft = Array.isArray(detail.objects) ? detail.objects[0] : detail.objects
+  if (String(draft?.id) !== orderId || draft.orderType !== "AN" || Number(draft.status) !== 100 ||
+      draft.customerInternalNote !== `Wristlink Auftrag #${quote.id}` || ![true, 1, "1", "true"].includes(draft.showNet as boolean | number | string)) {
+    throw new Error("Die Zahlungsart kann nur an einem verknüpften sevdesk-Nettoentwurf geändert werden.")
+  }
+
+  const fees = positions.filter(({ name }) => name === STRIPE_OFFER_FEE_LABEL)
+  const currentFee = fees[0]
+  const currentNet = currentFee ? Math.round(Number(currentFee.priceNet ?? currentFee.price) * 100) : 0
+  if (fees.length > 1 || (currentFee && (!Number.isSafeInteger(currentNet) || currentNet < 0 ||
+      Number(currentFee.quantity) !== 1 || Number(currentFee.taxRate) !== STRIPE_OFFER_FEE_TAX_RATE ||
+      Number(currentFee.discount ?? 0) !== 0 || currentFee.optional === true || String(currentFee.optional) === "1"))) {
+    throw new Error("Bitte die Zahlungsabwicklung im sevdesk-Entwurf prüfen.")
+  }
+  const baseNet = Math.round(before.gesamt_netto * 100) - currentNet
+  const desiredNet = payment === "stripe" ? getStripeOfferFeeNetCents(baseNet / 100) : 0
+  if (baseNet <= 0 || (payment === "stripe" && desiredNet < 1)) {
+    throw new Error("Der Angebotsbetrag ist für diese Zahlungsart zu gering.")
+  }
+  if (desiredNet !== currentNet) {
+    beforeRemoteChange?.()
+    if (currentFee) await deleteSevdeskPositions([currentFee])
+    if (desiredNet > 0) {
+      // The factory accepts an existing order ID and appends the provided positions.
+      const fields = ["orderNumber", "orderType", "orderDate", "status", "contact", "contactPerson", "header",
+        "headText", "footText", "address", "addressCountry", "version", "taxRate", "taxText", "taxType",
+        "taxRule", "currency", "showNet", "customerInternalNote"] as const
+      const positionNumber = Math.max(-1, ...positions.map((entry) => Number(entry.positionNumber))) + 1
+      const { objects } = await sevdeskJson<SaveOrderResponse>("Order/Factory/saveOrder", {
+        method: "POST",
+        body: JSON.stringify({
+          order: { id: orderId, objectName: "Order", mapAll: true,
+            ...Object.fromEntries(fields.map((field) => [field, draft[field]])) },
+          orderPosSave: [{
+            objectName: "OrderPos", mapAll: true, order: { id: orderId, objectName: "Order" },
+            name: STRIPE_OFFER_FEE_LABEL, price: desiredNet / 100, quantity: 1,
+            taxRate: STRIPE_OFFER_FEE_TAX_RATE, unity: { id: DEFAULT_UNITY_ID, objectName: "Unity" },
+            positionNumber,
+          }],
+          orderPosDelete: null,
+        }),
+      })
+      if (String(objects?.order?.id) !== orderId) throw new Error("sevdesk hat eine andere Entwurfsreferenz zurückgegeben.")
+    }
+  }
+  const [totals, saved] = await Promise.all([
+    readSevdeskOfferTotals(orderId),
+    loadSevdeskOrderPositions(orderId),
+  ])
+  const savedFees = saved.filter(({ name }) => name === STRIPE_OFFER_FEE_LABEL)
+  const original = positions.filter(({ name }) => name !== STRIPE_OFFER_FEE_LABEL)
+  const signature = (items: SavedOrderPosition[]) => JSON.stringify(items.map(({ id, name, priceNet, price, quantity, discount, taxRate, optional }) => [
+    String(id), name, Number(priceNet ?? price), Number(quantity), Number(discount ?? 0), Number(taxRate), optional === true || String(optional) === "1",
+  ]))
+  if (signature(original) !== signature(saved.filter(({ name }) => name !== STRIPE_OFFER_FEE_LABEL)) ||
+      savedFees.length !== (desiredNet > 0 ? 1 : 0) ||
+      (desiredNet > 0 && Math.round(Number(savedFees[0].priceNet ?? savedFees[0].price) * 100) !== desiredNet) ||
+      Math.round(totals.gesamt_netto * 100) !== baseNet + desiredNet ||
+      Math.round(totals.gesamt_brutto * 100) !== Math.round(before.gesamt_brutto * 100) +
+        getStripeOfferFeeGrossCents(desiredNet) - getStripeOfferFeeGrossCents(currentNet)) {
+    throw new Error("sevdesk hat die Angebotspositionen oder Summen abweichend gespeichert.")
+  }
+  const pdf = await renderSevdeskDraftPdf(orderId, quote.id)
+  const { stripe_offer_fee_net_cents: _oldFee, stripe_offer_fee_needs_sync: _sync, ...oldPrice } = quote.price_snapshot_json
+  const calculatedPositions = Array.isArray(oldPrice.positionen)
+    ? (oldPrice.positionen as PreisPosition[]).filter(({ pos }) => pos !== STRIPE_OFFER_FEE_LABEL)
+    : []
+  const calculatedNet = calculatedPositions.reduce((sum, { summe }) => sum + Math.round(summe * 100), 0)
+  const basePositions = calculatedNet === baseNet ? calculatedPositions
+    : [{ pos: "Leistungen gemäß Angebots-PDF", menge: 1, einzel: baseNet / 100, summe: baseNet / 100 }]
+  const { orderNumber, ...amounts } = totals
+  const price = {
+    ...oldPrice, ...amounts,
+    positionen: [
+      ...basePositions,
+      ...(desiredNet ? [stripeOfferFeePosition(desiredNet)] : []),
+    ],
+    ...(payment === "stripe" ? { stripe_offer_fee_net_cents: desiredNet } : {}),
+  }
+  return { orderNumber, price, pdf }
 }
 
 export async function createSevdeskOrderForQuote(

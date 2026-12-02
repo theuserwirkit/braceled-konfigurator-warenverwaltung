@@ -13,7 +13,7 @@ import {
   previewQuoteEmail,
 } from "@/lib/actions/quotes"
 import { REJECTION_REASONS, getRejectionMessage, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
-import type { QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
+import type { OfferPaymentMode, QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
 import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
@@ -26,6 +26,9 @@ export function QuoteApprovalActions({
   source,
   forwardedEmail = false,
   stripeConfigured,
+  paymentMode = "manual",
+  stripeOfferPrepared = false,
+  paymentSettingsPending = false,
   offerPdfFilename,
   sevdeskConfigured = false,
   sevdeskOrderNumber,
@@ -36,6 +39,9 @@ export function QuoteApprovalActions({
   source: QuoteSource
   forwardedEmail?: boolean
   stripeConfigured: boolean
+  paymentMode?: OfferPaymentMode
+  stripeOfferPrepared?: boolean
+  paymentSettingsPending?: boolean
   offerPdfFilename?: string | null
   sevdeskConfigured?: boolean
   sevdeskOrderNumber?: string | null
@@ -44,7 +50,6 @@ export function QuoteApprovalActions({
   const router = useRouter()
   const [loading, setLoading] = useState<"approve" | "reject" | "cancel" | null>(null)
   const [reasonId, setReasonId] = useState<RejectionReasonId>("nicht_lieferbar")
-  const [paymentMode, setPaymentMode] = useState<"stripe" | "manual">("manual")
   const [error, setError] = useState<string | null>(null)
   const [approvePreview, setApprovePreview] = useState<{ subject: string; body: string } | null>(null)
   const [approvalDraft, setApprovalDraft] = useState<OrderEmailMessage | null>(null)
@@ -54,6 +59,7 @@ export function QuoteApprovalActions({
   const isLegacyEmail = source === "n8n_email" && !forwardedEmail
   const needsImportPdf = !isLegacyEmail && (!offerPdfFilename || !sevdeskOrderNumber)
   const approvalMessage = approvalDraft ?? approvePreview
+  const paymentNeedsPreparation = paymentSettingsPending || (!skipStripe && (!stripeConfigured || !stripeOfferPrepared))
 
   const loadPreviews = useCallback(async () => {
     if (status !== "submitted") return
@@ -170,30 +176,9 @@ export function QuoteApprovalActions({
               Erst danach wird bezahlt. Die Reservierung läuft nach 7 Tagen ohne Annahme ab.
             </p>
           )}
-          {(source === "konfigurator" || forwardedEmail) && (
-            <div className="space-y-2">
-              <Label>Zahlungsart nach Annahme</Label>
-              <Select
-                value={paymentMode}
-                onValueChange={(v: "stripe" | "manual") => {
-                  setPaymentMode(v)
-                  setApprovePreview(null)
-                  setApprovalDraft(null)
-                }}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="stripe" disabled={!stripeConfigured}>
-                    Stripe (Online-Zahlung per Link)
-                    {!stripeConfigured ? " – nicht konfiguriert" : ""}
-                  </SelectItem>
-                  <SelectItem value="manual">Manuelle Überweisung / Rechnung</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+          {paymentNeedsPreparation && <p className="text-sm text-destructive">
+            Bitte die Zahlungsart im Angebotsentwurf übernehmen.
+          </p>}
 
           {forwardedEmail ? (
             offerPdfFilename && (
@@ -215,6 +200,7 @@ export function QuoteApprovalActions({
               filename={offerPdfFilename ?? null}
               sevdeskConfigured={sevdeskConfigured}
               sevdeskOrderNumber={sevdeskOrderNumber}
+              stripe={paymentMode === "stripe"}
             />
           )}
 
@@ -227,7 +213,7 @@ export function QuoteApprovalActions({
             <p className="text-sm text-muted-foreground">Das sevDesk-PDF muss vor der Freigabe fertig sein.</p>
           )}
           {approvalMessage && <QuoteEmailEditor value={approvalMessage} onChange={setApprovalDraft} disabled={loading !== null} />}
-          <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf ||
+          <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf || paymentNeedsPreparation ||
             (!isLegacyEmail && (!approvalMessage?.subject.trim() || !approvalMessage.body.trim()))} className="w-full sm:w-auto">
             {loading === "approve" ? <Loader2 className="h-4 w-4 animate-spin" /> : approveLabel}
           </Button>

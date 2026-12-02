@@ -13,6 +13,7 @@ import {
   renderTemplateText,
 } from "@/lib/konfigurator/email-template-render"
 import { sendFulfillmentStepEmail } from "@/lib/konfigurator/email"
+import { withBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import {
   fulfillmentTemplateKey,
   getNextFulfillmentStep,
@@ -244,7 +245,7 @@ export async function previewFulfillmentEmail(
   })
   return {
     subject: renderTemplateText(template.subject, vars),
-    body: appendCustomerCommentToEmail(renderTemplateText(template.body, vars), input?.comment),
+    body: withBraceledEmailFooter(appendCustomerCommentToEmail(renderTemplateText(template.body, vars), input?.comment)),
     sendByDefault: template.send_by_default,
   }
 }

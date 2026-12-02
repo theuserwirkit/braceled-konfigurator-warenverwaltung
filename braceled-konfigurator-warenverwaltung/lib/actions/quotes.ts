@@ -49,9 +49,40 @@ export type QuoteListOptions = {
   offset?: number
 }
 
-export type QuoteListItem = QuoteRequest & { invoiceStatus: QuoteInvoiceStatus | null }
+export type QuoteListItem = QuoteRequest & {
+  invoiceStatus: QuoteInvoiceStatus | null
+  fulfillmentOpen: boolean
+}
 
 const ACTIVE_QUOTE_STATUSES: QuoteStatus[] = ["submitted", "payment_pending", "approved"]
+
+function fulfillmentOpenCondition(sql: ReturnType<typeof getDb>) {
+  // Match orderHasReturn and the workflow's handling of older shipping notifications.
+  return sql`(
+    qr.status = 'paid'
+    AND qr.fulfillment_status IS DISTINCT FROM 'zurueckgepackt'
+    AND NOT (
+      COALESCE(qr.fulfillment_status IN ('versandt', 'ruecksendung_angekommen'), false)
+      AND NOT COALESCE(
+        qr.config_json->>'modus' = 'miete'
+        OR qr.config_json->>'station' = 'pro'
+        OR (qr.config_json->>'station' = 'eco' AND qr.config_json->>'stationModus' = 'miete'),
+        false
+      )
+      AND (
+        EXISTS (
+          SELECT 1 FROM quote_order_operations operations
+          WHERE operations.quote_id = qr.id AND operations.shipping_mail_sent_at IS NOT NULL
+        )
+        OR EXISTS (
+          SELECT 1 FROM quote_fulfillment_events event
+          WHERE event.quote_id = qr.id AND event.mail_sent
+            AND event.to_status IN ('versand_beauftragt', 'versandt')
+        )
+      )
+    )
+  )`
+}
 
 export async function submitQuoteRequest(
   config: QuoteConfig,
@@ -161,6 +192,7 @@ export async function listQuoteRequests(
 
   const sql = getDb()
   const fulfillmentOpenOnly = filters?.status === "fulfillment_open"
+  const fulfillmentOpen = fulfillmentOpenCondition(sql)
   const archivedOnly = filters?.archived === true
   const statusFilter =
     filters?.status === "active"
@@ -217,6 +249,7 @@ export async function listQuoteRequests(
         qr.created_at,
         qr.updated_at,
         l.email AS lead_email,
+        ${fulfillmentOpen} AS fulfillment_open,
         invoice.sevdesk_invoice_id IS NOT NULL AS invoice_created,
         invoice.sent_at IS NOT NULL AS invoice_sent
       FROM quote_requests qr
@@ -225,7 +258,7 @@ export async function listQuoteRequests(
         ON qr.status = 'payment_pending' AND invoice.quote_id = qr.id AND invoice.sevdesk_order_id = qr.sevdesk_order_id
       WHERE qr.status != 'draft'
         AND (${statusFilter}::text[] IS NULL OR qr.status = ANY(${statusFilter}::text[]))
-        AND (${!fulfillmentOpenOnly}::boolean OR qr.fulfillment_status IS NULL OR qr.fulfillment_status != 'zurueckgepackt')
+        AND (${!fulfillmentOpenOnly}::boolean OR ${fulfillmentOpen})
         AND (${filters?.source ?? null}::text IS NULL OR
           (CASE WHEN qr.source = 'manual' AND qr.external_ref LIKE 'forwarded-email:%'
             THEN 'n8n_email' ELSE qr.source END) = ${filters?.source ?? null}
@@ -242,12 +275,12 @@ export async function listQuoteRequests(
       LIMIT ${safeLimit} OFFSET ${offset}
     `
     : await sql`
-      SELECT qr.*, l.email AS lead_email
+      SELECT qr.*, l.email AS lead_email, ${fulfillmentOpen} AS fulfillment_open
       FROM quote_requests qr
       JOIN leads l ON l.id = qr.lead_id
       WHERE qr.status != 'draft'
         AND (${statusFilter}::text[] IS NULL OR qr.status = ANY(${statusFilter}::text[]))
-        AND (${!fulfillmentOpenOnly}::boolean OR qr.fulfillment_status IS NULL OR qr.fulfillment_status != 'zurueckgepackt')
+        AND (${!fulfillmentOpenOnly}::boolean OR ${fulfillmentOpen})
         AND (${filters?.source ?? null}::text IS NULL OR qr.source = ${filters?.source ?? null})
         AND (
           (${archivedOnly}::boolean AND qr.archived_at IS NOT NULL)
@@ -261,9 +294,10 @@ export async function listQuoteRequests(
       LIMIT ${safeLimit} OFFSET ${offset}
     `
 
-  return rows.map(({ invoice_created, invoice_sent, ...row }) => ({
+  return rows.map(({ invoice_created, invoice_sent, fulfillment_open, ...row }) => ({
     ...mapQuoteRow(row),
     invoiceStatus: invoice_sent ? "sent" : invoice_created ? "created" : null,
+    fulfillmentOpen: fulfillment_open === true,
   }))
 }
 
@@ -274,15 +308,12 @@ export async function getQuoteRequestStats(options?: {
   const sql = getDb()
   const archivedOnly = options?.archived === true
   const statusRows = await sql`
-    SELECT status, COUNT(*)::int AS cnt,
-      COUNT(*) FILTER (
-        WHERE status = 'paid'
-          AND (fulfillment_status IS NULL OR fulfillment_status != 'zurueckgepackt')
-      )::int AS fulfillment_open
-    FROM quote_requests
-    WHERE status != 'draft'
-      AND (archived_at IS NOT NULL) = ${archivedOnly}
-    GROUP BY status
+    SELECT qr.status, COUNT(*)::int AS cnt,
+      COUNT(*) FILTER (WHERE ${fulfillmentOpenCondition(sql)})::int AS fulfillment_open
+    FROM quote_requests qr
+    WHERE qr.status != 'draft'
+      AND (qr.archived_at IS NOT NULL) = ${archivedOnly}
+    GROUP BY qr.status
   `
   const stats: Record<string, number> = { fulfillment_open: 0 }
   for (const row of statusRows) {

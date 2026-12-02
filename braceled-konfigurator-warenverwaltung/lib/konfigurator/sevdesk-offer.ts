@@ -394,11 +394,32 @@ async function buildFootText(): Promise<string> {
 }
 
 async function findContactIdByEmail(email: string): Promise<number | null> {
-  const data = await sevdeskJson<{
-    objects: Array<{ contact?: { id: string } }>
-  }>(`CommunicationWay?value=${encodeURIComponent(email)}`)
-  const contactId = data.objects?.[0]?.contact?.id
-  return contactId ? Number(contactId) : null
+  const expectedEmail = email.toLowerCase()
+  const limit = 100
+  let contactId: number | null = null
+
+  // CommunicationWay lists by type. The API does not guarantee a filter by value.
+  for (let offset = 0; ; offset += limit) {
+    const query = new URLSearchParams({ type: "EMAIL", limit: String(limit), offset: String(offset) })
+    const { objects } = await sevdeskJson<{
+      objects: Array<{ type?: string; value?: string; contact?: SevdeskRef }>
+    }>(`CommunicationWay?${query}`, { cache: "no-store" })
+
+    for (const way of objects) {
+      if (way.type !== "EMAIL" || way.value?.trim().toLowerCase() !== expectedEmail) continue
+
+      const id = Number(way.contact?.id)
+      if (way.contact?.objectName !== "Contact" || !Number.isSafeInteger(id) || id <= 0) {
+        throw new Error("Die passende E-Mail-Adresse hat in sevDesk keinen gültigen Kontakt.")
+      }
+      if (contactId !== null && contactId !== id) {
+        throw new Error("Die E-Mail-Adresse ist mehreren sevDesk-Kontakten zugeordnet. Bitte prüfe die Kundenzuordnung in sevDesk.")
+      }
+      contactId = id
+    }
+
+    if (objects.length < limit) return contactId
+  }
 }
 
 async function getNextCustomerNumber(): Promise<string> {

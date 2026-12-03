@@ -14,10 +14,10 @@ import { formatDate } from "@/lib/utils/date"
 import { getOrderPipelineSteps } from "@/lib/konfigurator/order-pipeline"
 import { OrderPipelineStepper } from "@/components/admin/order-pipeline-stepper"
 import { OrderEmailInquiryForm } from "@/components/admin/order-email-inquiry-form"
+import { EmailOfferReviewStatusBadge, EmailOfferReviewStatusProvider, EmailOfferWhileReviewOpen } from "@/components/admin/email-offer-review-status"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { EmailIntakeArchiveButton } from "@/components/admin/email-intake-archive-button"
 
@@ -49,6 +49,7 @@ export default async function EmailAnfragePage({ params, searchParams }: {
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
   const archived = Boolean(intake.archived_at) || intake.offer_sent
   const subject = intake.subject || "E-Mail ohne Betreff"
+  const openLabel = intake.status === "error" ? "Importfehler" : intake.status === "preparing" ? "Im Import" : "Rückfragen offen"
   async function retry() {
     "use server"
     await requireRole(["ADMIN"])
@@ -59,7 +60,7 @@ export default async function EmailAnfragePage({ params, searchParams }: {
     revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
   }
 
-  return (
+  return <EmailOfferReviewStatusProvider key={fingerprint} initialClosed={closed}>
     <OperationsShell activeTab="auftraege" quoteStats={quoteStats} userCanManageOrders>
       <div className="space-y-5">
         <Button asChild size="sm" variant="ghost" className="-ml-2">
@@ -71,15 +72,15 @@ export default async function EmailAnfragePage({ params, searchParams }: {
             <p className="text-sm text-muted-foreground">Eingegangen am {formatDate(intake.created_at)}</p>
           </div>
           <div className="flex flex-wrap items-start gap-2">
-            <Badge variant={closed || archived ? "secondary" : "outline"}>
-              {getEmailIntakeStatusLabel(intake)}
-            </Badge>
+            <EmailOfferReviewStatusBadge archived={archived} label={getEmailIntakeStatusLabel(intake)} openLabel={openLabel} />
             {!intake.offer_sent && <EmailIntakeArchiveButton fingerprint={fingerprint} archived={archived} />}
           </div>
         </div>
         {importJobId && <PendingEmailImport id={importJobId} />}
-        {!closed && !archived && intake.status === "error" && (
-          <form action={retry}><Button size="sm" variant="outline">Import wiederholen</Button></form>
+        {!archived && intake.status === "error" && (
+          <EmailOfferWhileReviewOpen>
+            <form action={retry}><Button size="sm" variant="outline">Import wiederholen</Button></form>
+          </EmailOfferWhileReviewOpen>
         )}
         <Card className="gap-3 py-4">
           <CardHeader><CardTitle>Auftragsabwicklung</CardTitle></CardHeader>
@@ -98,5 +99,5 @@ export default async function EmailAnfragePage({ params, searchParams }: {
         {importJobId ? source : <OrderEmailInquiryForm intake={intake} fingerprint={fingerprint} />}
       </div>
     </OperationsShell>
-  )
+  </EmailOfferReviewStatusProvider>
 }

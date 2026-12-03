@@ -1,9 +1,6 @@
-import { revalidatePath } from "next/cache"
 import { Mail } from "lucide-react"
-import { requireRole } from "@/lib/auth"
 import { BILLING_COUNTRY_OPTIONS } from "@/lib/konfigurator/billing-country"
-import { type getEmailOfferIntake, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
-import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
+import type { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
 import { recoverForwardedEmailFields } from "@/lib/konfigurator/forwarded-email-fields"
 import { getManualOfferConfigurationError } from "@/lib/konfigurator/manual-offer"
@@ -11,6 +8,7 @@ import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
 import { EmailOfferDrafts } from "@/components/admin/email-offer-drafts"
 import { EmailOfferClarificationNotes } from "@/components/admin/email-offer-clarification-notes"
+import { EmailOfferReviewStatusButton, EmailOfferReviewStatusProvider } from "@/components/admin/email-offer-review-status"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -39,12 +37,6 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
   const replyTo = intake.customer_email
     ? `mailto:${encodeURIComponent(intake.customer_email).replace(/%40/g, "@")}?subject=${encodeURIComponent(/^(re|aw):/i.test(subject) ? subject : `Re: ${subject}`)}`
     : undefined
-  async function changeReviewStatus() {
-    "use server"
-    await requireRole(["ADMIN"])
-    await setEmailOfferReviewClosed(fingerprint, !closed)
-  }
-
   const questions = (
     <Card>
       <CardHeader><CardTitle>Rückfragen</CardTitle></CardHeader>
@@ -57,23 +49,25 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
         <EmailOfferClarificationNotes key={fingerprint} fingerprint={fingerprint} initialNotes={intake.clarification_notes} />
         {replyTo && <Button asChild size="sm" variant="outline"><a href={replyTo}><Mail /> Rückfrage im Mailprogramm öffnen</a></Button>}
         {intake.status !== "ready" && intake.status !== "preparing" && (
-          <form action={changeReviewStatus}>
-            <Button size="sm" variant="outline" className="w-full">{closed ? "Rückfragen wieder öffnen" : "Rückfragen erledigt"}</Button>
-          </form>
+          <EmailOfferReviewStatusButton fingerprint={fingerprint} />
         )}
       </CardContent>
     </Card>
   )
 
-  return <ManualQuoteForm key={saved?.revision ?? fingerprint}
-    billingCountries={BILLING_COUNTRY_OPTIONS}
-    stripeConfigured={isStripeConfigured()}
-    configurationError={getManualOfferConfigurationError()}
-    emailReview={{
-      fingerprint, extracted: config, email, subject, saved, availableModes, reviseModes, confirmBlocked: !closed,
-      offers: <EmailOfferDrafts offers={intake.offers} />,
-      source,
-      questions,
-    }}
-  />
+  return (
+    <EmailOfferReviewStatusProvider key={fingerprint} initialClosed={closed}>
+      <ManualQuoteForm key={saved?.revision ?? fingerprint}
+        billingCountries={BILLING_COUNTRY_OPTIONS}
+        stripeConfigured={isStripeConfigured()}
+        configurationError={getManualOfferConfigurationError()}
+        emailReview={{
+          fingerprint, extracted: config, email, subject, saved, availableModes, reviseModes, confirmBlocked: !closed,
+          offers: <EmailOfferDrafts offers={intake.offers} />,
+          source,
+          questions,
+        }}
+      />
+    </EmailOfferReviewStatusProvider>
+  )
 }

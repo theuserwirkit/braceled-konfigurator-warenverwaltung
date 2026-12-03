@@ -222,18 +222,21 @@ export async function getEmailOfferIntake(fingerprint: string) {
 }
 
 export async function setEmailOfferReviewClosed(fingerprint: string, closed: boolean) {
-  if (!emailFingerprintPattern.test(fingerprint)) return
   const reference = forwardedEmailReference(fingerprint)
-  await withInteractiveTransaction(async (query) => {
+  const updated = await withInteractiveTransaction(async (query) => {
     await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [reference])
-    await query(`
+    const [intake] = await query(`
       UPDATE email_offer_intakes SET review_closed_at = CASE WHEN $2 THEN COALESCE(review_closed_at, NOW()) ELSE NULL END
       WHERE external_ref = $1 AND status <> 'ready'
+      RETURNING review_closed_at
     `, [reference, closed])
+    return intake
   })
+  if (!updated) return { success: false, error: "Der Rückfragenstatus lässt sich nicht mehr ändern. Bitte lade die Seite neu." } as const
   revalidatePath("/warenverwaltung/auftraege")
   revalidatePath(EMAIL_OFFER_INBOX)
   revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
+  return { success: true, closed: Boolean(updated.review_closed_at) } as const
 }
 
 export async function setEmailOfferClarificationNotes(fingerprint: string, notes: string, previous: string | null) {

@@ -10,6 +10,7 @@ import { OfferReviewCard, OfferReviewPdfActions } from "@/components/admin/offer
 import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
 import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
 import { EmailOfferDraftDialog } from "@/components/admin/email-offer-draft-dialog"
+import { useEmailOfferReviewStatus } from "@/components/admin/email-offer-review-status"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -281,6 +282,8 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
   }
 }) {
   const saved = emailReview?.saved
+  const reviewStatus = useEmailOfferReviewStatus()
+  const confirmBlocked = reviewStatus ? !reviewStatus.closed : emailReview?.confirmBlocked
   const extracted = saved?.config ?? emailReview?.extracted
   const formId = useId()
   const [revision, setRevision] = useState(saved?.revision)
@@ -375,7 +378,7 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting || creating || !groupValid || emailReview?.confirmBlocked || (!emailReview && (!sendReady || failure?.quoteId))) return
+    if (submitting || creating || !groupValid || confirmBlocked || (!emailReview && (!sendReady || failure?.quoteId))) return
     const fields = new FormData(event.currentTarget)
     const field = (name: string) => String(fields.get(name) || "").trim()
     const file = fields.get("logo")
@@ -714,7 +717,7 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
         <CardContent className="grid gap-4">
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" form={formId} variant={revision && !dirty ? "outline" : "default"}
-              disabled={submitting || creating || !groupValid || emailReview.confirmBlocked || Boolean(revision && !dirty)}>
+              disabled={submitting || creating || !groupValid || confirmBlocked || Boolean(revision && !dirty)}>
               {submitting && <Loader2 className="size-4 animate-spin" />}
               {emailReview.saved ? "Anfragedaten bestätigen" : "Daten bestätigen und Angebot vorbereiten"}
             </Button>
@@ -729,7 +732,7 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
             {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
             {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
           </div>
-          {emailReview.confirmBlocked && (
+          {confirmBlocked && (
             <Alert>
               <Info />
               <AlertDescription>Bitte klicke zuerst auf „Rückfragen erledigt“. Danach kannst du die Daten bestätigen.</AlertDescription>

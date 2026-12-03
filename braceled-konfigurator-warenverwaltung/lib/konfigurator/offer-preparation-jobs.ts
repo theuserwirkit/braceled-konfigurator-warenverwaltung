@@ -13,6 +13,7 @@ export type OfferPreparation =
   | { kind: "configurator"; quoteId: number; version: number }
   | { kind: "manual"; input: ManualOfferSubmission; logo?: { name: string; png: string } }
   | { kind: "manual_action"; quoteId: number; action: BackgroundOfferAction }
+  | { kind: "recreate_sevdesk_offer"; quoteId: number; expectedOrderId: string; reservedOrderNumber?: string }
   | { kind: "email_drafts"; fingerprint: string; revision: string; modes: EmailOfferMode[] }
   | { kind: "email_import"; input: ForwardedEmail }
 
@@ -22,15 +23,18 @@ export async function enqueueOfferPreparation(
   const dedupeKey = job.kind === "manual" ? `manual:${job.input.requestId}`
     : job.kind === "configurator" ? `configurator:${job.quoteId}:${job.version}`
     : job.kind === "manual_action" ? `manual_action:${job.quoteId}:${job.action}`
+    : job.kind === "recreate_sevdesk_offer" ? `recreate_sevdesk_offer:${job.quoteId}:${job.expectedOrderId}`
     : `email_drafts:${job.fingerprint}:${job.revision}:${[...job.modes].sort().join(",")}`
-  const adminOnly = job.kind === "email_drafts" || job.kind === "configurator" ||
+  const isRecreation = job.kind === "recreate_sevdesk_offer"
+  const adminOnly = isRecreation || job.kind === "email_drafts" || job.kind === "configurator" ||
     (job.kind === "manual" && Boolean(job.input.emailFingerprint)) ||
     (job.kind === "manual_action" && job.action === "refresh_pdf")
   const [row] = await getDb()`
     INSERT INTO offer_preparation_jobs (id, dedupe_key, payload, admin_only)
     VALUES (${randomUUID()}, ${dedupeKey}, ${JSON.stringify(job)}, ${adminOnly})
     ON CONFLICT (dedupe_key) DO UPDATE SET
-      payload = EXCLUDED.payload, status = 'queued', result = NULL, attempts = 0, available_at = NOW()
+      payload = CASE WHEN ${isRecreation} THEN COALESCE(offer_preparation_jobs.payload, EXCLUDED.payload) ELSE EXCLUDED.payload END,
+      status = 'queued', result = NULL, attempts = 0, available_at = NOW()
     WHERE offer_preparation_jobs.status = 'failed' OR
       (${job.kind === "manual_action"} AND offer_preparation_jobs.status = 'succeeded')
     RETURNING id

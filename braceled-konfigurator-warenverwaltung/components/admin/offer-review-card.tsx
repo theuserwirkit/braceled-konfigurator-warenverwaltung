@@ -26,13 +26,14 @@ export function OfferReviewCard({ caption, title, reference, children }: {
   )
 }
 
-export function OfferReviewPdfActions({ quoteId, hasPdf, canManage, disabled, pendingAction, onAction, openPdfLabel }: {
+export function OfferReviewPdfActions({ quoteId, hasPdf, canManage, sevdeskOrderId, disabled, pendingAction, onAction, openPdfLabel }: {
   quoteId: number
   hasPdf: boolean
   canManage: boolean
+  sevdeskOrderId?: string | null
   disabled: boolean
   pendingAction?: EmailOfferPdfAction
-  onAction: (action: EmailOfferPdfAction, quoteId: number) => void
+  onAction: (action: EmailOfferPdfAction, quoteId: number, expectedOrderId?: string) => void
   openPdfLabel?: string
 }) {
   return (
@@ -72,6 +73,31 @@ export function OfferReviewPdfActions({ quoteId, hasPdf, canManage, disabled, pe
             {pendingAction === "refresh_pdf" && <Loader2 className="size-4 animate-spin" />}
             PDF aus sevdesk neu abrufen
           </Button>
+          {sevdeskOrderId && (
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" disabled={disabled}>
+                  {pendingAction === "recreate_offer" && <Loader2 className="size-4 animate-spin" />}
+                  Angebot in Sevdesk neu erstellen
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Angebot in Sevdesk neu erstellen?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Aus den gespeicherten Angebotsdaten wird ein neuer Entwurf mit eigener Angebotsnummer erstellt.
+                    Danach wird sein PDF mit diesem Auftrag verknüpft.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Abbrechen</AlertDialogCancel>
+                  <AlertDialogAction disabled={disabled} onClick={() => onAction("recreate_offer", quoteId, sevdeskOrderId)}>
+                    Entwurf neu erstellen
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          )}
         </div>
       )}
     </div>

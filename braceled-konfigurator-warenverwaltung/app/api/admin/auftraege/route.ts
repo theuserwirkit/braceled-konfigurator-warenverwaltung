@@ -22,6 +22,7 @@ const existingOfferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reimport"), quoteId: z.number().int().positive() }),
   z.object({ action: z.literal("sync"), quoteId: z.number().int().positive() }),
   z.object({ action: z.enum(["delete_pdf", "refresh_pdf"]), quoteId: z.number().int().positive() }),
+  z.object({ action: z.literal("recreate_offer"), quoteId: z.number().int().positive(), expectedOrderId: z.string().regex(/^\d{1,20}$/) }),
   z.object({ action: z.literal("accept_email_data"), emailFingerprint: fingerprint, data: z.unknown() }),
   z.object({
     action: z.literal("prepare_email_offers"), emailFingerprint: fingerprint, revision: z.uuid(),
@@ -71,7 +72,7 @@ export async function POST(request: Request) {
       return Response.json({ success: false, error: "Bitte bestätige zuerst die Angebotsprüfung." }, { status: 422 })
     }
     const action = existing.data
-    if ((action?.action === "refresh_pdf" || action?.action === "delete_pdf") && !(await canAdmin(user))) {
+    if ((action?.action === "refresh_pdf" || action?.action === "delete_pdf" || action?.action === "recreate_offer") && !(await canAdmin(user))) {
       return Response.json({ success: false, error: "Keine Berechtigung." }, { status: 403 })
     }
     let result
@@ -94,6 +95,8 @@ export async function POST(request: Request) {
       case "delete_pdf":
         result = await processEmailOfferPdf(action.quoteId, action.action)
         break
+      case "recreate_offer":
+        return await acceptPreparation({ kind: "recreate_sevdesk_offer", quoteId: action.quoteId, expectedOrderId: action.expectedOrderId })
       case "refresh_pdf":
       case "prepare":
       case "reimport":

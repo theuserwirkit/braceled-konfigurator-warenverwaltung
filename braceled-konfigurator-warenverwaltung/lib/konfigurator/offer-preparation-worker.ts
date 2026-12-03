@@ -12,7 +12,7 @@ import type { OfferPreparation } from "./offer-preparation-jobs"
 
 const maxAttempts = 3
 
-async function execute(job: OfferPreparation) {
+async function execute(job: OfferPreparation, jobId: string, leaseToken: string) {
   switch (job.kind) {
     case "configurator":
       return prepareConfiguratorQuoteDraft(job.quoteId, job.version)
@@ -24,6 +24,20 @@ async function execute(job: OfferPreparation) {
       return job.action === "refresh_pdf"
         ? processEmailOfferPdf(job.quoteId, job.action)
         : processManualOffer(job.quoteId, job.action)
+    case "recreate_sevdesk_offer":
+      return processEmailOfferPdf(job.quoteId, "recreate_offer", {
+        expectedOrderId: job.expectedOrderId,
+        reservedOrderNumber: job.reservedOrderNumber,
+        reserveOrderNumber: async (number) => {
+          const [stored] = await getDb()`
+            UPDATE offer_preparation_jobs
+            SET payload = payload || jsonb_build_object('reservedOrderNumber', ${number}::text)
+            WHERE id = ${jobId} AND lease_token = ${leaseToken} AND status = 'running'
+            RETURNING id
+          `
+          if (!stored) throw new Error("Die sevDesk-Angebotsnummer konnte nicht für diesen Auftrag reserviert werden.")
+        },
+      })
     case "email_drafts": {
       const result = await createAcceptedEmailOfferDrafts(job.fingerprint, job.revision, job.modes)
       if (result.results?.some((draft) => draft.retryable)) return { ...result, retryable: true }
@@ -74,7 +88,7 @@ export async function runOfferPreparation(id?: string) {
   const job = claimed.payload as OfferPreparation
   let result
   try {
-    result = await execute(job)
+    result = await execute(job, claimed.id, token)
   } catch (error) {
     console.error("Offer preparation failed:", claimed.id, error instanceof Error ? error.name : "Unknown error")
     result = { success: false, retryable: true, error: "Die Angebotsvorbereitung ist fehlgeschlagen. Bitte erneut versuchen." }
@@ -95,7 +109,8 @@ export async function runOfferPreparation(id?: string) {
     ), settled AS (
       UPDATE offer_preparation_jobs SET status = ${status}, lease_token = NULL, lease_until = NULL,
         available_at = NOW() + (${claimed.attempts} * INTERVAL '15 seconds'),
-        payload = CASE WHEN ${status} = 'queued' THEN payload ELSE NULL END,
+        payload = CASE WHEN ${status} = 'queued' OR ${job.kind === "recreate_sevdesk_offer" && status === "failed"}
+          THEN payload ELSE NULL END,
         result = CASE WHEN ${status} = 'queued' THEN NULL ELSE ${JSON.stringify(result)}::jsonb END
       WHERE id = ${claimed.id} AND lease_token = ${token}
         AND (SELECT COUNT(*) FROM locked_intake) <= 1

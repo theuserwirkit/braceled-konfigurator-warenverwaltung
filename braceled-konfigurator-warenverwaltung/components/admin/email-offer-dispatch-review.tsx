@@ -23,7 +23,7 @@ export function EmailOfferDispatchReview({ fingerprint, offer, relatedOffers, ad
   additionalOffer?: LinkedOffer & { displayTitle: ReactNode }
   disabled: boolean
   otherPdfAction?: EmailOfferPdfAction
-  onPdfAction: (action: EmailOfferPdfAction, quoteId: number) => void
+  onPdfAction: (action: EmailOfferPdfAction, quoteId: number, expectedOrderId?: string) => void
   children: ReactNode
 }) {
   const router = useRouter()
@@ -101,6 +101,7 @@ export function EmailOfferDispatchReview({ fingerprint, offer, relatedOffers, ad
             reference={other.sevdesk_order_number ? `sevdesk-Angebot ${other.sevdesk_order_number}` : `Auftrag #${other.id}`}
           >
             <OfferReviewPdfActions quoteId={other.id} hasPdf={other.has_pdf} canManage={other.can_manage_pdf}
+              sevdeskOrderId={other.email_sent ? null : other.sevdesk_order_id}
               openPdfLabel="PDF zum weiteren Angebot öffnen" disabled={pending} pendingAction={otherPdfAction} onAction={onPdfAction} />
             <label className="flex min-h-9 items-center gap-2 text-sm">
               <input type="checkbox" checked={includeOther && other.has_pdf} disabled={pending || !other.has_pdf}

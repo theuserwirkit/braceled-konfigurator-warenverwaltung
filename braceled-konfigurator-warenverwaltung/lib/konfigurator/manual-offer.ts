@@ -29,6 +29,7 @@ import { isSevdeskConfigured } from "./sevdesk"
 import {
   createSevdeskOrderForQuote,
   downloadSevdeskOfferPdf,
+  findSevdeskOffer,
   markSevdeskOfferAsEmailed,
   readSevdeskOfferRevision,
   renderSevdeskDraftPdf,
@@ -39,7 +40,7 @@ import { isStripeConfigured } from "./stripe"
 import {
   getOfferDraftPaymentError, isStripeFeeRateBps, priceWithOfferPayment, type StripeFeeRateBps,
 } from "./stripe-offer-fee"
-import { snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
+import { ensureInitialQuoteVersion, snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
 import type { QuoteConfig, QuoteRequest } from "./types"
 import type { OrderEmailMessage } from "./order-email"
 import { withDefaultEventEnd } from "./event-period"
@@ -167,9 +168,11 @@ function getConfigurationError(config: StaffOfferConfig) {
 }
 
 export type ManualOfferAction = "prepare" | "preview" | "send" | "reject" | "reimport" | "sync"
-export type EmailOfferPdfAction = "delete_pdf" | "refresh_pdf"
+export type EmailOfferPdfAction = "delete_pdf" | "refresh_pdf" | "recreate_offer"
 
-async function importReviewedSevdeskDraft(quote: QuoteRequest, query: TxQuery): Promise<ManualOfferResult> {
+async function importReviewedSevdeskDraft(
+  quote: QuoteRequest, query: TxQuery, previousOrderId = quote.sevdesk_order_id,
+): Promise<ManualOfferResult> {
   const { id: quoteId, sevdesk_order_id: orderId } = quote
   if (!orderId) return { success: false, quoteId, error: "Der sevDesk-Entwurf fehlt." }
 
@@ -195,6 +198,7 @@ async function importReviewedSevdeskDraft(quote: QuoteRequest, query: TxQuery): 
   const [imported] = await query(`
     WITH revised AS (
       UPDATE quote_requests SET sevdesk_order_number = $2, price_snapshot_json = $3::jsonb,
+        sevdesk_order_id = $7,
         offer_pdf_filename = $4, offer_pdf_data = $5, offer_pdf_mime_type = 'application/pdf',
         offer_pdf_changed_at = NOW(), updated_at = NOW()
       WHERE id = $1 AND status = 'submitted' AND archived_at IS NULL
@@ -207,14 +211,15 @@ async function importReviewedSevdeskDraft(quote: QuoteRequest, query: TxQuery): 
       offer_pdf_filename, offer_pdf_data, offer_pdf_mime_type
     )
     SELECT revised.id, COALESCE(previous.version_number, 0) + 1, revised.config_json, revised.price_snapshot_json,
-      COALESCE(previous.availability_level, 'green'), previous.availability_label, 'admin', 'sevDesk-Angebot aktualisiert',
+      COALESCE(previous.availability_level, 'green'), previous.availability_label, 'admin', $8,
       revised.offer_pdf_filename, revised.offer_pdf_data, revised.offer_pdf_mime_type
     FROM revised LEFT JOIN LATERAL (
       SELECT version_number, availability_level, availability_label FROM quote_request_versions
       WHERE quote_request_id = revised.id ORDER BY version_number DESC LIMIT 1
     ) previous ON TRUE
     RETURNING id
-  `, [quoteId, orderNumber, JSON.stringify(priceSnapshot), pdf.filename, pdf.pdfBuffer, orderId])
+  `, [quoteId, orderNumber, JSON.stringify(priceSnapshot), pdf.filename, pdf.pdfBuffer, previousOrderId, orderId,
+    previousOrderId === orderId ? "sevDesk-Angebot aktualisiert" : "sevDesk-Angebot neu erstellt"])
   return imported
     ? { success: true, quoteId, orderNumber }
     : { success: false, quoteId, error: "Der Angebotsentwurf hat sich geändert." }
@@ -693,7 +698,48 @@ export async function processManualOffer(quoteId: number, action: ManualOfferAct
   })
 }
 
-export async function processEmailOfferPdf(quoteId: number, action: EmailOfferPdfAction): Promise<ManualOfferResult> {
+type SevdeskRecreation = {
+  expectedOrderId: string
+  reservedOrderNumber?: string
+  reserveOrderNumber: (number: string) => Promise<void>
+}
+
+async function recreateSevdeskDraft(
+  quote: QuoteRequest, replacement: SevdeskRecreation, query: TxQuery,
+): Promise<ManualOfferResult> {
+  const { expectedOrderId, reservedOrderNumber, reserveOrderNumber } = replacement
+  if (quote.sevdesk_order_id !== expectedOrderId) {
+    if (reservedOrderNumber && quote.sevdesk_order_number === reservedOrderNumber && quote.offer_pdf_filename) {
+      return { success: true, quoteId: quote.id, orderNumber: reservedOrderNumber }
+    }
+    return { success: false, quoteId: quote.id, error: "Der verknüpfte Entwurf wurde inzwischen geändert. Bitte lade die Seite neu." }
+  }
+  if (quote.sevdesk_order_number) {
+    const previous = await findSevdeskOffer(quote.sevdesk_order_number, quote.id)
+    if (previous.order && (String(previous.order.id) !== expectedOrderId || Number(previous.order.status) !== 100)) {
+      return { success: false, quoteId: quote.id, error: "Das bisherige sevDesk-Angebot ist kein verfügbarer Entwurf mehr." }
+    }
+  }
+
+  await query("SELECT pg_advisory_xact_lock(hashtextextended('braceled-sevdesk-offer-number', 0))")
+  const order = reservedOrderNumber
+    ? (await findSevdeskOffer(reservedOrderNumber, quote.id)).order
+    : await createSevdeskOrderForQuote(quote, undefined, undefined, async (number) => {
+        if (!number || number === quote.sevdesk_order_number) throw new Error("Keine neue sevDesk-Angebotsnummer verfügbar.")
+        await reserveOrderNumber(number)
+      }).then(({ orderId, orderNumber }) => ({ id: orderId, orderNumber }))
+  if (!order) throw new SevdeskCreationPending()
+  if (String(order.id) === expectedOrderId || order.orderNumber === quote.sevdesk_order_number) {
+    throw new Error("sevDesk hat keinen neuen Angebotsentwurf zurückgegeben.")
+  }
+
+  await ensureInitialQuoteVersion({ quoteRequestId: quote.id, config: quote.config_json, price: quote.price_snapshot_json }, query)
+  return importReviewedSevdeskDraft({ ...quote, sevdesk_order_id: String(order.id) }, query, expectedOrderId)
+}
+
+export async function processEmailOfferPdf(
+  quoteId: number, action: EmailOfferPdfAction, replacement?: SevdeskRecreation,
+): Promise<ManualOfferResult> {
   const [target] = await getDb()`SELECT external_ref FROM quote_requests WHERE id = ${quoteId}`
   const reference = target?.external_ref as string | undefined
   if (!reference || !isForwardedEmailReference(reference)) {
@@ -706,7 +752,7 @@ export async function processEmailOfferPdf(quoteId: number, action: EmailOfferPd
       if (!lock?.acquired) return { success: false, quoteId, error: "Die E-Mail-Anfrage wird bereits bearbeitet." }
 
       const [draft] = await query(`
-        SELECT sevdesk_order_id, sevdesk_order_number, manual_submission_id, offer_payment_mode,
+        SELECT sevdesk_order_id, sevdesk_order_number, sevdesk_sent_at, manual_submission_id,
           (offer_pdf_filename IS NOT NULL OR offer_pdf_data IS NOT NULL OR offer_pdf_mime_type IS NOT NULL) AS has_pdf_fields
         FROM quote_requests
         WHERE id = $1 AND external_ref = $2 AND source IN ('manual', 'n8n_email')
@@ -721,8 +767,18 @@ export async function processEmailOfferPdf(quoteId: number, action: EmailOfferPd
         return { success: false, quoteId, error: "Der Auftrag wird bereits verarbeitet." }
       }
 
-      if (action === "refresh_pdf" && await emailOfferDraftIsStale(quoteId)) {
+      if (action !== "delete_pdf" && await emailOfferDraftIsStale(quoteId)) {
         return { success: false, quoteId, error: "Bitte zuerst die akzeptierten Daten in den Entwurf übernehmen." }
+      }
+      if (action === "recreate_offer") {
+        if (!replacement || draft.sevdesk_sent_at) {
+          return { success: false, quoteId, error: "Nur ein offener, unversendeter Entwurf kann neu erstellt werden." }
+        }
+        const quote = await getQuoteByIdInternal(quoteId, query)
+        if (!quote || quote.accepted_at || quote.payment_received_at) {
+          return { success: false, quoteId, error: "Der Auftrag ist nicht mehr zur Neuerstellung offen." }
+        }
+        return recreateSevdeskDraft(quote, replacement, query)
       }
       if (action === "refresh_pdf") {
         const quote = await getQuoteByIdInternal(quoteId, query)
@@ -752,8 +808,10 @@ export async function processEmailOfferPdf(quoteId: number, action: EmailOfferPd
     return result
   } catch (error) {
     console.error("Email offer PDF action failed:", quoteId, action, error)
-    return { success: false, quoteId, error: action === "delete_pdf"
-      ? "Das PDF konnte nicht aus dem Angebot gelöscht werden."
-      : "Das PDF konnte nicht aus sevdesk abgerufen werden." }
+    return { success: false, quoteId, error: error instanceof SevdeskCreationPending ? error.message : {
+      delete_pdf: "Das PDF konnte nicht aus dem Angebot gelöscht werden.",
+      refresh_pdf: "Das PDF konnte nicht aus sevdesk abgerufen werden.",
+      recreate_offer: "Der neue sevDesk-Entwurf oder sein PDF konnte nicht übernommen werden. Bitte erneut versuchen.",
+    }[action] }
   }
 }

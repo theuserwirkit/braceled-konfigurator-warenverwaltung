@@ -59,10 +59,11 @@ const reviewActionLabels: Record<ManualOfferAction, string> = {
   sync: "sevdesk-Versandstatus aktualisieren",
 }
 
-export function ManualOfferReview({ quoteId, status, orderNumber, title, canReject, canManagePdf = false, emailDispatch }: {
+export function ManualOfferReview({ quoteId, status, orderNumber, sevdeskOrderId, title, canReject, canManagePdf = false, emailDispatch }: {
   quoteId: number
   status: NonNullable<QuoteRequest["manual_offer_delivery"]>
   orderNumber: string | null
+  sevdeskOrderId?: string | null
   title: ReactNode
   canReject: boolean
   canManagePdf?: boolean
@@ -133,12 +134,12 @@ export function ManualOfferReview({ quoteId, status, orderNumber, title, canReje
     }
   }
 
-  async function submitPdf(action: EmailOfferPdfAction, targetQuoteId: number) {
+  async function submitPdf(action: EmailOfferPdfAction, targetQuoteId: number, expectedOrderId?: string) {
     if (pending) return
     setPdfRequest({ action, quoteId: targetQuoteId })
     setError("")
     try {
-      const result = await submitOffer({ action, quoteId: targetQuoteId }, undefined, () => setQueued(true))
+      const result = await submitOffer({ action, quoteId: targetQuoteId, expectedOrderId }, undefined, () => setQueued(true))
       if (!result.success) {
         setError(result.error || "Die PDF-Aktion ist fehlgeschlagen.")
         return
@@ -146,7 +147,11 @@ export function ManualOfferReview({ quoteId, status, orderNumber, title, canReje
       setReviewed(false)
       setPreview(undefined)
       setPdfRevision((revision) => revision + 1)
-      toast({ title: action === "delete_pdf" ? "PDF aus dem Angebot gelöscht" : "PDF aus sevdesk abgerufen" })
+      toast({ title: {
+        delete_pdf: "PDF aus dem Angebot gelöscht",
+        refresh_pdf: "PDF aus sevdesk abgerufen",
+        recreate_offer: "Neuer sevDesk-Entwurf erstellt",
+      }[action] })
       startRefresh(() => router.refresh())
     } catch {
       setError("Die Verbindung wurde unterbrochen. Bitte erneut versuchen.")
@@ -168,7 +173,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, title, canReje
     >
       {description && <p className="text-sm text-muted-foreground" role="status">{description}</p>}
       {(draftReady || canManagePdf) && (
-        <OfferReviewPdfActions quoteId={quoteId} hasPdf={hasPdf} canManage={canManagePdf} disabled={pending}
+        <OfferReviewPdfActions quoteId={quoteId} hasPdf={hasPdf} canManage={canManagePdf} sevdeskOrderId={sevdeskOrderId} disabled={pending}
           pendingAction={pdfRequest?.quoteId === quoteId ? pdfRequest.action : undefined} onAction={submitPdf} />
       )}
       {draftReady && canReject && (
@@ -216,7 +221,8 @@ export function ManualOfferReview({ quoteId, status, orderNumber, title, canReje
     <Card>
       <CardHeader><CardTitle>Angebotsprüfung</CardTitle></CardHeader>
       <CardContent className="grid gap-4">
-        {queued && <OfferPreparationProgress message={pdfRequest ? "PDF wird aus sevdesk abgerufen …" : undefined} />}
+        {queued && <OfferPreparationProgress message={pdfRequest?.action === "recreate_offer" ? "Angebot wird in sevDesk neu erstellt …"
+          : pdfRequest ? "PDF wird aus sevdesk abgerufen …" : undefined} />}
         {emailDispatch ? (
           <EmailOfferDispatchReview key={pdfRevision} {...emailDispatch} disabled={pending} onPdfAction={submitPdf}
             otherPdfAction={pdfRequest?.quoteId === emailDispatch.additionalOffer?.id ? pdfRequest?.action : undefined}>

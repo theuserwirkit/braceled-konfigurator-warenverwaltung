@@ -118,6 +118,7 @@ export default async function AuftragDetailPage({
       quoteId={quote.id}
       status={quote.manual_offer_delivery}
       orderNumber={quote.sevdesk_order_number}
+      sevdeskOrderId={linkedOffer && !linkedOffer.email_sent ? linkedOffer.sevdesk_order_id : null}
       title={offerTitle(quote.sevdesk_order_id, typeof config.menge === "number" ? buildOfferHeader(config) : "Angebot")}
       canReject={quote.status === "submitted" && !linkedOffer?.email_dispatch_key}
       canManagePdf={Boolean(linkedOffer?.can_manage_pdf)}

@@ -258,7 +258,16 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
     return `${STATION_DETAIL.eco.subtitle} ${STATION_DETAIL.eco.idealFor}`
   }
   if (pos === "PRO Basis-Station (Miete)") {
-    return `${STATION_DETAIL.pro.subtitle} ${STATION_DETAIL.pro.idealFor} Lieferumfang inkl. Hand-Fernbedienung und Transportkoffer.`
+    return [
+      "Professionelle Steuereinheit mit DMX- und Bluetooth-Anbindung – das Herzstück für Live-Shows.",
+      "Große Shows, Konzerte, Corporate Events mit synchronen Lichteffekten und Gruppeneinteilung.",
+      "Lieferumfang inkl. Hand-Fernbedienung und Transportkoffer.",
+      "Die DMX-Station muss am nächsten Werktag nach der Veranstaltung an uns zurückgesendet werden.",
+      "Bei Verzögerung berechnen wir EUR 200 netto pro Tag.",
+      "Eine Lichtkonsole (z.B. GrandMA) wird benötigt - ist aber nicht enthalten. (Sprich uns bei Fragen an!)",
+      "Tech-Doku zur Programmierung:",
+      "https://www.led-leuchtarmbaender.com/techdoku",
+    ].join("\n")
   }
 
   if (pos.startsWith("Versand ")) {

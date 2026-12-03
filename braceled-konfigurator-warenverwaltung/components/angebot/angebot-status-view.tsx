@@ -1,3 +1,4 @@
+import Image from "next/image"
 import Link from "next/link"
 import { CalendarDays, Check, Circle, CreditCard, Download, FileText, Package, Pencil } from "lucide-react"
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
@@ -18,7 +19,7 @@ import { PRICING_NOTICE_B2B } from "@/lib/konfigurator/consent"
 import { FULFILLMENT_STATUS_LABELS, FULFILLMENT_STEPS } from "@/lib/konfigurator/fulfillment-status"
 import { formatKontaktAdresse, getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { buildLogisticsTimeline } from "@/lib/konfigurator/logistics-timeline"
-import { PRODUKT_ANZEIGE } from "@/lib/konfigurator/product-info"
+import { getWristbandMockupUrl, PRODUKT_ANZEIGE } from "@/lib/konfigurator/product-info"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import type { QuoteVersionRow } from "@/lib/konfigurator/quote-versions"
 import type { FulfillmentStatus, QuoteRequest, QuoteStatus, VersandDienstleister } from "@/lib/konfigurator/types"
@@ -276,6 +277,22 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
               showDesign={config.showDesign}
               orderLabel={logoPrint ? artwork.logoId ? "Mit deinem Logo" : "Logo steht noch aus" : config.druck ? "Mit Druck" : "Ohne Logodruck"}
             />}
+            {config.produkt === "textilband" && (
+              <section aria-labelledby="textilband-preview-heading" className="overflow-hidden rounded-2xl border bg-[#17142a] text-white">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3">
+                  <h2 id="textilband-preview-heading" className="font-bold">Dein LED-Textilarmband</h2>
+                  <span className="text-xs text-[#ded8f2]">Produktfoto</span>
+                </div>
+                <Image
+                  src={getWristbandMockupUrl(config.produkt)}
+                  alt="Weißes LED-Modul mit Textilarmband"
+                  width={1024}
+                  height={576}
+                  sizes="(min-width: 1280px) 460px, (min-width: 768px) 39vw, 100vw"
+                  className="block h-auto w-full"
+                />
+              </section>
+            )}
             {invoiceVisible && <Card id="rechnung-zahlung" className="scroll-mt-4 gap-3 rounded-2xl py-4 shadow-none">
               <CardHeader className="px-4"><CardTitle>Rechnung &amp; Zahlung</CardTitle></CardHeader>
               <CardContent className="space-y-3 px-4 text-sm">

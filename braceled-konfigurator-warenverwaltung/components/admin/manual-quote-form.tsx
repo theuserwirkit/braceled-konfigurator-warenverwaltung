@@ -589,7 +589,9 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
                     {emailReview && <option value="optional">Logo-Druck optional anbieten (3 × 2 cm)</option>}
                     <Options options={getDruckArtOptions(produkt)} />
                   </select>
-                  {emailReview && <span className="text-xs font-normal text-muted-foreground">Für das Kaufangebot</span>}
+                  {emailReview && druck !== "none" && <span className="text-xs font-normal text-muted-foreground">
+                    {druck === "optional" ? "Optionale Position für Kauf und Miete" : "Fester LED-Druck für das Kaufangebot"}
+                  </span>}
                 </Field>
               ) : (
                 <div className="space-y-1">

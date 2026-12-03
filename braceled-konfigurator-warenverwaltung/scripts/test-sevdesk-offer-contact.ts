@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test, type TestContext } from "node:test"
 import { createSevdeskOrderForQuote, readSevdeskOfferRevision } from "@/lib/konfigurator/sevdesk-offer"
+import { configForEmailOfferMode, EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import type { QuoteRequest } from "@/lib/konfigurator/types"
 
@@ -37,7 +38,7 @@ function way(value: string, id: number, type = "EMAIL") {
 function mockSevdesk(t: TestContext, pages: Record<number, ReturnType<typeof way>[]>) {
   const writes: { path: string; body: Record<string, unknown> }[] = []
   const offsets: number[] = []
-  const saved = { omitTextilbandPosition: false, omitTextilbandSummary: false }
+  const saved = { omitTextilbandPosition: false, omitTextilbandSummary: false, loseOptionalFlag: false }
 
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(input)
@@ -69,7 +70,7 @@ function mockSevdesk(t: TestContext, pages: Record<number, ReturnType<typeof way
         const draft = writes.find(({ path }) => path === "/Order/Factory/saveOrder")?.body as unknown as DraftOrder
         const summary = saved.omitTextilbandSummary
           ? draft.order.headText.replace(/<br\/>Textilband-Bedruckung: ja/, "") : draft.order.headText
-        const sumNet = draft.orderPosSave.reduce((sum, { quantity, price }) => sum + quantity * price, 0)
+        const sumNet = draft.orderPosSave.reduce((sum, { quantity, price, optional }) => optional ? sum : sum + quantity * price, 0)
         const sumTax = Math.round(sumNet * 19) / 100
         return Response.json({ objects: { ...draft.order, headText: summary, id: "123", sumNet, sumTax, sumGross: sumNet + sumTax } })
       }
@@ -77,7 +78,7 @@ function mockSevdesk(t: TestContext, pages: Record<number, ReturnType<typeof way
         const draft = writes.find(({ path }) => path === "/Order/Factory/saveOrder")?.body as unknown as DraftOrder
         return Response.json({ objects: draft.orderPosSave
           .filter(({ name }) => !saved.omitTextilbandPosition || !name.startsWith("Textilband-Bedruckung"))
-          .map((position, index) => ({ ...position, id: String(index + 1) })) })
+          .map((position, index) => ({ ...position, id: String(index + 1), optional: !saved.loseOptionalFlag && position.optional })) })
       }
       default:
         assert.fail(`unexpected sevdesk request to ${url.pathname}`)
@@ -89,7 +90,7 @@ function mockSevdesk(t: TestContext, pages: Record<number, ReturnType<typeof way
 
 type DraftOrder = {
   order: { headText: string }
-  orderPosSave: { name: string; quantity: number; price: number; text?: string }[]
+  orderPosSave: { name: string; quantity: number; price: number; text?: string; optional?: boolean }[]
 }
 
 function createOffer() {
@@ -175,3 +176,30 @@ test("keeps independent LED and textile print positions and the Austrian shippin
   saved.omitTextilbandPosition = true
   assert.equal((await readSevdeskOfferRevision(order)).success, false)
 })
+
+for (const mode of EMAIL_OFFER_MODES) {
+  test(`saves optional logo printing outside the base total on a ${mode} draft`, async (t) => {
+    const { writes, saved } = mockSevdesk(t, { 0: [way(email, 42)] })
+    const config = configForEmailOfferMode({ ...quote.config_json, menge: 600, druckOptional: true }, mode)
+    const price = rechnePreis(config)
+    assert.ok(price.gueltig)
+    assert.equal(config.druck, false)
+    const order = { ...quote, config_json: config, price_snapshot_json: price, sevdesk_order_id: "123" } as QuoteRequest
+    await createSevdeskOrderForQuote(order, offerNumber)
+
+    const draft = writes[0].body as unknown as DraftOrder
+    assert.deepEqual(draft.orderPosSave.filter(({ optional }) => optional)
+      .map(({ name, quantity, price }) => ({ name, quantity, price })), [
+      { name: "Optional: Druck – Setup-/Abwicklungsgebühr", quantity: 1, price: 120 },
+      { name: "Optional: Druck – pro Stück", quantity: 600, price: 0.97 },
+    ])
+    assert.match(draft.order.headText, /Optionaler Logo-Druck.*702,00/)
+    const revision = await readSevdeskOfferRevision(order)
+    assert.ok(revision.success)
+    assert.equal(revision.gesamt_netto, price.gesamt_netto)
+    assert.ok(revision.positionen.every(({ pos }) => !pos.startsWith("Optional: ")))
+
+    saved.loseOptionalFlag = true
+    assert.equal((await readSevdeskOfferRevision(order)).success, false)
+  })
+}

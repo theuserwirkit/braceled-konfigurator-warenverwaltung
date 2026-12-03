@@ -1,6 +1,6 @@
 import "server-only"
 
-import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
+import { formatEur, getLogoDruckPositionen, rechnePreis } from "@/lib/pricing/preis-engine"
 import type { PreisPosition } from "@/lib/pricing/types"
 import { normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
@@ -308,6 +308,21 @@ function mapPricePositions(positionen: PreisPosition[], config: QuoteConfig): Or
     }
     return payload
   })
+}
+
+function getOptionalLogoPrint(config: QuoteConfig) {
+  if (!config.druckOptional || config.druck) return null
+
+  const positions = getLogoDruckPositionen(config.menge)
+  if (!positions.length) throw new Error("Optionaler Logo-Druck konnte nicht kalkuliert werden")
+  return {
+    net: positions.reduce((sum, position) => sum + position.summe, 0),
+    payload: mapPricePositions(positions, config).map((position) => ({
+      ...position,
+      name: `Optional: ${position.name}`,
+      optional: true,
+    })),
+  }
 }
 
 function buildHeadText(quote: QuoteRequest, optionalPrintPrice?: number): string {
@@ -640,15 +655,8 @@ export async function readSevdeskOfferRevision(quote: QuoteRequest) {
   const calculated = rechnePreis(config)
   if (!calculated.gueltig) return { success: false as const, error: "Die aktuelle Auftragskonfiguration ist nicht kalkulierbar." }
   const expected = mapPricePositions(calculated.positionen, config)
-  if (config.druckOptional && config.modus === "kauf" && !config.druck) {
-    const printConfig: QuoteConfig = { ...config, druck: true, druckArt: "logo", probedruckOption: "none" }
-    const printPrice = rechnePreis(printConfig)
-    if (!printPrice.gueltig) return { success: false as const, error: "Der optionale Druck konnte nicht kalkuliert werden." }
-    const print = printPrice.positionen.filter((position) => position.pos.startsWith("Druck –"))
-    expected.push(...mapPricePositions(print, printConfig).map((position) => ({
-      ...position, name: `Optional: ${position.name}`, optional: true,
-    })))
-  }
+  const optionalPrint = getOptionalLogoPrint(config)
+  if (optionalPrint) expected.push(...optionalPrint.payload)
   const materialKey = (name: string, quantity: number, optional: boolean) => JSON.stringify([name.trim(), quantity, optional])
   const isOptional = (entry: SavedOrderPosition) => entry.optional === true || String(entry.optional) === "1"
   const expectedKeys = expected.map((entry) => materialKey(entry.name, entry.quantity, Boolean(entry.optional))).sort()
@@ -833,19 +841,8 @@ export async function createSevdeskOrderForQuote(
     throw new Error("Keine Preispositionen für das Angebot vorhanden")
   }
   const config = quote.config_json
-  let optionalPrintPrice: number | undefined
-  if (config.druckOptional && config.modus === "kauf" && !config.druck) {
-    const printConfig: QuoteConfig = { ...config, druck: true, druckArt: "logo", probedruckOption: "none" }
-    const printPrice = rechnePreis(printConfig)
-    if (!printPrice.gueltig) throw new Error("Optionaler Logo-Druck konnte nicht kalkuliert werden")
-    const printPositions = printPrice.positionen.filter((position) => position.pos.startsWith("Druck –"))
-    optionalPrintPrice = printPositions.reduce((sum, position) => sum + position.summe, 0)
-    positionen.push(...mapPricePositions(printPositions, printConfig).map((position) => ({
-      ...position,
-      name: `Optional: ${position.name}`,
-      optional: true,
-    })))
-  }
+  const optionalPrint = getOptionalLogoPrint(config)
+  if (optionalPrint) positionen.push(...optionalPrint.payload)
 
   const isDelivery = (name: string) => name.startsWith("Lieferpaket ")
   const isShipping = (name: string) => name.startsWith("Versand ")
@@ -893,7 +890,7 @@ export async function createSevdeskOrderForQuote(
       orderDate,
       status: 100,
       header,
-      headText: buildHeadText(quote, optionalPrintPrice),
+      headText: buildHeadText(quote, optionalPrint?.net),
       footText,
       address,
       addressCountry: { id: addressCountryId, objectName: "StaticCountry" },

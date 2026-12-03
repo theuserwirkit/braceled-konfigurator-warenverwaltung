@@ -560,7 +560,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null, 
     }
     const config: QuoteConfig = {
       ...raw, logoId: savedLogoId,
-      druckOptional: Boolean(externalRef && raw.modus === "kauf" && !raw.druck && raw.druckOptional),
+      druckOptional: Boolean(externalRef && !raw.druck && raw.druckOptional),
       ...applyLieferpaket(raw.lieferpaket, raw.flexRueckgabe ?? false),
     }
     const basePrice = rechnePreis(config)

@@ -243,9 +243,6 @@ export function QuoteOrderWorkflow({
       case "angebot":
         return <>
           {offerSummary}
-          {editable && quote.status === "submitted" && inquiry && (
-            <Button type="button" size="sm" variant="outline" onClick={() => setSelected("anfrage")}>Kauf oder Miete auswählen</Button>
-          )}
           {paymentSettings}
           {decisionForm}
           {activatePrint}

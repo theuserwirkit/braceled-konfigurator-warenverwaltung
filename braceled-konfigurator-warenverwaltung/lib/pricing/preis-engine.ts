@@ -90,9 +90,14 @@ function tier(tabelle: [number, number, number, number][], menge: number, spalte
   return row ? row[spalte] : null
 }
 
-function tierDruck(tabelle: [number, number, number][], menge: number, spalte: number) {
-  const row = tabelle.find((r) => menge >= r[0] && menge <= r[1])
-  return row ? row[spalte] : null
+export function getLogoDruckPositionen(menge: number): PreisPosition[] {
+  const stueckpreis = DRUCK_PRO_STK.find(([min, max]) => menge >= min && menge <= max)?.[2]
+  if (stueckpreis == null) return []
+
+  return [
+    { pos: "Druck – Setup-/Abwicklungsgebühr", menge: 1, einzel: DRUCK_SETUP, summe: DRUCK_SETUP },
+    { pos: "Druck – pro Stück", menge, einzel: stueckpreis, summe: eur(menge * stueckpreis) },
+  ]
 }
 
 export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
@@ -236,19 +241,7 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
         summe: eur(menge * DRUCK_VOLLFLAECHIG_PRO_STK),
       })
     } else {
-      const dp = tierDruck(DRUCK_PRO_STK, menge, 2)!
-      positionen.push({
-        pos: "Druck – Setup-/Abwicklungsgebühr",
-        menge: 1,
-        einzel: DRUCK_SETUP,
-        summe: DRUCK_SETUP,
-      })
-      positionen.push({
-        pos: "Druck – pro Stück",
-        menge,
-        einzel: dp,
-        summe: eur(menge * dp),
-      })
+      positionen.push(...getLogoDruckPositionen(menge))
       if (probedruck) {
         const preis = probedruckPreisNetto(probedruckOption)
         const label = getProbedruckLabel(probedruckOption) ?? "Probedruck"

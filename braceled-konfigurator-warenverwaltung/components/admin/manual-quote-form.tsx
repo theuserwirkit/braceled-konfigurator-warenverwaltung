@@ -297,7 +297,7 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
   const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState<ManualOfferResult | null>(null)
   const [produkt, setProdukt] = useState(emailReview ? (products.some(({ value }) => value === extracted?.produkt) ? extracted?.produkt ?? "" : "") : "armband")
-  const [modus, setModus] = useState<string>(emailReview?.extracted.modus ?? "miete")
+  const [modus, setModus] = useState<EmailOfferMode>(extracted?.modus === "kauf" ? "kauf" : "miete")
   const [variante, setVariante] = useState<string>(extracted?.variante ?? "standard")
   const [menge, setMenge] = useState(emailReview ? String(extracted?.menge ?? "") : "300")
   const [von, setVon] = useState(extracted?.von ?? "")
@@ -570,7 +570,12 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
           <CardHeader><CardTitle>Produkt und Druck</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="Produkt"><select className={selectClass} value={produkt} onChange={(event) => setProdukt(event.target.value)} required>{emailReview && <option value="">Bitte auswählen</option>}<Options options={products} /></select></Field>
-            {!emailReview && <Field label="Miete oder Kauf"><select className={selectClass} value={modus} onChange={(event) => setModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>}
+            <Field label="Miete oder Kauf">
+              <select className={selectClass} value={modus} onChange={(event) => setModus(event.target.value as EmailOfferMode)}>
+                <option value="miete">Miete</option>
+                <option value="kauf">Kauf</option>
+              </select>
+            </Field>
             <Field label="Menge"><Input type="number" value={menge} onChange={(event) => setMenge(event.target.value)} min={MIN_MENGE} max={MAX_MENGE} step={MENGE_STEP} required /></Field>
             {!textil && <Field label="Variante"><select name="variante" className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
             <fieldset aria-label="LED-Element bedrucken" className="grid gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2">
@@ -728,7 +733,7 @@ export function ManualQuoteForm({ billingCountries, stripeConfigured, configurat
             </label>}
             <EmailOfferDraftDialog disabled={!revision || dirty || submitting || creating || Boolean(configurationError)}
               options={options} reviseModes={emailReview.reviseModes}
-              suggestedMode={emailReview.extracted.modus} onCreate={createEmailDrafts} />
+              suggestedMode={modus} onCreate={createEmailDrafts} />
             {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
             {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
           </div>

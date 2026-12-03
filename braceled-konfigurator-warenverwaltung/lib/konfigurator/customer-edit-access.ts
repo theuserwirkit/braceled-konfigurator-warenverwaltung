@@ -1,8 +1,9 @@
 import "server-only"
 
+import { z } from "zod"
 import { getDb } from "@/lib/db"
 import { asIsoString } from "@/lib/utils/date"
-import { hasAngebotAccess } from "./angebot-access"
+import { hasCustomerOrderAccess } from "./customer-order-access"
 import { canCustomerEditQuote } from "./quote-status"
 import type { QuoteRequest } from "./types"
 
@@ -15,7 +16,7 @@ type CustomerEditAccess =
   | { quote?: never; status: 401 | 404 | 409; error: string }
 
 export async function getCustomerEditAccess(token: string): Promise<CustomerEditAccess> {
-  if (!(await hasAngebotAccess(token))) {
+  if (!z.uuid().safeParse(token).success) {
     return { status: 401, error: "Zugang erforderlich" }
   }
   const [quote] = await getDb()`
@@ -28,6 +29,7 @@ export async function getCustomerEditAccess(token: string): Promise<CustomerEdit
     WHERE qr.public_token = ${token}
   ` as Array<CustomerEditQuote & { booking_confirmed: boolean | null }>
   if (!quote) return { status: 404, error: "Anfrage nicht gefunden" }
+  if (!(await hasCustomerOrderAccess(quote))) return { status: 401, error: "Zugang erforderlich" }
   if (!canCustomerEditQuote(quote)) {
     return { status: 409, error: "Änderung in diesem Status nicht möglich" }
   }

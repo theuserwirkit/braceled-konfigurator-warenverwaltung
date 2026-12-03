@@ -20,7 +20,7 @@ export function AngebotAnnehmenCard({
 }: {
   token: string
   auftragsNr: string
-  totalBrutto: number
+  totalBrutto: number | null
   gueltigBis: string | null
   paymentMode: OfferPaymentMode
 }) {
@@ -66,8 +66,8 @@ export function AngebotAnnehmenCard({
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-baseline justify-between rounded-lg bg-muted/50 px-4 py-3">
-          <span className="text-sm text-muted-foreground">Gesamtbetrag inkl. 19 % MwSt.</span>
-          <span className="text-xl font-semibold">{formatEur(totalBrutto)}</span>
+          <span className="text-sm text-muted-foreground">Gesamtbetrag inkl. MwSt.</span>
+          <span className="text-xl font-semibold">{totalBrutto === null ? "Siehe Angebot" : formatEur(totalBrutto)}</span>
         </div>
 
         <div className="flex items-start gap-3">

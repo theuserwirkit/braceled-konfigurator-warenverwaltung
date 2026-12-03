@@ -6,12 +6,37 @@ import {
   minWerktageForPaket,
   normalizeFlexRueckgabe,
   normalizeLieferpaket,
+  type Lieferpaket,
 } from "@/lib/konfigurator/lieferpaket"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { addDays, addWorkdays, subtractWorkdays } from "@/lib/utils/date"
 
 export const RUECKVERSAND_WERKTAGE_STANDARD = 3
 export const RUECKVERSAND_WERKTAGE_FLEX = 8
+
+export type LogisticsConfig = Pick<QuoteConfig,
+  "von" | "bis" | "lieferpaket" | "lieferzeit" | "lieferart" | "flexRueckgabe" | "flex">
+
+function logisticsDates(event: Date, eventEnd: Date, paket: Lieferpaket, flex: boolean) {
+  const ankunft = getPlannedArrival(event, paket, flex)
+  const transit = paket === "eil" ? VERSAND_WERKTAGE_EIL : VERSAND_WERKTAGE_STANDARD
+  return {
+    ankunft,
+    versand: subtractWorkdays(ankunft, transit),
+    ruecklieferungBis: addWorkdays(eventEnd, flex ? RUECKVERSAND_WERKTAGE_FLEX : RUECKVERSAND_WERKTAGE_STANDARD),
+  }
+}
+
+export function getFlexRentalWindow(config: LogisticsConfig) {
+  if (!config.von || !normalizeFlexRueckgabe(config)) return undefined
+  const start = parseDateOnly(config.von)
+  const end = parseDateOnly(config.bis || config.von)
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) return undefined
+  const { versand, ruecklieferungBis } = logisticsDates(start, end, normalizeLieferpaket(config), true)
+  versand.setHours(0, 0, 0, 0)
+  ruecklieferungBis.setHours(23, 59, 59, 999)
+  return { from: versand, to: ruecklieferungBis }
+}
 
 /** Wer ist am Zug / wem gehört die Phase */
 export type LogisticsOwner = "kunde" | "braceled" | "logistik"
@@ -63,10 +88,7 @@ function later(a: Date, b: Date): Date {
  * Ohne Eventdatum nur „Heute“.
  */
 export function buildLogisticsTimeline(
-  config: Pick<
-    QuoteConfig,
-    "von" | "bis" | "druck" | "lieferpaket" | "lieferzeit" | "lieferart" | "flexRueckgabe" | "flex"
-  >,
+  config: LogisticsConfig & Pick<QuoteConfig, "druck">,
   from = new Date(),
 ): LogisticsMilestone[] {
   const today = startOfDay(from)
@@ -88,12 +110,9 @@ export function buildLogisticsTimeline(
   const eventEnd = parseDateOnly(config.bis || config.von)
   const paket = normalizeLieferpaket(config)
   const flex = normalizeFlexRueckgabe(config)
-  const transitWd = paket === "eil" ? VERSAND_WERKTAGE_EIL : VERSAND_WERKTAGE_STANDARD
   const produktionWd = PRODUKTION_WERKTAGE[paket]
-  const rueckWd = flex ? RUECKVERSAND_WERKTAGE_FLEX : RUECKVERSAND_WERKTAGE_STANDARD
 
-  const ankunft = getPlannedArrival(event, paket, flex)
-  const versand = subtractWorkdays(ankunft, transitWd)
+  const { ankunft, versand, ruecklieferungBis } = logisticsDates(event, eventEnd, paket, flex)
   const produktionBis = versand
   const produktionStart =
     paket === "eil" ? addDays(versand, -2) : subtractWorkdays(versand, produktionWd)
@@ -106,7 +125,6 @@ export function buildLogisticsTimeline(
     paket === "eil" ? addDays(druckdatenBis, 1) : addWorkdays(druckdatenBis, 2)
   const freigabeBis = later(druckdatenBis, earlier(freigabeCandidate, produktionBis))
   const rueckAufgabe = addWorkdays(eventEnd, 1)
-  const ruecklieferungBis = addWorkdays(eventEnd, rueckWd)
 
   const push = (
     id: string,

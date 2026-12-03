@@ -16,6 +16,7 @@ const quotes = src("lib/actions/quotes.ts")
 const bookings = src("lib/actions/bookings.ts")
 const emailTemplates = src("lib/actions/email-templates.ts")
 const angebotPage = src("app/angebot/[token]/page.tsx")
+const customerOrderAccess = src("lib/konfigurator/customer-order-access.ts")
 const testmodeRoute = src("app/api/konfigurator/testmode/route.ts")
 
 // Fix 1 — getOrCreateVerifiedLeadForEmail nicht als Server Action
@@ -32,26 +33,14 @@ assert(
   "leads-internal.ts muss getOrCreateVerifiedLeadForEmail exportieren",
 )
 
-// Fix 2 — Fulfillment IDOR: Token + PLZ-Gate statt quoteId
-assert(
-  /export\s+async\s+function\s+getPublicFulfillmentEvents\s*\(\s*publicToken\s*:\s*string\s*\)/.test(
-    quotes,
-  ),
-  "getPublicFulfillmentEvents muss publicToken: string entgegennehmen",
-)
-assert(
-  /hasAngebotAccess\s*\(/.test(quotes) &&
-    /getPublicFulfillmentEvents[\s\S]*?hasAngebotAccess/.test(quotes),
-  "getPublicFulfillmentEvents muss hasAngebotAccess prüfen",
-)
-assert(
-  /getPublicFulfillmentEvents\s*\(\s*token\s*\)/.test(angebotPage),
-  "angebot/[token]/page.tsx muss getPublicFulfillmentEvents(token) aufrufen",
-)
-assert(
-  !/getPublicFulfillmentEvents\s*\(\s*quote\.id\s*\)/.test(angebotPage),
-  "angebot/[token]/page.tsx darf getPublicFulfillmentEvents(quote.id) nicht mehr nutzen",
-)
+// Die vollständige Auftragsabfrage und die Statushistorie bleiben serverintern.
+assert(!/getQuoteByPublicToken|getQuoteByTokenInternal|getPublicFulfillmentEvents/.test(quotes),
+  "Auftragsdaten dürfen weder direkt noch über einen ungeschützten Server-Action-Leser zugänglich sein")
+assert(/import\s+['"]server-only['"]/.test(customerOrderAccess), "Auftragsleser müssen server-only sein")
+assert(/hasAngebotAccess\(quote\.public_token, plz\)/.test(customerOrderAccess) && /lead\?\.id === quote\.lead_id/.test(customerOrderAccess),
+  "PLZ-Freigabe oder bestätigte E-Mail müssen an den Auftrag gebunden sein")
+assert(/if \(!\(await hasCustomerOrderAccess\(quote\)\)\)[\s\S]+listCustomerFulfillmentEvents\(quote\.id\)/.test(angebotPage),
+  "Die Angebotsseite muss den Zugang vor dem Laden der Statushistorie prüfen")
 
 // Fix 3 — Auth auf Stats + kein bare Template-Re-Export
 assert(

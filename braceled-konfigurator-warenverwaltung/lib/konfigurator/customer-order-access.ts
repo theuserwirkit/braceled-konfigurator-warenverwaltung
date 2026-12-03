@@ -1,15 +1,43 @@
 import "server-only"
 
+import { cache } from "react"
 import { z } from "zod"
-import { getQuoteByPublicToken } from "@/lib/actions/quotes"
-import { angebotRequiresPlzGate, hasAngebotAccess } from "./angebot-access"
+import { getVerifiedLead } from "@/lib/actions/leads"
+import { getDb } from "@/lib/db"
+import { getQuoteByTokenInternal } from "@/lib/quotes-internal"
+import { asIsoString } from "@/lib/utils/date"
+import { hasAngebotAccess } from "./angebot-access"
 import { getQuoteAccessPlz } from "./kontakt-adresse"
+import type { FulfillmentStatus, QuoteRequest } from "./types"
+
+export const readCustomerOrder = cache(async (token: string) =>
+  z.uuid().safeParse(token).success ? getQuoteByTokenInternal(token) : null,
+)
+
+export async function hasCustomerOrderAccess(quote: Pick<QuoteRequest, "public_token" | "lead_id" | "config_json">) {
+  const plz = getQuoteAccessPlz(quote.config_json)
+  if (plz) return hasAngebotAccess(quote.public_token, plz)
+  const lead = await getVerifiedLead()
+  return lead?.id === quote.lead_id
+}
 
 export async function getAccessibleCustomerOrder(token: string) {
-  if (!z.uuid().safeParse(token).success) return null
-  const quote = await getQuoteByPublicToken(token)
-  if (!quote || (angebotRequiresPlzGate(getQuoteAccessPlz(quote.config_json)) && !(await hasAngebotAccess(token)))) return null
-  return quote
+  const quote = await readCustomerOrder(token)
+  return quote && await hasCustomerOrderAccess(quote) ? quote : null
+}
+
+export async function listCustomerFulfillmentEvents(quoteId: number) {
+  const rows = await getDb()`
+    SELECT to_status, created_at, tracking_number, versand_dienstleister
+    FROM quote_fulfillment_events WHERE quote_id = ${quoteId}
+    ORDER BY created_at ASC
+  `
+  return rows.map((row) => ({
+    to_status: row.to_status as FulfillmentStatus,
+    created_at: asIsoString(row.created_at) ?? "",
+    tracking_number: (row.tracking_number as string | null) ?? null,
+    versand_dienstleister: (row.versand_dienstleister as string | null) ?? null,
+  }))
 }
 
 export function isSameOriginOrderDocumentWrite(request: Request) {

@@ -37,6 +37,7 @@ export type RentalReturnProgress = {
 
 type RentalPeriod = { from: Date; to: Date; quantity: number }
 type BookingBuffer = { departureBufferDays: number; returnBufferDays: number }
+export type RentalWindow = { from: Date; to: Date }
 
 export function stockPositionKey({ groupId, batchId, baseId }: StockPosition) {
   return baseId == null ? `band:${groupId}:${batchId}` : `base:${baseId}`
@@ -92,11 +93,14 @@ export function bufferedRentalPeriod(
   buffer: BookingBuffer,
   keepOverdueOpen = false,
   now = new Date(),
+  minimum?: RentalWindow,
 ) {
   const window = resolveMieteBookingWindow({ datumAusgabe: departure, datumRueckgabeGeplant: plannedReturn })
   if (!window.ok) return null
-  const from = addWorkdays(window.ausgabe, -buffer.departureBufferDays)
-  const until = addDays(window.rueckgabe, buffer.returnBufferDays)
+  const bufferedFrom = addWorkdays(window.ausgabe, -buffer.departureBufferDays)
+  const bufferedUntil = addDays(window.rueckgabe, buffer.returnBufferDays)
+  const from = minimum && minimum.from < bufferedFrom ? minimum.from : bufferedFrom
+  const until = minimum && minimum.to > bufferedUntil ? minimum.to : bufferedUntil
   const to = keepOverdueOpen && until < now ? new Date('9999-12-31T23:59:59Z') : until
   return { from, to }
 }

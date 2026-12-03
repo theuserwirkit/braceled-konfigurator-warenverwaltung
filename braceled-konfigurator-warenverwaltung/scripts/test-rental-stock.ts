@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { bufferedRentalPeriod, peakRentalQuantity, summarizeRentalReturns } from "../lib/rental-stock"
+import { getFlexRentalWindow } from "../lib/konfigurator/logistics-timeline"
 
 const day = (date: string) => new Date(date + "T12:00:00Z")
 const bandA = { groupId: 7, batchId: 101, baseId: null }
@@ -48,6 +49,15 @@ assert.equal(bufferedRentalPeriod(new Date("invalid"), to, buffer), null)
 assert.equal(bufferedRentalPeriod(from, to, buffer, true, day("2026-12-17"))?.to.getUTCFullYear(), 9999)
 assert.deepEqual(bufferedRentalPeriod(from, to, buffer, false, day("2026-12-17")), expected)
 assert.deepEqual(bufferedRentalPeriod(from, to, { departureBufferDays: 0, returnBufferDays: 0 }), { from, to })
+
+const event = day("2027-01-15")
+const flex = getFlexRentalWindow({ von: "2027-01-15", lieferart: "flex" })!
+const flexPeriod = bufferedRentalPeriod(event, event, buffer, false, day("2026-12-03"), flex)!
+assert.equal(flexPeriod.from.getDate(), 6)
+assert.equal(flexPeriod.to.getDate(), 27)
+assert.equal(peakRentalQuantity([{ ...flexPeriod, quantity: 50 }], day("2027-01-27"), day("2027-01-27")), 50)
+assert.equal(bufferedRentalPeriod(event, event, { departureBufferDays: 10, returnBufferDays: 15 }, false, day("2026-12-03"), flex)?.from.getDate(), 1)
+assert.equal(getFlexRentalWindow({ von: "2027-01-15", lieferpaket: "eil", flexRueckgabe: true }), undefined)
 
 const periods = [
   { from, to, quantity: 80 },

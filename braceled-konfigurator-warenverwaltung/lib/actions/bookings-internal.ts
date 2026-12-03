@@ -4,7 +4,7 @@ import { acquireResourceLocks, type SqlRow, type TxQuery, withInteractiveTransac
 import { reconcileBandLots } from "@/lib/actions/band-lots-internal"
 import { readBandBalances, readRentalAvailability, readRentalReturnProgress, STOCK_FOREVER } from "@/lib/actions/rental-stock-internal"
 import { resolveSkuId, resolveLotId } from "@/lib/actions/sku-lot-internal"
-import { stockPositionKey } from "@/lib/rental-stock"
+import { stockPositionKey, type RentalWindow } from "@/lib/rental-stock"
 import type { CreateBookingInput } from "@/lib/types"
 import { resolveMieteBookingWindow } from "@/lib/utils/booking"
 import { revalidatePath } from "next/cache"
@@ -100,7 +100,7 @@ async function writeRentalReturn(query: TxQuery, input: CreateBookingInput): Pro
   return { success: true, data: booking }
 }
 
-async function writeOutgoingBooking(query: TxQuery, input: CreateBookingInput): Promise<BookingWriteResult> {
+async function writeOutgoingBooking(query: TxQuery, input: CreateBookingInput, minimumWindow?: RentalWindow): Promise<BookingWriteResult> {
   const items = input.items ?? []
   const bases = input.baseItems ?? []
   const batchIdFor = (item: { batchId?: number }) => item.batchId ?? input.batchId ?? null
@@ -133,7 +133,7 @@ async function writeOutgoingBooking(query: TxQuery, input: CreateBookingInput): 
     const sale = input.bookingType === "VERKAUF"
     const from = sale ? new Date() : departure!
     const to = sale ? STOCK_FOREVER : plannedReturn!
-    const options = { query, permanent: sale }
+    const options = { query, permanent: sale, minimumWindow }
     const groupIds = items.map(({ groupId }) => groupId)
     const [availableBands, availableBases] = await Promise.all([
       sale ? readBandBalances(groupIds, { query }) : readRentalAvailability({ groupIds }, from, to, options),
@@ -190,14 +190,14 @@ async function writeOutgoingBooking(query: TxQuery, input: CreateBookingInput): 
   return { success: true, data: booking }
 }
 
-export async function createBookingInternal(input: CreateBookingInput, transactionQuery?: TxQuery): Promise<BookingWriteResult> {
+export async function createBookingInternal(input: CreateBookingInput, transactionQuery?: TxQuery, minimumWindow?: RentalWindow): Promise<BookingWriteResult> {
   if (!["ZUGANG", "VERKAUF", "MIETE_AUSGABE", "MIETE_RUECKGABE"].includes(input.bookingType) ||
     (input.status && !["ANFRAGE", "BESTAETIGT", "STORNIERT"].includes(input.status))) {
     return { success: false, error: "Ungültige Buchungsart oder ungültiger Status." }
   }
   const write = (query: TxQuery) => input.bookingType === "MIETE_RUECKGABE"
     ? writeRentalReturn(query, input)
-    : writeOutgoingBooking(query, input)
+    : writeOutgoingBooking(query, input, minimumWindow)
   if (transactionQuery) return write(transactionQuery)
   try {
     const result = await withInteractiveTransaction(write, { isolationLevel: "ReadCommitted" })

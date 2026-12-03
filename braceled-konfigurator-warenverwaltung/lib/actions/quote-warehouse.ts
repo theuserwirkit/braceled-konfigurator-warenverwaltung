@@ -11,6 +11,7 @@ import { reconcileBandLots } from "@/lib/actions/band-lots-internal"
 import { requiredStationCount, warehouseStationMode } from "@/lib/konfigurator/warehouse-material"
 import { resolveMieteBookingWindow } from "@/lib/utils/booking"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { getFlexRentalWindow } from "@/lib/konfigurator/logistics-timeline"
 import { fulfillmentStepRequiresFullAllocation, getWarehouseStepBlockMessage } from "@/lib/konfigurator/warehouse-fulfillment"
 import { getQuoteAllocationReadiness, getQuoteStationInfo, getQuoteWarehouseSummary } from "@/lib/konfigurator/warehouse-summary"
 import { resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
@@ -107,7 +108,7 @@ async function loadAvailableBases(
   )
   const availability = await readRentalAvailability(
     { baseIds: rows.map((row) => Number(row.id)) }, window.from, window.to,
-    { permanent: window.permanent, excludeBookingId: booking?.id },
+    { permanent: window.permanent, excludeBookingId: booking?.id, minimumWindow: getFlexRentalWindow(config) },
   )
   const availableById = new Map(availability.map((row) => [row.baseId, row.verfuegbar]))
   return rows.map((row) => ({
@@ -246,7 +247,7 @@ async function loadBandBatchPools(
   if (!window) return []
   const [availability, batches] = await Promise.all([
     readRentalAvailability({ groupIds: groups.map((group) => group.id) }, window.from, window.to, {
-      permanent: window.permanent, excludeBookingId: primaryBooking?.id,
+      permanent: window.permanent, excludeBookingId: primaryBooking?.id, minimumWindow: getFlexRentalWindow(config),
     }),
     getDb().query("SELECT id, code FROM batches"),
   ])
@@ -386,7 +387,7 @@ export async function saveQuoteMaterialAllocations(
       if (!bandWindow) return { success: false, error: "Der Mietzeitraum für die Bänder fehlt." }
       const bandAvailability = await readRentalAvailability(
         { groupIds: [...new Set(bands.map((row) => row.groupId))] }, bandWindow.from, bandWindow.to,
-        { query, excludeBookingId: quote.booking_id, permanent: bandWindow.permanent },
+        { query, excludeBookingId: quote.booking_id, permanent: bandWindow.permanent, minimumWindow: getFlexRentalWindow(config) },
       )
       const freeBands = new Map(bandAvailability.flatMap((row) => row.groupId != null && row.batchId != null
         ? [[bandKey(row.groupId, row.batchId), row.verfuegbar] as const] : []))
@@ -411,7 +412,7 @@ export async function saveQuoteMaterialAllocations(
         }
         const availability = await readRentalAvailability(
           { baseIds: input.baseIds }, baseWindow.from, baseWindow.to,
-          { query, excludeBookingId: quote.booking_id, permanent: baseWindow.permanent },
+          { query, excludeBookingId: quote.booking_id, permanent: baseWindow.permanent, minimumWindow: getFlexRentalWindow(config) },
         )
         if (availability.filter((row) => row.verfuegbar >= 1).length !== input.baseIds.length) {
           return { success: false, error: "Mindestens eine Basis-Station ist im Auftragszeitraum nicht verfügbar." }

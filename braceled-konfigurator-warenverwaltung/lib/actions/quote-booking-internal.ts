@@ -14,6 +14,7 @@ import { createBookingInternal } from "@/lib/actions/bookings-internal"
 import { reconcileBandLots } from "@/lib/actions/band-lots-internal"
 import type { BandAllocationSelection } from "@/lib/konfigurator/band-allocation"
 import { readBandBalances, readRentalAvailability, STOCK_FOREVER } from "@/lib/actions/rental-stock-internal"
+import { getFlexRentalWindow } from "@/lib/konfigurator/logistics-timeline"
 import { getFulfillmentDueDate } from "@/lib/konfigurator/fulfillment-timing"
 import { normalizeKanalanzahl, resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
 import {
@@ -74,7 +75,9 @@ export async function checkQuoteBandCapacity(
     if (!Number.isFinite(departure.getTime()) || !Number.isFinite(plannedReturn.getTime()) || plannedReturn < departure) {
       return { available: false, free: 0 }
     }
-    const rows = await readRentalAvailability({ groupIds }, departure, plannedReturn, options)
+    const rows = await readRentalAvailability({ groupIds }, departure, plannedReturn, {
+      ...options, minimumWindow: getFlexRentalWindow(config),
+    })
     return {
       available: Boolean(allocateAvailableBands(rows, config.menge)),
       free: rows.reduce((total, row) => total + (row.batchId == null ? 0 : row.verfuegbar), 0),
@@ -111,7 +114,7 @@ export async function ensureQuoteStations(
   if (options.lock) await acquireResourceLocks(query, ids.map((id) => `base:${id}`))
   const rows = await readRentalAvailability({ baseIds: ids },
     mode === "kauf" ? new Date() : departure, mode === "kauf" ? STOCK_FOREVER : plannedReturn,
-    { query, permanent: mode === "kauf", excludeBookingId: options.bookingId })
+    { query, permanent: mode === "kauf", excludeBookingId: options.bookingId, minimumWindow: getFlexRentalWindow(config) })
   const free = new Set(rows.filter((row) => row.baseId != null && row.verfuegbar > 0).map((row) => row.baseId!))
   if (free.size < count) return `Es sind nur ${free.size} passende Basisstationen verfügbar, ${count} benötigt.`
   if (options.lock && options.bookingId) {
@@ -167,7 +170,7 @@ export async function createQuoteHoldBooking(
     leadId: options?.leadId,
     event: `Auftrag #${quoteId}`,
     status: options?.confirmed ? "BESTAETIGT" : "ANFRAGE",
-  }, query)
+  }, query, getFlexRentalWindow(config))
   if (!result.success) return result
   const bookingId = Number(result.data.id)
   if (!Number.isSafeInteger(bookingId) || bookingId < 1) {
@@ -222,7 +225,7 @@ async function reserveSelectedBands(
     datumRueckgabeGeplant: rental ? to : undefined,
     bemerkung: `Auftrag #${quoteId}`,
     items: [...byBatch.values()],
-  }, query)
+  }, query, rental ? getFlexRentalWindow(config) : undefined)
   if (!result.success) return result
   return { success: true, bookingId: Number(result.data.id) }
 }
@@ -285,10 +288,11 @@ export async function ensureQuoteRentalBooking(
     )
     if (existing && existing.status !== "STORNIERT" && existing.booking_type === "MIETE_AUSGABE") {
       const groupIds = await compatibleGroups(config)
-      const rows = await readRentalAvailability({ groupIds }, departure, plannedReturn, { query, excludeBookingId: quote.booking_id })
+      const options = { query, excludeBookingId: quote.booking_id, minimumWindow: getFlexRentalWindow(config) }
+      const rows = await readRentalAvailability({ groupIds }, departure, plannedReturn, options)
       await acquireResourceLocks(query, rows.flatMap(({ groupId, batchId }) =>
         groupId == null || batchId == null ? [] : [`band:${groupId}:${batchId}`]))
-      const free = new Map((await readRentalAvailability({ groupIds }, departure, plannedReturn, { query, excludeBookingId: quote.booking_id }))
+      const free = new Map((await readRentalAvailability({ groupIds }, departure, plannedReturn, options))
         .map(row => [`${row.groupId}:${row.batchId}`, row.verfuegbar]))
       const held = await query(`SELECT group_id, batch_id, SUM(anzahl)::int AS quantity
         FROM booking_items WHERE booking_id = $1 AND base_id IS NULL GROUP BY group_id, batch_id`, [quote.booking_id])

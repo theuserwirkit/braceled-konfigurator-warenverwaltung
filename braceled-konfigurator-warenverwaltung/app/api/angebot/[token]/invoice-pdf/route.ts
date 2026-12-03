@@ -1,7 +1,5 @@
 import { z } from "zod"
-import { getQuoteByPublicToken } from "@/lib/actions/quotes"
-import { angebotRequiresPlzGate, hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
+import { hasCustomerOrderAccess, readCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { getPublishedOrderInvoice } from "@/lib/konfigurator/order-invoice"
 import { sanitizeFilename } from "@/lib/utils/sanitize-filename"
 
@@ -9,9 +7,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
   const { token } = await params
   if (!z.uuid().safeParse(token).success) return new Response(null, { status: 404 })
 
-  const quote = await getQuoteByPublicToken(token)
+  const quote = await readCustomerOrder(token)
   if (!quote) return new Response(null, { status: 404 })
-  if (angebotRequiresPlzGate(getQuoteAccessPlz(quote.config_json)) && !(await hasAngebotAccess(token))) {
+  if (!(await hasCustomerOrderAccess(quote))) {
     return new Response(null, { status: 403 })
   }
 

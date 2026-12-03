@@ -1,6 +1,5 @@
 "use server"
 
-import { cache } from "react"
 import { revalidatePath } from "next/cache"
 import { getDb } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
@@ -13,7 +12,7 @@ import { showStationProblem } from "@/lib/konfigurator/show-design"
 import { requiredStationCount, warehouseStationMode } from "@/lib/konfigurator/warehouse-material"
 import { getEmailRecipients } from "@/lib/konfigurator/email"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
-import type { OfferPaymentMode, PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus, FulfillmentStatus } from "@/lib/konfigurator/types"
+import type { OfferPaymentMode, PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 import { getRejectionMessage, getRejectionReasonById, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
 import { isAuthenticated, requireRole } from "@/lib/auth"
 import {
@@ -24,7 +23,6 @@ import {
   retryStripeWarehouse,
   finalizeOutstandingSaleBooking,
   getQuoteByIdInternal,
-  getQuoteByTokenInternal,
   mapQuoteRow,
   rejectQuoteRequest,
   prepareApprovalMail,
@@ -33,11 +31,6 @@ import {
   DEFAULT_QUOTE_CANCEL_REASON,
   type ExternalQuoteInput,
 } from "@/lib/quotes-internal"
-import {
-  angebotRequiresPlzGate,
-  hasAngebotAccess,
-} from "@/lib/konfigurator/angebot-access"
-import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
 import type { QuoteInvoiceStatus } from "@/lib/konfigurator/quote-status"
 
@@ -155,36 +148,6 @@ export async function submitQuoteRequest(
     error: result.error,
     publicToken: result.publicToken,
   }
-}
-
-const readPublicQuote = cache(getQuoteByTokenInternal)
-
-export async function getQuoteByPublicToken(token: string): Promise<QuoteRequest | null> {
-  return readPublicQuote(token)
-}
-
-export async function getPublicFulfillmentEvents(publicToken: string) {
-  const quote = await getQuoteByPublicToken(publicToken)
-  if (!quote) return []
-
-  const expectedPlz = getQuoteAccessPlz(quote.config_json)
-  if (angebotRequiresPlzGate(expectedPlz) && !(await hasAngebotAccess(publicToken))) {
-    return []
-  }
-
-  const sql = getDb()
-  const rows = await sql`
-    SELECT to_status, created_at, tracking_number, versand_dienstleister
-    FROM quote_fulfillment_events
-    WHERE quote_id = ${quote.id}
-    ORDER BY created_at ASC
-  `
-  return rows.map((row) => ({
-    to_status: row.to_status as FulfillmentStatus,
-    created_at: row.created_at as string,
-    tracking_number: (row.tracking_number as string | null) ?? null,
-    versand_dienstleister: (row.versand_dienstleister as string | null) ?? null,
-  }))
 }
 
 // Auth-geschützte Variante für Client-/Server-Component-Zugriffe.

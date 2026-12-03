@@ -8,6 +8,7 @@ import { checkGroupProgrammingAvailability } from "./group-allocation"
 import { normalizeGruppenGroessen } from "./gruppen-config"
 import { normalizeKanalanzahl, resolveLagerKanalanzahl } from "./kanalanzahl"
 import { getMandatoryKanalanzahl } from "./leuchtgruppen"
+import { getFlexRentalWindow } from "./logistics-timeline"
 import { checkStationAvailability, getEligibleStationBasesByChannel } from "./station-availability"
 import type { QuoteConfig } from "./types"
 import { requiredStationCount, warehouseStationMode } from "./warehouse-material"
@@ -38,6 +39,7 @@ export async function getConfiguratorPreview(
   const loadStation = needsStation && (validWindow || warehouseStationMode(config) === "kauf")
   const needsGroups = Boolean(config.von) && config.gruppen > 0 && station === "pro"
   const permanent = config.modus.toLowerCase() === "kauf"
+  const minimumWindow = getFlexRentalWindow(config)
   const chooseChannel = !edit && product === "armband" && validWindow && mandatoryChannel == null
   const initialChannel = mandatoryChannel ?? requestedChannel ?? normalizeKanalanzahl(config.kanalanzahl)
   const channels = chooseChannel ? [40, 80] : [initialChannel]
@@ -59,7 +61,7 @@ export async function getConfiguratorPreview(
     const groupIds = bandGroups.map((group) => group.id)
     const from = permanent ? new Date() : start
     const to = permanent ? STOCK_FOREVER : end
-    const bandBalances = validWindow ? snapshot.balances({ groupIds }, from, to, { permanent }) : []
+    const bandBalances = validWindow ? snapshot.balances({ groupIds }, from, to, { permanent, minimumWindow }) : []
 
     const [availability, stationAvailability, groupAvailability] = await Promise.all([
       config.von ? checkProductAvailability({
@@ -68,7 +70,7 @@ export async function getConfiguratorPreview(
       needsStation ? checkStationAvailability({ ...config, kanalanzahl: channel }, {
         snapshot: {
           catalog: catalogs.get(channel) ?? { baseIds: [], catalogued: false },
-          balances: (baseIds, from, to, permanent) => snapshot.balances({ baseIds }, from, to, { permanent }),
+          balances: (baseIds, from, to, permanent) => snapshot.balances({ baseIds }, from, to, { permanent, minimumWindow }),
         },
       }) : null,
       needsGroups ? checkGroupProgrammingAvailability({

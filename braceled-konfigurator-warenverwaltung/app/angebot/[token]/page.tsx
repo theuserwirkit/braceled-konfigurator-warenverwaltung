@@ -1,11 +1,8 @@
 import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
 import { getCustomerArtwork, canUploadArtwork, usesArmbandLogo } from "@/lib/konfigurator/customer-artwork"
+import Link from "next/link"
 import { notFound } from "next/navigation"
-import { getQuoteByPublicToken, getPublicFulfillmentEvents } from "@/lib/actions/quotes"
-import {
-  angebotRequiresPlzGate,
-  hasAngebotAccess,
-} from "@/lib/konfigurator/angebot-access"
+import { hasCustomerOrderAccess, listCustomerFulfillmentEvents, readCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { resolveBillingCountry } from "@/lib/konfigurator/billing-country"
 import { listQuoteVersions } from "@/lib/konfigurator/quote-versions"
@@ -27,21 +24,27 @@ export default async function AngebotPage({
 }) {
   const { token } = await params
   const { paid, cancelled, angenommen, zahlung } = await searchParams
-  const quote = await getQuoteByPublicToken(token)
+  const quote = await readCustomerOrder(token)
 
   if (!quote) notFound()
 
-  const expectedPlz = getQuoteAccessPlz(quote.config_json)
-  const needsGate = angebotRequiresPlzGate(expectedPlz)
-  const unlocked = !needsGate || (await hasAngebotAccess(token))
-
-  if (!unlocked) {
+  if (!(await hasCustomerOrderAccess(quote))) {
+    if (!getQuoteAccessPlz(quote.config_json)) {
+      return (
+        <main className="mx-auto max-w-md space-y-4 px-4 py-12">
+          <h1 className="text-xl font-bold">Zugang zu deinem Auftrag</h1>
+          <p>Bestätige die E-Mail-Adresse, die du für diesen Auftrag verwendet hast, und öffne danach deinen Auftragslink erneut.</p>
+          <Link href="/konfigurator" className="underline">E-Mail im Konfigurator bestätigen</Link>
+          <p className="text-sm text-muted-foreground">Wenn du bereits mit einer anderen Adresse angemeldet bist, öffne den Konfigurator und den Auftragslink in einem privaten Browserfenster.</p>
+        </main>
+      )
+    }
     const { kontaktLand, kontaktPlz, land } = quote.config_json
     return <AngebotPlzGate token={token} quoteId={quote.id} billingCountry={resolveBillingCountry(kontaktLand, kontaktPlz, land)} />
   }
 
   const [fulfillmentEvents, versions, operations, proof, invoice, artwork] = await Promise.all([
-    getPublicFulfillmentEvents(token),
+    listCustomerFulfillmentEvents(quote.id),
     listQuoteVersions(quote.id),
     quote.status === "paid" ? getOrderOperations(quote.id) : null,
     quote.status === "paid" && orderNeedsProof(quote.config_json, quote.print_required_at) ? getPrintProof(quote.id) : null,
@@ -55,7 +58,7 @@ export default async function AngebotPage({
       fulfillmentEvents={fulfillmentEvents}
       versions={versions}
       proof={proof?.publishedAt || proof?.sentAt ? proof : null}
-      invoice={invoice ? { number: invoice.number } : null}
+      invoice={invoice ? { number: invoice.number, grossCents: invoice.grossCents } : null}
       artwork={artwork}
       uploadAllowed={canUploadArtwork(quote)}
       logoPrint={usesArmbandLogo(quote)}

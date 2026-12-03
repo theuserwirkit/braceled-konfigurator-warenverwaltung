@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server"
-import { hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
+import { getAccessibleCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { getOfferPdfByPublicToken } from "@/lib/konfigurator/quote-versions"
 import { sanitizeFilename } from "@/lib/utils/sanitize-filename"
 
@@ -8,7 +8,7 @@ export async function GET(
   { params }: { params: Promise<{ token: string }> },
 ) {
   const { token } = await params
-  if (!(await hasAngebotAccess(token))) {
+  if (!(await getAccessibleCustomerOrder(token))) {
     return Response.json({ error: "Zugang erforderlich" }, { status: 401 })
   }
   try {

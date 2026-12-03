@@ -4,7 +4,6 @@ import { CalendarDays, Check, Circle, CreditCard, Download, FileText, Package, P
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
 import { ArtworkUpload } from "@/components/angebot/artwork-upload"
 import { ProbedruckFreigabe } from "@/components/angebot/probedruck-freigabe"
-import { LegacyOfferEditButton } from "@/components/angebot/legacy-offer-edit-button"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { getQuotePaymentAmountCents } from "@/lib/konfigurator/quote-payment"
 import { readLateStripeLink } from "@/lib/konfigurator/stripe-offer-fee"
@@ -17,7 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { canPayOnline, isOfferAwaitingAcceptance, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
 import { PRICING_NOTICE_B2B } from "@/lib/konfigurator/consent"
 import { FULFILLMENT_STATUS_LABELS, FULFILLMENT_STEPS } from "@/lib/konfigurator/fulfillment-status"
-import { formatKontaktAdresse, getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
+import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
 import { buildLogisticsTimeline } from "@/lib/konfigurator/logistics-timeline"
 import { getWristbandMockupUrl, PRODUKT_ANZEIGE } from "@/lib/konfigurator/product-info"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
@@ -60,7 +59,7 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
   fulfillmentEvents: FulfillmentEvent[]
   versions: QuoteVersionRow[]
   proof: PrintProof | null
-  invoice: { number: string | null } | null
+  invoice: { number: string | null; grossCents: number | null } | null
   artwork: { logoId: string | null; filename: string | null; receivedAt: string | null; hasProof: boolean }
   uploadAllowed: boolean
   logoPrint: boolean
@@ -90,13 +89,20 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
   const awaitingAcceptance = isActive && isOfferAwaitingAcceptance(quote)
   const stripeAmountCents = getQuotePaymentAmountCents(quote)
   const acceptedAmount = getAcceptedGrossCents(quote.price_snapshot_json)
-  const payableGross = acceptedAmount === null ? price.gesamt_brutto || 0 : acceptedAmount / 100
+  const payableGross = acceptedAmount === null ? price.gesamt_brutto ?? null : acceptedAmount / 100
+  const payableGrossCents = payableGross === null ? null : Math.round(payableGross * 100)
   const stripeFee = readLateStripeLink(quote.price_snapshot_json)
   const payOnline = isActive && stripeConfigured && stripeAmountCents > 0 && canPayOnline(quote)
+  const invoiceGrossCents = invoice?.grossCents ?? null
+  const separatePayableAmount = (acceptedAmount !== null && acceptedAmount !== Math.round((price.gesamt_brutto ?? 0) * 100)) ||
+    (invoiceGrossCents !== null && invoiceGrossCents !== Math.round((price.gesamt_brutto ?? 0) * 100)) ||
+    (payOnline && stripeAmountCents !== payableGrossCents)
   const plan = new Map(buildLogisticsTimeline(config).map((step) => [step.id, step.dateLabel]))
   const proofDeadline = plan.get("freigabe")
-  const agreedPaymentDeadline = status === "payment_pending" && quote.offer_payment_mode === "stripe" && quote.expires_at ? formatDate(quote.expires_at) : undefined
-  const paymentDeadline = agreedPaymentDeadline ?? plan.get("zahlungseingang")
+  const onlinePaymentDeadline = payOnline && quote.offer_payment_mode === "stripe" && quote.expires_at ? formatDate(quote.expires_at) : undefined
+  const shippingPaymentDeadline = plan.get("zahlungseingang")
+  const paymentDeadline = onlinePaymentDeadline ?? shippingPaymentDeadline
+  const paymentDeadlineLabel = onlinePaymentDeadline ? "Online-Zahlung bis" : "Zahlungseingang für Liefertermin bis"
   const hasPrint = orderNeedsProof(config, quote.print_required_at)
   const canReview = isActive && status === "paid" && (!quote.fulfillment_status || ["angenommen", "vorbereitet", "verpackt"].includes(quote.fulfillment_status))
   const hasArtwork = Boolean(artwork.filename || artwork.hasProof)
@@ -123,7 +129,7 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
       done: Boolean(quote.accepted_at || paidInFull),
     },
     {
-      id: "payment", label: "Rechnung & Zahlung", plan: paymentDeadline ? `Zahlungseingang${dateSuffix(paymentDeadline)}` : undefined,
+      id: "payment", label: "Rechnung & Zahlung", plan: paymentDeadline ? `${paymentDeadlineLabel} ${paymentDeadline}` : undefined,
       actual: paidInFull ? dated("Eingegangen", received) : isActive ? "Zahlung offen" : undefined, done: paidInFull,
     },
   ]
@@ -169,7 +175,7 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
   else if (primaryStep === "payment") hero = {
     label: payOnline || invoice ? "Du bist dran" : "Aktueller Stand",
     title: invoice ? "Deine Rechnung liegt bereit" : payOnline ? "Zahlung abschließen" : "Dein Angebot ist angenommen",
-    description: agreedPaymentDeadline ? `Bitte beachte das Zahlungsziel ${agreedPaymentDeadline}.` : paymentDeadline
+    description: onlinePaymentDeadline ? `Die Online-Zahlung ist bis ${onlinePaymentDeadline} möglich.` : paymentDeadline
       ? `Für den geplanten Liefertermin ist der Zahlungseingang bis ${paymentDeadline} vorgesehen.`
       : "Deinen Zahlungsstatus findest du unter Rechnung & Zahlung.",
   }
@@ -265,7 +271,7 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
                 <dl className="space-y-1 border-t pt-2 text-sm">
                   <div className="flex justify-between gap-2"><dt>Gesamt netto</dt><dd>{summary.nettoLabel}</dd></div>
                   <div className="flex justify-between gap-2 text-muted-foreground"><dt>zzgl. 19 % MwSt.</dt><dd>{summary.mwstLabel}</dd></div>
-                  <div className="flex justify-between gap-2 font-bold"><dt>Zahlungsbetrag</dt><dd>{summary.bruttoLabel}</dd></div>
+                  {price.gesamt_brutto != null && <div className="flex justify-between gap-2 font-bold"><dt>{separatePayableAmount ? "Gesamtbetrag laut Angebot" : "Gesamtbetrag inkl. MwSt."}</dt><dd>{summary.bruttoLabel}</dd></div>}
                 </dl>
               </CardContent>
             </Card>}
@@ -298,8 +304,9 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
               <CardContent className="space-y-3 px-4 text-sm">
                 <dl className="divide-y">
                   {invoice?.number && <div className="flex flex-wrap justify-between gap-2 py-2"><dt className="text-muted-foreground">Rechnung</dt><dd>{invoice.number}</dd></div>}
-                  {price.gesamt_brutto != null && <div className="flex flex-wrap justify-between gap-2 py-2"><dt className="text-muted-foreground">Gesamtbetrag</dt><dd className="text-right"><strong>{formatEur(payableGross)}</strong><span className="block text-xs text-muted-foreground">inkl. MwSt.</span></dd></div>}
-                  <div className="flex flex-wrap justify-between gap-2 py-2"><dt className="text-muted-foreground">{paidInFull ? "Zahlung eingegangen" : paymentDeadline ? "Zahlung bis" : "Zahlungsstatus"}</dt><dd>{paidInFull ? received ? formatDate(received) : "Bestätigt" : paymentDeadline || "Offen"}</dd></div>
+                  {payableGross !== null && invoiceGrossCents !== payableGrossCents && <div className="flex flex-wrap justify-between gap-2 py-2"><dt className="text-muted-foreground">{acceptedAmount !== null ? "Vereinbarter Gesamtbetrag" : "Gesamtbetrag laut Angebot"}</dt><dd className="text-right"><strong>{formatEur(payableGross)}</strong><span className="block text-xs text-muted-foreground">inkl. MwSt.</span></dd></div>}
+                  {invoiceGrossCents !== null && <div className="flex flex-wrap justify-between gap-2 py-2"><dt className="text-muted-foreground">Rechnungsbetrag</dt><dd className="text-right"><strong>{formatEur(invoiceGrossCents / 100)}</strong><span className="block text-xs text-muted-foreground">inkl. MwSt.</span></dd></div>}
+                  <div className="flex flex-wrap justify-between gap-2 py-2"><dt className="text-muted-foreground">{paidInFull ? "Zahlung eingegangen" : paymentDeadline ? paymentDeadlineLabel : "Zahlungsstatus"}</dt><dd>{paidInFull ? received ? formatDate(received) : "Bestätigt" : paymentDeadline || "Offen"}</dd></div>
                 </dl>
                 {payOnline && stripeFee && <dl className="space-y-1 rounded-lg border p-3 text-xs">
                   <div className="flex justify-between gap-2"><dt>Stripe-Aufschlag inkl. MwSt.</dt><dd>{formatEur((stripeAmountCents - stripeFee.baseGrossCents) / 100)}</dd></div>
@@ -307,7 +314,7 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
                 </dl>}
                 <div className="flex flex-wrap gap-2">
                   {invoice && <Button asChild variant="outline" size="sm"><a href={invoiceHref}><Download className="size-4" /> Rechnung herunterladen</a></Button>}
-                  {payOnline && <Button asChild size="sm"><a href={`/angebot/${token}/bezahlen`} referrerPolicy="no-referrer"><CreditCard className="size-4" /> Zur Zahlung</a></Button>}
+                  {payOnline && <Button asChild size="sm"><a href={`/angebot/${token}/bezahlen`} referrerPolicy="no-referrer"><CreditCard className="size-4" /> {formatEur(stripeAmountCents / 100)} online bezahlen</a></Button>}
                 </div>
                 {!invoice && <p className="text-xs text-muted-foreground">Deine Rechnung erscheint hier, sobald sie bereitsteht.</p>}
                 {invoice && !paidInFull && quote.offer_payment_mode === "manual" && <p className="text-xs text-muted-foreground">Die Zahlungsinformationen stehen auf deiner Rechnung.</p>}
@@ -326,7 +333,7 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
                 </dl>
                 <div className="flex flex-wrap gap-2">
                   {hasOfferPdf && <Button asChild variant="outline" size="sm"><a href={`${api}/offer-pdf`} target="_blank" rel="noreferrer"><FileText className="size-4" /> Angebot als PDF</a></Button>}
-                  {canEdit && status !== "expired" && !quote.archived_at && (getQuoteAccessPlz(config) ? <Button asChild variant="outline" size="sm"><Link href={`/konfigurator?edit=${token}`}><Pencil className="size-4" /> Anfrage ändern</Link></Button> : <LegacyOfferEditButton token={token} />)}
+                  {canEdit && status !== "expired" && !quote.archived_at && <Button asChild variant="outline" size="sm"><Link href={`/konfigurator?edit=${token}`}><Pencil className="size-4" /> Anfrage ändern</Link></Button>}
                 </div>
               </CardContent>
             </Card>

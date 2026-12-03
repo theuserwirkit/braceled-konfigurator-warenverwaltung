@@ -1,7 +1,5 @@
 import { NextRequest } from "next/server"
-import { getQuoteByPublicToken } from "@/lib/actions/quotes"
-import { angebotRequiresPlzGate, hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
+import { hasCustomerOrderAccess, isSameOriginOrderDocumentWrite, readCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { acceptQuoteByPublicToken } from "@/lib/quotes-internal"
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 
@@ -12,17 +10,17 @@ export async function POST(
   { params }: { params: Promise<{ token: string }> },
 ) {
   const { token } = await params
+  if (!isSameOriginOrderDocumentWrite(request)) return new Response(null, { status: 403 })
   const ip = getClientIp(request)
   const rateLimit = await checkRateLimit(`angebot:accept:${ip}:${token}`, 10, 15 * 60 * 1000)
   if (!rateLimit.success) return rateLimitResponse(rateLimit)
 
-  const quote = await getQuoteByPublicToken(token)
+  const quote = await readCustomerOrder(token)
   if (!quote) {
     return Response.json({ error: "Angebot nicht gefunden" }, { status: 404 })
   }
 
-  const expectedPlz = getQuoteAccessPlz(quote.config_json)
-  if (angebotRequiresPlzGate(expectedPlz) && !(await hasAngebotAccess(token))) {
+  if (!(await hasCustomerOrderAccess(quote))) {
     return Response.json({ error: "Kein Zugriff" }, { status: 403 })
   }
 

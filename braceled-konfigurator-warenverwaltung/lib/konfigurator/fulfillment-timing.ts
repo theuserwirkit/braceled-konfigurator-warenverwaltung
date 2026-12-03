@@ -10,6 +10,7 @@ import {
   werktageToCalendarDays,
 } from "@/lib/konfigurator/lieferpaket"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
+import { getFlexRentalWindow } from "@/lib/konfigurator/logistics-timeline"
 import { addDays, addWorkdays, subtractWorkdays } from "@/lib/utils/date"
 
 export type PackingDeliveryMode = "standard" | "flex" | "kurier"
@@ -69,8 +70,12 @@ export function getFulfillmentDueDate(quote: TimingQuote): Date | null {
 
   if (config.von && fulfillmentStatus && ["versandt", "ruecksendung_angekommen"].includes(fulfillmentStatus)) {
     const eventEnd = config.bis || config.von
-    const returnDue = addCalendarDays(parseDateOnly(eventEnd), werktageToCalendarDays(3))
-    return returnDue
+    const flexReturn = getFlexRentalWindow(config)?.to
+    if (flexReturn) {
+      flexReturn.setHours(12, 0, 0, 0)
+      return flexReturn
+    }
+    return addCalendarDays(parseDateOnly(eventEnd), werktageToCalendarDays(3))
   }
 
   if (isKurierfahrt(config)) return getEilDueDate(quote)

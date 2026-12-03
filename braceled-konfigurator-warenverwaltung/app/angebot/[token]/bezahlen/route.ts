@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getQuoteByPublicToken } from "@/lib/actions/quotes"
-import { angebotRequiresPlzGate, hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
+import { getAccessibleCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { getCheckoutUrlForQuote } from "@/lib/quotes-internal"
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 
@@ -17,13 +15,8 @@ export async function GET(
   if (!rateLimit.success) return rateLimitResponse(rateLimit)
 
   const statusPage = new URL(`/angebot/${token}`, request.url)
-  const quote = await getQuoteByPublicToken(token)
+  const quote = await getAccessibleCustomerOrder(token)
   if (!quote) return NextResponse.redirect(statusPage)
-
-  const expectedPlz = getQuoteAccessPlz(quote.config_json)
-  if (angebotRequiresPlzGate(expectedPlz) && !(await hasAngebotAccess(token))) {
-    return NextResponse.redirect(statusPage)
-  }
 
   const { url } = await getCheckoutUrlForQuote(quote)
   if (!url) {

@@ -11,6 +11,7 @@ import {
   type AvailabilityStressLevel,
 } from "@/lib/konfigurator/availability-stress"
 import { resolveLagerKanalanzahl } from "@/lib/konfigurator/kanalanzahl"
+import type { RentalWindow } from "@/lib/rental-stock"
 import {
   isWristlinkProdukt,
   resolveGroupsForProduct,
@@ -317,6 +318,7 @@ export async function resolveBookingCustomer(
 export async function createN8nBooking(
   input: N8nBookingRequest,
   transactionQuery?: TxQuery,
+  minimumWindow?: RentalWindow,
 ): Promise<{ success: true; data: SqlRow } | { success: false; error: string }> {
   if (String(input.modus || "").trim().toLowerCase() !== "miete") {
     return { success: false, error: "Buchungs-API unterstützt nur modus=miete" }
@@ -339,7 +341,7 @@ export async function createN8nBooking(
   const groups = await resolveGroupsForProduct(produkt, kanalanzahl)
   const groupIds = groups.map(({ id }) => id)
   const write = async (query: TxQuery) => {
-    const read = () => readRentalAvailability({ groupIds }, ausgabe, rueckgabe, { query })
+    const read = () => readRentalAvailability({ groupIds }, ausgabe, rueckgabe, { query, minimumWindow })
     const candidates = await read()
     await acquireResourceLocks(query, candidates.flatMap(({ groupId, batchId }) =>
       groupId == null || batchId == null ? [] : [`band:${groupId}:${batchId}`]))
@@ -362,7 +364,7 @@ export async function createN8nBooking(
       datumRueckgabeGeplant: rueckgabe,
       bemerkung: input.event ? `n8n: ${input.event}` : "n8n: automatische Reservierung",
       items,
-    }, query)
+    }, query, minimumWindow)
   }
 
   if (transactionQuery) return write(transactionQuery)

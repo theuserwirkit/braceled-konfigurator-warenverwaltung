@@ -1,4 +1,6 @@
-import { createHash, createHmac, timingSafeEqual } from "crypto"
+import "server-only"
+
+import { createHmac, timingSafeEqual } from "crypto"
 import { cookies } from "next/headers"
 
 export const ANGEBOT_ACCESS_COOKIE = "wristlink_angebot_access"
@@ -27,26 +29,11 @@ function getSecret(): string {
   }
   return secret
 }
-
-function signAngebotToken(publicToken: string): string {
-  const sig = createHmac("sha256", getSecret())
-    .update(`angebot:${publicToken}`)
+function signAngebotToken(publicToken: string, plz: string, expiresAt: number): string {
+  const signature = createHmac("sha256", getSecret())
+    .update(JSON.stringify(["angebot-v2", publicToken, plz, expiresAt]))
     .digest("hex")
-    .slice(0, 32)
-  return `${publicToken}:${sig}`
-}
-
-/**
- * Legacy-Signatur (SHA256(secret+":angebot:"+token)) vor der Umstellung auf HMAC
- * (B-03/A-05). Nur für die Übergangsphase zur Verifikation bestehender Cookies –
- * beim Setzen neuer Cookies wird nur noch signAngebotToken (HMAC) verwendet.
- */
-function signAngebotTokenLegacy(publicToken: string): string {
-  const sig = createHash("sha256")
-    .update(`${getSecret()}:angebot:${publicToken}`)
-    .digest("hex")
-    .slice(0, 32)
-  return `${publicToken}:${sig}`
+  return `v2:${expiresAt}:${signature}`
 }
 
 function timingSafeMatch(value: string, expected: string): boolean {
@@ -60,35 +47,37 @@ function timingSafeMatch(value: string, expected: string): boolean {
   }
 }
 
-export function verifyAngebotAccessCookie(cookieValue: string, publicToken: string): boolean {
-  if (timingSafeMatch(cookieValue, signAngebotToken(publicToken))) return true
-  // Übergangsphase B-03/A-05: alte SHA256-Cookies weiterhin akzeptieren, bis sie
-  // natürlich auslaufen (ANGEBOT_ACCESS_MAX_AGE). Neue Cookies nutzen nur noch HMAC.
-  return timingSafeMatch(cookieValue, signAngebotTokenLegacy(publicToken))
+export function verifyAngebotAccessCookie(cookieValue: string, publicToken: string, plz: string, now = Date.now()): boolean {
+  const match = /^v2:(\d{1,12}):[a-f0-9]{64}$/.exec(cookieValue)
+  if (!match) return false
+  const expiresAt = Number(match[1])
+  const nowSeconds = Math.floor(now / 1000)
+  return expiresAt > nowSeconds && expiresAt <= nowSeconds + ANGEBOT_ACCESS_MAX_AGE &&
+    timingSafeMatch(cookieValue, signAngebotToken(publicToken, plz, expiresAt))
 }
 
-export async function hasAngebotAccess(publicToken: string): Promise<boolean> {
+export function createAngebotAccessCookie(publicToken: string, plz: string, now = Date.now()): string {
+  return signAngebotToken(publicToken, plz, Math.floor(now / 1000) + ANGEBOT_ACCESS_MAX_AGE)
+}
+
+export async function hasAngebotAccess(publicToken: string, plz: string): Promise<boolean> {
   try {
     const cookieStore = await cookies()
     const cookie = cookieStore.get(ANGEBOT_ACCESS_COOKIE)
     if (!cookie?.value) return false
-    return verifyAngebotAccessCookie(cookie.value, publicToken)
+    return verifyAngebotAccessCookie(cookie.value, publicToken, plz)
   } catch {
     return false
   }
 }
 
-export async function setAngebotAccess(publicToken: string) {
+export async function setAngebotAccess(publicToken: string, plz: string) {
   const cookieStore = await cookies()
-  cookieStore.set(ANGEBOT_ACCESS_COOKIE, signAngebotToken(publicToken), {
+  cookieStore.set(ANGEBOT_ACCESS_COOKIE, createAngebotAccessCookie(publicToken, plz), {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     maxAge: ANGEBOT_ACCESS_MAX_AGE,
     path: "/", // nötig für Konfigurator-Edit und Update-API
   })
-}
-
-export function angebotRequiresPlzGate(expectedPlz: string | null): boolean {
-  return Boolean(expectedPlz)
 }

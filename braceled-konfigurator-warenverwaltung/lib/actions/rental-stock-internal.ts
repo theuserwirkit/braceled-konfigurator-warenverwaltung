@@ -2,14 +2,15 @@ import 'server-only'
 
 import { getDb, type SqlRow, type TxQuery } from '@/lib/db'
 import { asIsoString } from '@/lib/utils/date'
-import { bufferedRentalPeriod, peakRentalQuantity, stockPositionKey, summarizeRentalReturns } from '@/lib/rental-stock'
+import { getFlexRentalWindow, type LogisticsConfig } from '@/lib/konfigurator/logistics-timeline'
+import { bufferedRentalPeriod, peakRentalQuantity, stockPositionKey, summarizeRentalReturns, type RentalWindow } from '@/lib/rental-stock'
 
 const quoteJoin = `
   LEFT JOIN LATERAL (
     SELECT config_json FROM quote_requests WHERE booking_id = b.id ORDER BY id LIMIT 1
-  ) q ON bi.base_id IS NOT NULL AND b.booking_type IN ('MIETE_AUSGABE', 'VERKAUF')`
+  ) q ON b.booking_type = 'MIETE_AUSGABE' OR (bi.base_id IS NOT NULL AND b.booking_type = 'VERKAUF')`
 const movementMode = `CASE WHEN bi.base_id IS NOT NULL THEN
-  COALESCE(bi.movement_mode, CASE WHEN q.config_json IS NOT NULL THEN
+  COALESCE(bi.movement_mode, CASE WHEN bi.base_id IS NOT NULL AND q.config_json IS NOT NULL THEN
     CASE WHEN LOWER(q.config_json->>'station') IS DISTINCT FROM 'pro'
       AND LOWER(COALESCE(NULLIF(q.config_json->>'stationModus', ''), q.config_json->>'modus')) = 'kauf'
       THEN 'kauf' ELSE 'miete' END END,
@@ -45,6 +46,10 @@ const rentalFields = `
   CASE WHEN b.booking_type = 'VERKAUF' THEN NULLIF(q.config_json->>'von', '') END AS event_start,
   CASE WHEN b.booking_type = 'VERKAUF' THEN NULLIF(q.config_json->>'bis', '') END AS event_end,
   b.datum_ausgabe AS departure, b.datum_rueckgabe_geplant AS planned_return,
+  q.config_json->>'von' AS quote_event_start, q.config_json->>'bis' AS quote_event_end,
+  q.config_json->>'lieferpaket' AS delivery_package, q.config_json->>'lieferzeit' AS delivery_speed,
+  q.config_json->>'lieferart' AS delivery_type, q.config_json->'flexRueckgabe' AS flex_return,
+  q.config_json->'flex' AS legacy_flex,
   bi.group_id, bi.batch_id, bi.base_id, ${positionQuantity} AS quantity`
 const returnFields = `
   b.id AS return_booking_id, b.reference_rental_id AS booking_id,
@@ -95,6 +100,7 @@ type AvailabilityOptions = {
   excludeBookingId?: number
   query?: TxQuery
   permanent?: boolean
+  minimumWindow?: RentalWindow
 }
 
 type StockRecord = ReturnType<typeof position> & {
@@ -133,6 +139,7 @@ function availabilityReader(
   const occupiedByPosition = new Map<string, Array<{ from: Date; to: Date; quantity: number }>>()
   const now = new Date()
   const undatedPeriod = { from: new Date(-8.64e15), to: new Date(8.64e15) }
+  const flexWindows = new Map<number, RentalWindow | undefined>()
   for (const [bookingId, summary] of progress) {
     if (bookingId === excludeBookingId) continue
     for (const item of summary.positions) {
@@ -140,8 +147,16 @@ function availabilityReader(
       const row = rowsByItem.get(item.itemId)!
       const eventStart = row.event_start ?? row.departure
       const eventEnd = row.event_end ?? row.planned_return ?? row.event_start
+      if (!flexWindows.has(bookingId)) {
+        flexWindows.set(bookingId, getFlexRentalWindow({
+          von: row.quote_event_start, bis: row.quote_event_end, lieferpaket: row.delivery_package,
+          lieferzeit: row.delivery_speed, lieferart: row.delivery_type,
+          flexRueckgabe: typeof row.flex_return === 'boolean' ? row.flex_return : undefined,
+          flex: row.legacy_flex === true,
+        } as LogisticsConfig))
+      }
       const dated = eventStart && bufferedRentalPeriod(new Date(eventStart), eventEnd ? new Date(eventEnd) : null,
-        buffer, row.status === 'BESTAETIGT', now)
+        buffer, row.status === 'BESTAETIGT', now, flexWindows.get(bookingId))
       // An undated confirmed legacy issue remains unavailable until returned.
       const period = dated || (row.status === 'BESTAETIGT' ? undatedPeriod : null)
       if (!period) continue
@@ -152,9 +167,10 @@ function availabilityReader(
     }
   }
 
-  return (resource: AvailabilityResource, departure: Date, plannedReturn: Date, { permanent = false } = {}) => {
+  return (resource: AvailabilityResource, departure: Date, plannedReturn: Date,
+    { permanent = false, minimumWindow }: Pick<AvailabilityOptions, 'permanent' | 'minimumWindow'> = {}) => {
     const window = bufferedRentalPeriod(departure, plannedReturn, permanent
-      ? { departureBufferDays: 0, returnBufferDays: 0 } : buffer)
+      ? { departureBufferDays: 0, returnBufferDays: 0 } : buffer, false, now, permanent ? undefined : minimumWindow)
     if (!window) return []
     const ids = new Set('groupIds' in resource ? resource.groupIds : resource.baseIds)
     return [...byPosition].flatMap(([key, { received, sold, ownSold, damaged, saleHolds, ...entry }]) => {
@@ -177,7 +193,7 @@ export async function readRentalAvailability(
   resource: AvailabilityResource,
   departure: Date,
   plannedReturn: Date,
-  { excludeBookingId, query = getDb().query, permanent = false }: AvailabilityOptions = {},
+  { excludeBookingId, query = getDb().query, permanent = false, minimumWindow }: AvailabilityOptions = {},
 ) {
   const bands = 'groupIds' in resource
   const ids = [...new Set(bands ? resource.groupIds : resource.baseIds)]
@@ -211,7 +227,7 @@ export async function readRentalAvailability(
   ])
   const progress = await summarizeRows(query, items)
   return availabilityReader(buffer, stockRows, resources, items, progress, excludeBookingId)(
-    resource, departure, plannedReturn, { permanent },
+    resource, departure, plannedReturn, { permanent, minimumWindow },
   )
 }
 
@@ -222,7 +238,7 @@ export type RentalAvailabilitySnapshot = {
 /** All resources for a preview share one PostgreSQL statement snapshot. */
 export async function readRentalAvailabilitySnapshot(
   { groupIds = [], baseIds = [] }: { groupIds?: number[]; baseIds?: number[] },
-  { excludeBookingId, query }: Omit<AvailabilityOptions, 'permanent'> = {},
+  { excludeBookingId, query }: Pick<AvailabilityOptions, 'excludeBookingId' | 'query'> = {},
 ): Promise<RentalAvailabilitySnapshot> {
   const groupKeys = [...new Set(groupIds)]
   const baseKeys = [...new Set(baseIds)]

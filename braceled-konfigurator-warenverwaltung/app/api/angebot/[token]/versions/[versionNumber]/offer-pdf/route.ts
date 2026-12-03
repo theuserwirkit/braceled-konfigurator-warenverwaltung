@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server"
-import { hasAngebotAccess } from "@/lib/konfigurator/angebot-access"
+import { getAccessibleCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { getVersionOfferPdfByPublicToken } from "@/lib/konfigurator/quote-versions"
 import { sanitizeFilename } from "@/lib/utils/sanitize-filename"
 
@@ -12,7 +12,7 @@ export async function GET(
   if (!Number.isFinite(versionNumber) || versionNumber < 1) {
     return Response.json({ error: "Ungültige Version" }, { status: 400 })
   }
-  if (!(await hasAngebotAccess(token))) {
+  if (!(await getAccessibleCustomerOrder(token))) {
     return Response.json({ error: "Zugang erforderlich" }, { status: 401 })
   }
   try {

@@ -38,7 +38,7 @@ export async function previewOrderProofMail(quoteId: number, proofId: string): P
   if (!quote || quote.status !== "paid" || quote.archived_at || !orderNeedsProof(quote.config_json, quote.print_required_at) || !quote.lead_email ||
       !reachedStatus(quote.fulfillment_status, "verpackt") || reachedStatus(quote.fulfillment_status, "bedruckt")) return null
   const proof = await getPrintProof(quoteId)
-  if (!proof || proof.id !== proofId || proof.sentAt) return null
+  if (!proof || proof.id !== proofId || proof.sentAt || proof.approvedAt || proof.rejectedAt) return null
   const number = formatAuftragsNr(quote)
   const name = quote.config_json.kontaktName?.trim()
   return {
@@ -154,11 +154,14 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
           return { success: false, error: "Bitte Probedruck und Link zur Freigabe prüfen." }
         }
         const [proof] = await query(`
-          SELECT id, image_data, sent_at FROM quote_print_proofs
+          SELECT id, image_data, sent_at, approved_at, rejected_at FROM quote_print_proofs
           WHERE quote_id = $1 AND is_current AND id::text = $2
         `, [quoteId, action.proofId])
         if (!proof) return { success: false, error: "Das aktuelle Probedruckfoto fehlt." }
         if (proof.sent_at) return { success: true, offerPath: `/angebot/${quote.public_token}` }
+        if (proof.approved_at || proof.rejected_at) {
+          return { success: false, error: "Der Kunde hat diesen Probedruck bereits entschieden." }
+        }
         const sent = await sendTemplatedEmail({
           email: quote.lead_email,
           reviewedRecipients: action.reviewedRecipients,

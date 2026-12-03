@@ -8,17 +8,18 @@ import type { QuoteRequest } from "./types"
 export async function getPublishedOrderInvoice(
   quote: Pick<QuoteRequest, "id" | "sevdesk_order_id" | "status" | "accepted_at">,
   includePdf = false,
-): Promise<{ number: string | null; filename: string | null; data: Uint8Array | null } | null> {
+): Promise<{ number: string | null; grossCents: number | null; filename: string | null; data: Uint8Array | null } | null> {
   if (!quote.sevdesk_order_id || (quote.status !== "paid" &&
       !(quote.status === "payment_pending" && quote.accepted_at))) return null
 
   const [row] = await getDb().query(`
-    SELECT invoice_number, pdf_filename${includePdf ? ", pdf_data" : ""}
+    SELECT invoice_number, invoice_gross_cents, pdf_filename${includePdf ? ", pdf_data" : ""}
     FROM quote_sevdesk_invoices
     WHERE quote_id = $1 AND sevdesk_order_id = $2 AND sent_at IS NOT NULL AND pdf_data IS NOT NULL
   `, [quote.id, quote.sevdesk_order_id])
   return row ? {
     number: row.invoice_number ?? null,
+    grossCents: row.invoice_gross_cents ?? null,
     filename: row.pdf_filename ?? null,
     data: row.pdf_data ?? null,
   } : null

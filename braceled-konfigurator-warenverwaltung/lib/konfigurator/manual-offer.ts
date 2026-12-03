@@ -23,6 +23,7 @@ import { gruppenVerteilungGueltig } from "./gruppen-config"
 import { MAX_MENGE, MENGE_STEP, MIN_MENGE, TEXTILBAND_MAX_GRUPPEN } from "./product-info"
 import { daysUntilEvent } from "./availability-stress"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, isTechnikerAllowed, workdaysUntilEvent } from "./lieferpaket"
+import { getFlexRentalWindow } from "./logistics-timeline"
 import { saveLogoForLead } from "./logo-storage"
 import { resolveKanalanzahlForConfig } from "./resolve-kanalanzahl"
 import { isSevdeskConfigured } from "./sevdesk"
@@ -476,7 +477,10 @@ async function reviseEmailOfferDraft(
   }
 
   const stockFields = ["modus", "produkt", "menge", "kanalanzahl", "von", "bis", "station", "stationModus", "repeaterBasisstation"] as const
-  const release = stockFields.some((field) => quote.config_json[field] !== config[field])
+  const previousWindow = getFlexRentalWindow(quote.config_json)
+  const nextWindow = getFlexRentalWindow(config)
+  const release = stockFields.some((field) => quote.config_json[field] !== config[field]) ||
+    previousWindow?.from.getTime() !== nextWindow?.from.getTime() || previousWindow?.to.getTime() !== nextWindow?.to.getTime()
   try {
     await snapshotOfferPdfOntoLatestVersion(quoteId, query)
     await createSevdeskOrderForQuote({ ...quote, config_json: config, price_snapshot_json: price, notes }, quote.sevdesk_order_number, quote.sevdesk_order_id)

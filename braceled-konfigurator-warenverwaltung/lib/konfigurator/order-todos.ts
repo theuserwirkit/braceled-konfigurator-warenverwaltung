@@ -6,6 +6,7 @@ import { mapQuoteRow } from "@/lib/quotes-internal"
 import { getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, orderHasReturn, orderNeedsProof, reachedStatus } from "./order-workflow"
 import { asIsoString, formatDate } from "@/lib/utils/date"
 import { getFulfillmentDueDate, getVersandDeadlineForPacking } from "./fulfillment-timing"
+import { getFlexRentalWindow } from "./logistics-timeline"
 import { PRODUCT_OPTIONS, modusAnzeige } from "./product-info"
 import { EMAIL_OFFER_INBOX, getEmailFingerprint } from "./email-offer-reference"
 import type { OrderEmailIntake } from "./email-offer-intake"
@@ -36,6 +37,7 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       qr.offer_payment_mode, qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at,
       qr.offer_draft_rejected_at, qr.offer_pdf_changed_at, qr.stripe_payment_link_url, l.email AS lead_email,
       invoice.sent_at AS invoice_sent_at, proof.id AS proof_id, proof.sent_at AS proof_sent_at,
+      proof.published_at AS proof_published_at, proof.rejected_at AS proof_rejected_at,
       proof.approved_at AS proof_approved_at, proof.customer_comment AS proof_comment,
       proof.commented_at AS proof_commented_at, customer_edit.changed_at AS customer_edit_at,
       operations.shipping_ordered_at, operations.pickup_date::text AS pickup_date, operations.shipping_tracking,
@@ -125,7 +127,8 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       legacyShippingMail: Boolean(row.shipping_mail),
       proof: row.proof_id ? {
         id: row.proof_id, approvedAt: asIsoString(row.proof_approved_at),
-        sentAt: asIsoString(row.proof_sent_at), comment: row.proof_comment,
+        sentAt: asIsoString(row.proof_sent_at), publishedAt: asIsoString(row.proof_published_at),
+        rejectedAt: asIsoString(row.proof_rejected_at), comment: row.proof_comment,
       } : null,
       operations: {
         shippingOrderedAt: asIsoString(row.shipping_ordered_at), shippingMailSentAt: asIsoString(row.shipping_mail_sent_at),
@@ -143,8 +146,13 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
     const dispatch = quote.status === "paid" || config.von ? getVersandDeadlineForPacking(quote) : null
     // Shipping helpers return a date-only value represented as local noon.
     const shippingDeadline = firstOrderDeadline(pickup, dispatch ? { day: dispatch, label: "Versand spätestens" } : undefined)
-    const returnDeadline = orderTodoDeadline(asIsoString(row.return_due_at), "Rückgabe bis") ??
-      (config.von ? orderTodoDeadline(getFulfillmentDueDate(quote), "Rückgabe bis") : undefined)
+    const storedReturnDeadline = orderTodoDeadline(asIsoString(row.return_due_at), "Rückgabe bis")
+    const flexReturn = getFlexRentalWindow(config)?.to
+    flexReturn?.setHours(12, 0, 0, 0)
+    const flexReturnDeadline = orderTodoDeadline(flexReturn, "Rückgabe bis")
+    const returnDeadline = flexReturnDeadline && (!storedReturnDeadline || flexReturnDeadline.day > storedReturnDeadline.day)
+      ? flexReturnDeadline : storedReturnDeadline ??
+        (config.von ? orderTodoDeadline(getFulfillmentDueDate(quote), "Rückgabe bis") : undefined)
     const offerResponseAt = editAt || quote.submitted_at || quote.created_at
     const paymentStep = quote.status !== "paid" || state.rechnung !== "ready" || !quote.stripe_uses_sevdesk_invoice
       ? "geldeingang" : "rechnung"
@@ -153,7 +161,8 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       rechnung: customerPaid && paymentStep === "rechnung" ? "Stripe-Zahlung eingegangen"
         : row.accepted_online && quote.offer_payment_mode === "manual" ? "Kunde hat das Angebot angenommen" : undefined,
       geldeingang: customerPaid && paymentStep === "geldeingang" ? "Stripe-Zahlung eingegangen" : undefined,
-      probedruck: row.proof_comment ? "Kunde hat den Probedruck kommentiert" : undefined,
+      probedruck: row.proof_rejected_at ? "Kunde hat den Probedruck abgelehnt"
+        : row.proof_comment ? "Kunde hat den Probedruck kommentiert" : undefined,
       druck: row.proof_approved_at && !printed ? "Kunde hat den Probedruck freigegeben" : undefined,
     }
     const deadlines: Partial<Record<OrderStep, OrderTodoDeadline | undefined>> = {
@@ -162,7 +171,8 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       geldeingang: firstOrderDeadline(orderResponseDeadline(paymentAt, "Zahlung bearbeiten bis"), handedOver ? undefined : shippingDeadline),
       vorbereitung: shippingDeadline,
       packen: shippingDeadline,
-      probedruck: firstOrderDeadline(orderResponseDeadline(asIsoString(row.proof_commented_at), "Kommentar bearbeiten bis"), shippingDeadline),
+      probedruck: firstOrderDeadline(orderResponseDeadline(asIsoString(row.proof_rejected_at ?? row.proof_commented_at),
+        row.proof_rejected_at ? "Probedruck überarbeiten bis" : "Kommentar bearbeiten bis"), shippingDeadline),
       druck: printed ? orderResponseDeadline(asIsoString(row.printed_at), "Druckinfo senden bis")
         : firstOrderDeadline(orderResponseDeadline(asIsoString(row.proof_approved_at), "Freigabe bearbeiten bis"), shippingDeadline),
       versand: handedOver ? orderResponseDeadline(asIsoString(row.handed_over_at), "Versandinfo senden bis") : shippingDeadline,
@@ -177,7 +187,8 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       vorbereitung: !quote.booking_id ? "Lagerbuchung anlegen" : !readiness.bandComplete ? "Leuchtgruppen und Chargen zuweisen"
         : !readiness.baseComplete ? "Basisstation zuweisen" : "Vorbereitung übernehmen",
       packen: "Auftrag packen",
-      probedruck: row.proof_comment ? "Kommentar zum Probedruck prüfen" : "Probedruck vorbereiten",
+      probedruck: row.proof_rejected_at ? "Probedruck überarbeiten"
+        : row.proof_comment ? "Kommentar zum Probedruck prüfen" : "Probedruck vorbereiten",
       druck: printed ? "Druckinfo senden" : "Seriendruck abschließen",
       versand: row.shipping_ordered_at || reachedStatus(quote.fulfillment_status, "versand_beauftragt")
         ? !row.shipping_tracking && !quote.tracking_number ? "Trackingnummer ergänzen"

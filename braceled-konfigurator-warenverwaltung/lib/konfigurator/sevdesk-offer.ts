@@ -231,7 +231,7 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
   if (pos.startsWith("Lieferpaket ")) {
     const paket = normalizeLieferpaket(config)
     if (paket === "eil") {
-      return `Eilauftrag mit Produktion innerhalb von 48 Stunden und Overnight-Versand per ${carrierPhrase}.`
+      return `Eilauftrag mit beschleunigter Anlieferung (48 Stunden) per ${carrierPhrase}.`
     }
     if (paket === "express") {
       return `Express-Anlieferung mit verkürzter Vorlaufzeit per ${carrierPhrase}.`

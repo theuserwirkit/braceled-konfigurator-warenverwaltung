@@ -125,8 +125,8 @@ const kurierAnlieferung = getAnlieferungDeadlineForPacking(
   }),
 )
 assert(
-  "Pack-Kurier-Anlieferung 2 Werktage vor Event",
-  kurierAnlieferung?.toISOString().slice(0, 10) === "2026-07-30",
+  "Pack-Kurier-Anlieferung 1 Werktag vor Event",
+  kurierAnlieferung?.toISOString().slice(0, 10) === "2026-07-31",
 )
 
 const kurierVersand = getVersandDeadlineForPacking(
@@ -141,7 +141,7 @@ const kurierVersand = getVersandDeadlineForPacking(
 )
 assert(
   "Pack-Kurier-Versand 1 Werktag vor Anlieferung",
-  kurierVersand?.toISOString().slice(0, 10) === "2026-07-29",
+  kurierVersand?.toISOString().slice(0, 10) === "2026-07-30",
 )
 
 const overdue = getFulfillmentTiming(
@@ -167,7 +167,7 @@ const eil = getFulfillmentDueDate(
     paid_at: "2026-07-08",
   }),
 )
-assert("Eilauftrag: geplante Anlieferung vor dem festen Event", eil?.toISOString().slice(0, 10) === "2026-07-30")
+assert("Eilauftrag mit Event: Admin-Fälligkeit 2 Tage nach Zahlung", eil?.toISOString().slice(0, 10) === "2026-07-10")
 
 const baseConfig = makeQuote({}).config_json
 const { von: _von, bis: _bis, ...configOhneEvent } = baseConfig
@@ -177,7 +177,7 @@ const eilOhneEvent = getFulfillmentDueDate(makeQuote({
 }))
 assert("Eilauftrag ohne Event: 2 Tage nach Zahlung", eilOhneEvent?.toISOString().slice(0, 10) === "2026-07-10")
 
-for (const lieferpaket of ["regulaer", "express", "eil"] as const) {
+for (const lieferpaket of ["regulaer", "express"] as const) {
   const config = { ...baseConfig, von: "2027-02-09", bis: "2027-02-09", lieferpaket }
   const quote = makeQuote({ config_json: config })
   const from = new Date("2026-12-03T12:00:00")
@@ -195,6 +195,25 @@ assert("Flex mit fünf Werktagen in Kundenansicht, Packliste und Admin",
   [flexAnkunft, getAnlieferungDeadlineForPacking(flexQuote), getFulfillmentDueDate(flexQuote)]
     .every((date) => date?.toISOString().slice(0, 10) === "2027-02-02"),
 )
+
+const beispielEvent = { ...baseConfig, von: "2027-01-15", bis: "2027-01-15" }
+const beispiele = [
+  { lieferpaket: "regulaer", flexRueckgabe: false, ankunft: "13.01.2027" },
+  { lieferpaket: "express", flexRueckgabe: false, ankunft: "13.01.2027" },
+  { lieferpaket: "regulaer", flexRueckgabe: true, ankunft: "08.01.2027" },
+  { lieferpaket: "express", flexRueckgabe: true, ankunft: "08.01.2027" },
+  { lieferpaket: "eil", flexRueckgabe: false, ankunft: "14.01.2027" },
+] as const
+for (const { lieferpaket, flexRueckgabe, ankunft } of beispiele) {
+  const config = { ...beispielEvent, lieferpaket, flexRueckgabe }
+  const plan = buildLogisticsTimeline(config)
+  const plannedArrival = plan.find((step) => step.id === "ankunft")
+  const packingArrival = getAnlieferungDeadlineForPacking(makeQuote({ config_json: config }))
+  assert(`${lieferpaket}${flexRueckgabe ? " mit Flex" : ""}: Anlieferung ${ankunft} für Event am 15.01.2027`,
+    plannedArrival?.dateLabel === ankunft && plannedArrival.date?.getTime() === packingArrival?.getTime(),
+  )
+}
+
 const noVon = makeQuote({
   config_json: {
     ...configOhneEvent,

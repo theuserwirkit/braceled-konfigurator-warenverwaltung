@@ -92,7 +92,7 @@ export function buildLogisticsTimeline(
   const produktionWd = PRODUKTION_WERKTAGE[paket]
   const rueckWd = flex ? RUECKVERSAND_WERKTAGE_FLEX : RUECKVERSAND_WERKTAGE_STANDARD
 
-  const ankunft = getPlannedArrival(event, flex)
+  const ankunft = getPlannedArrival(event, paket, flex)
   const versand = subtractWorkdays(ankunft, transitWd)
   const produktionBis = versand
   const produktionStart =

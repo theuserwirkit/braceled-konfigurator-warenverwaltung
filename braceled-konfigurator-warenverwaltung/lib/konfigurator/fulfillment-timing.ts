@@ -9,7 +9,6 @@ import {
   normalizeLieferpaket,
   werktageToCalendarDays,
 } from "@/lib/konfigurator/lieferpaket"
-import { normalizeLieferart } from "@/lib/konfigurator/product-info"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { addDays, addWorkdays, subtractWorkdays } from "@/lib/utils/date"
 
@@ -50,15 +49,18 @@ function minWerktageForConfig(config: QuoteConfig): number {
 }
 
 export function isKurierfahrt(config: QuoteConfig): boolean {
-  return (
-    normalizeLieferpaket(config) === "eil" || normalizeLieferart(config) === "overnight"
-  )
+  return normalizeLieferpaket(config) === "eil"
 }
 
 export function resolvePackingDeliveryMode(config: QuoteConfig): PackingDeliveryMode {
   if (isKurierfahrt(config)) return "kurier"
   if (normalizeFlexRueckgabe(config)) return "flex"
   return "standard"
+}
+
+function getEilDueDate(quote: TimingQuote): Date | null {
+  const anchor = quote.paid_at || quote.submitted_at
+  return anchor ? addCalendarDays(parseDateOnly(anchor), 2) : null
 }
 
 export function getFulfillmentDueDate(quote: TimingQuote): Date | null {
@@ -70,6 +72,8 @@ export function getFulfillmentDueDate(quote: TimingQuote): Date | null {
     const returnDue = addCalendarDays(parseDateOnly(eventEnd), werktageToCalendarDays(3))
     return returnDue
   }
+
+  if (isKurierfahrt(config)) return getEilDueDate(quote)
 
   return getAnlieferungDeadlineForPacking(quote)
 }
@@ -124,7 +128,7 @@ export function getFulfillmentTiming(quote: TimingQuote, from = new Date()): Ful
     if (quote.fulfillment_status && ["versandt", "ruecksendung_angekommen"].includes(quote.fulfillment_status)) {
       detail = `Rücksendung bis ${formatDeDate(dueDate)} (Eventende ${eventLabel})`
     } else if (paket === "eil") {
-      detail = `Eilauftrag · Anlieferung bis ${formatDeDate(dueDate)} (Event ${eventLabel})`
+      detail = `Eilauftrag · Event ${eventLabel}`
     } else {
       detail = `Anlieferung bis ${formatDeDate(dueDate)} (Event ${eventLabel})`
     }
@@ -146,21 +150,18 @@ function formatDeDate(date: Date): string {
 /** Spätestes Anlieferdatum beim Kunden, gerechnet in Werktagen vor dem Event. */
 export function getAnlieferungDeadlineForPacking(quote: TimingQuote): Date | null {
   const config = quote.config_json
-  const mode = resolvePackingDeliveryMode(config)
+  const paket = normalizeLieferpaket(config)
 
   if (config.von) {
-    return getPlannedArrival(parseDateOnly(config.von), mode === "flex")
+    return getPlannedArrival(parseDateOnly(config.von), paket, normalizeFlexRueckgabe(config))
   }
+
+  if (paket === "eil") return getEilDueDate(quote)
 
   const anchorIso = quote.paid_at || quote.submitted_at
   if (!anchorIso) return null
 
-  const anchor = parseDateOnly(anchorIso)
-  if (mode === "kurier") {
-    return addCalendarDays(anchor, 2)
-  }
-
-  return addWorkdays(anchor, minWerktageForConfig(config))
+  return addWorkdays(parseDateOnly(anchorIso), minWerktageForConfig(config))
 }
 
 /** Spätestes Versanddatum aus dem Lager (Werktage Transit vor Anlieferung). */

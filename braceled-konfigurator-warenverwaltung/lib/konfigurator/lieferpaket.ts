@@ -42,17 +42,18 @@ export const ANKUNFT_WERKTAGE_STANDARD = 2
 /** Anlieferungspuffer vor Event bei Flex-Rückgabe, in Werktagen. */
 export const ANKUNFT_WERKTAGE_FLEX = 5
 
-export function getPlannedArrival(event: Date, flexRueckgabe: boolean): Date {
+export function getPlannedArrival(event: Date, paket: Lieferpaket, flexRueckgabe: boolean): Date {
+  if (paket === "eil") return subtractWorkdays(event, 1)
   return subtractWorkdays(event, flexRueckgabe ? ANKUNFT_WERKTAGE_FLEX : ANKUNFT_WERKTAGE_STANDARD)
 }
 
 /**
- * Mindestvorlauf in Werktagen: Produktion + Versand + Ankunftspuffer.
- * Eilauftrag ignoriert Flex (kein Flex-Angebot für Eil).
+ * Mindestvorlauf in Werktagen. Regulär und Express rechnen den Anlieferungspuffer hinzu.
+ * Für Eilaufträge gilt der Vorlauf aus Produktion und Overnight-Versand.
  */
 export function minWerktageForPaket(paket: Lieferpaket, flexRueckgabe = false): number {
   if (paket === "eil") {
-    return PRODUKTION_WERKTAGE.eil + VERSAND_WERKTAGE_EIL + ANKUNFT_WERKTAGE_STANDARD
+    return PRODUKTION_WERKTAGE.eil + VERSAND_WERKTAGE_EIL
   }
   const ankunft = flexRueckgabe ? ANKUNFT_WERKTAGE_FLEX : ANKUNFT_WERKTAGE_STANDARD
   return PRODUKTION_WERKTAGE[paket] + VERSAND_WERKTAGE_STANDARD + ankunft
@@ -101,7 +102,7 @@ export const LIEFERPAKET_OPTIONS: ReadonlyArray<{
     label: "Eilauftrag",
     badge: "48 Std",
     shortDescription: `Overnight-Versand · Druck möglich (${CARRIER_SHORT})`,
-    description: `Produktion 48 Std · Overnight per ${CARRIER_SHORT} · Anlieferung bis ${ANKUNFT_WERKTAGE_STANDARD} Werktage vor Event · Rückversand 3 Werktage · Bedruckung möglich`,
+    description: `Produktion 48 Std · Overnight per ${CARRIER_SHORT} · Rückversand 3 Werktage · Bedruckung möglich`,
     minWerktage: minWerktageForPaket("eil", false),
     preisNetto: LIEFERPAKET_PREIS.eil,
   },

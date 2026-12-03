@@ -168,9 +168,9 @@ Kunde wählt **ein Paket** statt getrennt Lieferzeit + Lieferart. Intern werden 
 |-------|---------------|-------------------------|------------|
 | Regulär | `regulaer` | 24 | erlaubt |
 | Express | `express` | 14 | erlaubt |
-| Eilauftrag | `eil` | 5 | möglich |
+| Eilauftrag | `eil` | 3 | möglich |
 
-Formel: **Produktion + Versand + Anlieferungspuffer**. Die Versandlaufzeit beträgt 2 Werktage, bei Eilaufträgen 1 Werktag. Der Anlieferungspuffer beträgt 2 Werktage ohne Flex und 5 Werktage mit Flex.
+Regulär und Express rechnen **Produktion + 2 Werktage Versand + Anlieferungspuffer**. Der Puffer beträgt 2 Werktage ohne Flex und 5 Werktage mit Flex. Eilaufträge rechnen 2 Werktage Produktion und 1 Werktag Overnight-Versand.
 
 Bei zu kurzem Vorlauf werden nicht verfügbare Pakete ausgegraut; das schnellste noch mögliche Paket wird vorausgewählt.
 
@@ -470,18 +470,18 @@ Berechnet Zieltermine und Dringlichkeit für offene Aufträge (`paid`, Fulfillme
 
 | Paket / Phase | Fälligkeit (Admin-Priorität) |
 |---------------|----------------------------|
-| Ohne Flex (Regulär, Express, Eilauftrag) | Anlieferung bis **2 Werktage vor Event** (`config_json.von`) |
+| Regulär und Express ohne Flex | Anlieferung bis **2 Werktage vor Event** (`config_json.von`) |
 | Mit Flex | Anlieferung bis **5 Werktage vor Event** |
-| Eilauftrag ohne Eventdatum | **2 Kalendertage nach Zahlung** (`paid_at`) |
+| Eilauftrag | **2 Kalendertage nach Zahlung** (`paid_at`) |
 | Nach Versand (`versandt` / `ruecksendung_angekommen`) | Rücksendung **3 Werktage nach Eventende** |
 
-Die Lager-Packlisten verwenden dieselbe Anlieferungsfrist und berücksichtigen die Versandlaufzeit:
+Die Lager-Packlisten zeigen Anlieferungs- und Versandtermine zum Event:
 
 | Modus | Anlieferung beim Kunden | Versand aus Lager |
 |-------|-------------------------|-------------------|
 | Standard | **2 Werktage** vor Event | **2 Werktage** vor Anlieferung |
 | Flex (`flexRueckgabe` / `lieferart: flex`) | **5 Werktage** vor Event | **2 Werktage** vor Anlieferung |
-| Kurierfahrt (`eil` / `overnight`) | **2 Werktage** vor Event | **1 Werktag** vor Anlieferung |
+| Kurierfahrt (`eil` / `overnight`) | **1 Werktag** vor Event | **1 Werktag** vor Anlieferung |
 
 Bereits versendet: tatsächliches Versanddatum aus Fulfillment-Event (`versand_beauftragt` / `versandt`), Anlieferung weiterhin Plantermin.
 

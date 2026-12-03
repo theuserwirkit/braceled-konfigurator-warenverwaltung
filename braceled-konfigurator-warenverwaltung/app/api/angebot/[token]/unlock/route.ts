@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server"
 import { z } from "zod"
 import { setAngebotAccess } from "@/lib/konfigurator/angebot-access"
-import { isSameOriginOrderDocumentWrite, readCustomerOrder } from "@/lib/konfigurator/customer-order-access"
+import { consumeOrderUnlockAttempt, isSameOriginOrderDocumentWrite, readCustomerOrder } from "@/lib/konfigurator/customer-order-access"
 import { verifyPlzInput } from "@/lib/konfigurator/plz"
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
@@ -36,7 +36,7 @@ export async function POST(
 
   const plz = typeof body?.plz === "string" ? body.plz.trim() : ""
   if (plz && plz.length <= 16) {
-    const orderLimit = await checkRateLimit(`angebot:unlock:order:${token}`, 25, 15 * 60 * 1000)
+    const orderLimit = await consumeOrderUnlockAttempt(quote.id)
     if (!orderLimit.success) return rateLimitResponse(orderLimit)
   }
   if (!plz || plz.length > 16 || !verifyPlzInput(plz, expectedPlz)) {

@@ -3,7 +3,8 @@ import "server-only"
 import { cache } from "react"
 import { z } from "zod"
 import { getVerifiedLead } from "@/lib/actions/leads"
-import { getDb } from "@/lib/db"
+import { getDb, type TxQuery } from "@/lib/db"
+import type { RateLimitResult } from "@/lib/rate-limit"
 import { getQuoteByTokenInternal } from "@/lib/quotes-internal"
 import { asIsoString } from "@/lib/utils/date"
 import { hasAngebotAccess } from "./angebot-access"
@@ -24,6 +25,26 @@ export async function hasCustomerOrderAccess(quote: Pick<QuoteRequest, "public_t
 export async function getAccessibleCustomerOrder(token: string) {
   const quote = await readCustomerOrder(token)
   return quote && await hasCustomerOrderAccess(quote) ? quote : null
+}
+
+export async function consumeOrderUnlockAttempt(quoteId: number, query: TxQuery = getDb().query): Promise<RateLimitResult> {
+  const limit = 25
+  const windowSeconds = 15 * 60
+  const [attempt] = await query(`
+    INSERT INTO quote_offer_unlock_attempts AS bucket (quote_id, window_started_at, attempts)
+    VALUES ($1, statement_timestamp(), 1)
+    ON CONFLICT (quote_id) DO UPDATE SET
+      window_started_at = CASE WHEN bucket.window_started_at <= EXCLUDED.window_started_at - make_interval(secs => $3)
+        THEN EXCLUDED.window_started_at ELSE bucket.window_started_at END,
+      attempts = CASE WHEN bucket.window_started_at <= EXCLUDED.window_started_at - make_interval(secs => $3)
+        THEN 1 ELSE bucket.attempts + 1 END
+    WHERE bucket.attempts < $2 OR bucket.window_started_at <= EXCLUDED.window_started_at - make_interval(secs => $3)
+    RETURNING attempts
+  `, [quoteId, limit, windowSeconds])
+  return {
+    success: Boolean(attempt), limit, remaining: attempt ? limit - Number(attempt.attempts) : 0,
+    retryAfterSeconds: attempt ? 0 : windowSeconds,
+  }
 }
 
 export async function listCustomerFulfillmentEvents(quoteId: number) {

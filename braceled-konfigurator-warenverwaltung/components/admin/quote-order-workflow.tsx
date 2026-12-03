@@ -286,7 +286,7 @@ export function QuoteOrderWorkflow({
       case "rechnung":
         return quote.sevdesk_order_id
           ? <QuoteInvoiceReview key={invoiceReview?.revision ?? "invoice"} quoteId={quote.id}
-              invoice={invoiceReview} editable={editable} recipient={leadEmail} agreedPrice={acceptedGross !== null}
+              invoice={invoiceReview} editable={editable} agreedPrice={acceptedGross !== null}
               canPrepareStripeInvoice={quote.stripe_uses_sevdesk_invoice === true && Boolean(quote.payment_received_at)} />
           : <p className="text-sm">Für den Abruf fehlt das verknüpfte sevdesk-Angebot.</p>
       case "geldeingang":
@@ -299,16 +299,16 @@ export function QuoteOrderWorkflow({
             {stripeRelease}
             {lateLinkTotal}
             {paymentLink}
-            <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={stripePaymentUrl ? undefined : quote.stripe_payment_link_url} recordOnly embedded />
+            <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={stripePaymentUrl ? undefined : quote.stripe_payment_link_url} embedded />
           </>
           : <p className="text-sm">Wartet auf Bestätigung des Geldeingangs.</p>
         return <>
           <p className="text-sm">Geldeingang erfasst am {formatDateTime(quote.paid_at)}.</p>
           {quote.payment_note && <p className="whitespace-pre-wrap text-sm">{quote.payment_note}</p>}
           {status === "done" ? <p className="text-sm">Bestätigung an den Kunden gesendet.</p> : editable && <OrderMailForm
-            recipient={leadEmail}
+            quoteId={quote.id}
             draft={buildOrderPaymentMailDraft(orderNumber, Number.isFinite(paidGross) ? formatEur(paidGross / 100) : undefined)}
-            send={(message) => updateOrderOperations(quote.id, { kind: "payment_mail", message })}
+            send={(message, reviewedRecipients) => updateOrderOperations(quote.id, { kind: "payment_mail", message, reviewedRecipients })}
           />}
         </>
       case "vorbereitung":
@@ -353,8 +353,8 @@ export function QuoteOrderWorkflow({
         return reached("bedruckt") ? <>
           <p className="text-sm">Seriendruck abgeschlossen.</p>
           {status === "done" ? <p className="text-sm">Druckinfo an den Kunden gesendet.</p> : editable && <OrderMailForm
-            recipient={leadEmail} draft={buildOrderPrintMailDraft(orderNumber)}
-            send={(message) => updateOrderOperations(quote.id, { kind: "print_mail", message })}
+            quoteId={quote.id} draft={buildOrderPrintMailDraft(orderNumber)}
+            send={(message, reviewedRecipients) => updateOrderOperations(quote.id, { kind: "print_mail", message, reviewedRecipients })}
           />}
         </> : <>
           <p className="text-sm">Der Kunde hat den Probedruck freigegeben. Führe den Seriendruck nach dieser Vorlage aus.</p>
@@ -362,7 +362,7 @@ export function QuoteOrderWorkflow({
           {editable && <OrderStepAction action={() => advance("bedruckt")}>Seriendruck abschließen</OrderStepAction>}
         </>
       case "versand":
-        return <OrderShippingStep key={`${carrier}:${tracking}:${operations?.pickupDate}`} quoteId={quote.id} customer={leadEmail}
+        return <OrderShippingStep key={`${carrier}:${tracking}:${operations?.pickupDate}`} quoteId={quote.id}
           operations={operations} carrier={carrier} tracking={tracking}
           ordered={Boolean(operations?.shippingOrderedAt) || reached("versand_beauftragt")}
           handedOver={reached("versandt")} readyToHandOver={!needsPrintProof || reached("bedruckt")}

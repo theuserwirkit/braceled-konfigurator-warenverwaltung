@@ -16,7 +16,7 @@ import {
 } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { computeOfferExpiry } from "./angebot-annahme"
-import { renderEmailPreview, sendTemplatedEmail } from "./email"
+import { getEmailRecipients, renderEmailPreview, sendTemplatedEmail } from "./email"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference, getEmailFingerprint, isForwardedEmailReference } from "./email-offer-reference"
 import { configForEmailOfferMode, EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData, type EmailOfferMode } from "./email-offer-draft"
 import { gruppenVerteilungGueltig } from "./gruppen-config"
@@ -95,6 +95,7 @@ type ManualOfferPreview = {
   subject: string
   body: string
   recipient: string
+  cc: string[]
   attachment: string
   editable?: boolean
 }
@@ -252,26 +253,27 @@ async function renderManualOfferMail(quote: QuoteRequest, recipient: string, job
     ? "stripe"
     : "manual"
   const expiresAt = quote.status === "approved" ? quote.expires_at : computeOfferExpiry().toISOString()
-  const [content, pdf] = await Promise.all([
+  const [content, pdf, recipients] = await Promise.all([
     renderEmailPreview({
       templateKey: paymentMode === "stripe" ? "quote_approved_stripe" : "quote_approved_manual",
       quote: { ...quote, status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
       leadEmail: recipient,
     }),
     getQuoteOfferPdfForEmail(quote.id),
+    getEmailRecipients(recipient),
   ])
   if (!content || !pdf) return null
 
   const id = createHash("sha256")
     .update(JSON.stringify([
       quote.id, quote.sevdesk_order_id, job.offer_draft_rejected_at,
-      paymentMode, recipient, content.subject, content.body, pdf.filename,
+      paymentMode, recipients, job.email_dispatch_message ?? content, pdf.filename,
       ...(job.offer_pdf_changed_at ? [job.offer_pdf_changed_at] : []),
     ]))
     .update(pdf.data)
     .digest("hex")
   return {
-    preview: { id, ...(job.email_dispatch_message ?? content), recipient, attachment: pdf.filename, editable: !job.email_dispatch_message },
+    preview: { id, ...(job.email_dispatch_message ?? content), recipient, cc: recipients.cc, attachment: pdf.filename, editable: !job.email_dispatch_message },
     pdf, paymentMode, expiresAt,
   }
 }
@@ -293,7 +295,7 @@ async function continueManualOffer(
   const sql = getDb()
   let stage = "Der Auftrag konnte nicht geladen werden."
   try {
-    let quote = await getQuoteByIdInternal(quoteId)
+    const quote = await getQuoteByIdInternal(quoteId)
     if (!quote || quote.source !== "manual" || quote.archived_at) {
       return { success: false, error: "Auftrag nicht gefunden." }
     }
@@ -370,6 +372,8 @@ async function continueManualOffer(
         return { success: true, quoteId, orderNumber: offer.orderNumber ?? undefined }
       }
       if (!mail) return { success: false, quoteId, error: "Die Mailvorschau fehlt." }
+      const sentMessage = job.email_dispatch_message ?? message
+      if (!sentMessage) return { success: false, quoteId, error: "Bitte die Mailvorschau prüfen und den Versand bestätigen." }
       if (quote.status === "submitted") {
         stage = "Der Auftrag konnte nicht zur Angebotsannahme freigegeben werden."
         const approved = await approveQuoteRequest(quoteId, {
@@ -381,26 +385,35 @@ async function continueManualOffer(
       }
 
       stage = "Die Angebotsmail konnte nicht versendet werden."
-      quote = await getQuoteByIdInternal(quoteId)
-      if (!quote || quote.status !== "approved" || !quote.offer_payment_mode || !quote.lead_email) {
-        return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
-      }
-      const sentMessage = job.email_dispatch_message ?? message ?? { subject: mail.preview.subject, body: mail.preview.body }
-      if (!job.email_dispatch_message) {
-        await sql`UPDATE quote_requests SET email_dispatch_message = ${JSON.stringify(sentMessage)} WHERE id = ${quoteId}`
-      }
-      const sent = await sendTemplatedEmail({
-        email: mail.preview.recipient,
-        subject: sentMessage.subject,
-        text: sentMessage.body,
-        attachments: [{ filename: mail.pdf.filename, content: mail.pdf.data }],
-        idempotencyKey: `braceled-manual-offer/${job.manual_submission_id}/${quote.sevdesk_order_id}`,
+      const delivered = await withInteractiveTransaction(async (write) => {
+        const current = await getQuoteByIdInternal(quoteId, write)
+        if (!current || current.status !== "approved" || !current.offer_payment_mode || current.archived_at
+          || current.lead_email !== mail.preview.recipient || current.sevdesk_order_id !== quote?.sevdesk_order_id) {
+          return { success: false, quoteId, error: "Der Auftragsstatus hat sich geändert." }
+        }
+        const currentPdf = await getQuoteOfferPdfForEmail(quoteId)
+        if (!currentPdf || currentPdf.filename !== mail.pdf.filename || !mail.pdf.data.equals(currentPdf.data)) {
+          return { success: false, quoteId, error: "Das Angebots-PDF hat sich geändert. Bitte öffne die Vorschau erneut." }
+        }
+        if (!job.email_dispatch_message) {
+          await write("UPDATE quote_requests SET email_dispatch_message = $2 WHERE id = $1", [quoteId, JSON.stringify(sentMessage)])
+        }
+        const sent = await sendTemplatedEmail({
+          email: mail.preview.recipient,
+          reviewedRecipients: { to: mail.preview.recipient, cc: mail.preview.cc },
+          subject: sentMessage.subject,
+          text: sentMessage.body,
+          attachments: [{ filename: mail.pdf.filename, content: mail.pdf.data }],
+          idempotencyKey: `braceled-manual-offer/${job.manual_submission_id}/${current.sevdesk_order_id}`,
+        })
+        if (!sent.success) {
+          console.error("Manual offer email failed:", sent.error)
+          return { success: false, quoteId, error: stage }
+        }
+        await write("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1", [quoteId, JSON.stringify(sentMessage)])
+        return { success: true }
       })
-      if (!sent.success) {
-        console.error("Manual offer email failed:", sent.error)
-        return { success: false, quoteId, error: stage }
-      }
-      await sql`UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = ${JSON.stringify(sentMessage)} WHERE id = ${quoteId}`
+      if (!delivered.success) return delivered
       if (isForwardedEmailReference(quote.external_ref)) revalidatePath(EMAIL_OFFER_INBOX)
     }
 

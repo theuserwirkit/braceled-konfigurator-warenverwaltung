@@ -15,7 +15,7 @@ export async function listEmailTemplates(): Promise<EmailTemplate[]> {
 
 export async function updateEmailTemplate(
   templateKey: string,
-  input: { subject: string; body: string; send_by_default: boolean },
+  input: { subject: string; body: string },
 ): Promise<{ success: boolean; error?: string }> {
   await requireRole(["ADMIN"])
   const ok = await updateEmailTemplateInDb(templateKey, input)

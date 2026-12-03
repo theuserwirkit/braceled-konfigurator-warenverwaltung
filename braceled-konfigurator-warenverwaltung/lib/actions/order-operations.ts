@@ -7,7 +7,7 @@ import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
 import { sendTemplatedEmail } from "@/lib/konfigurator/email"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
-import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
+import { orderEmailMessageSchema, type EmailRecipients, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import { canActivateOrderPrint, canPrepareOrderShipping, orderHasReturn, orderNeedsProof, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
@@ -20,7 +20,7 @@ type OperationAction =
   | ({ kind: "shipping_prepare" } & ShippingData)
   | { kind: "handover" }
   | { kind: "activate_print" }
-  | { kind: OperationMail; message: OrderEmailMessage; proofId?: string }
+  | { kind: OperationMail; message: OrderEmailMessage; reviewedRecipients: EmailRecipients; proofId?: string }
 
 const MAIL_COLUMNS = {
   print_mail: "print_mail_sent_at",
@@ -161,6 +161,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
         if (proof.sent_at) return { success: true, offerPath: `/angebot/${quote.public_token}` }
         const sent = await sendTemplatedEmail({
           email: quote.lead_email,
+          reviewedRecipients: action.reviewedRecipients,
           subject: message.data.subject,
           text: message.data.body,
           attachments: [{ filename: "BraceLED-Probedruck.jpg", content: Buffer.from(proof.image_data) }],
@@ -184,6 +185,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
       if (delivery?.sent_at) return { success: true }
       const result = await sendTemplatedEmail({
         email: quote.lead_email,
+        reviewedRecipients: action.reviewedRecipients,
         subject: message.data.subject,
         text: message.data.body,
         idempotencyKey: `braceled-order/${quoteId}/${action.kind}`,

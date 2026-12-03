@@ -420,7 +420,7 @@ export async function importForwardedEmail(input: ForwardedEmail) {
         const result = await createQuoteWithHold({
           leadId: lead.id, config, price, source: "n8n_email", externalRef,
           notes: input.subject ? `Weitergeleitete Anfrage · ${input.subject}` : "Weitergeleitete Anfrage",
-          sendCustomerEmail: false, skipNotifications: true,
+          skipNotifications: true,
         })
         quoteId = result.quoteId
         quote = quoteId ? await getQuoteByIdInternal(quoteId) : null

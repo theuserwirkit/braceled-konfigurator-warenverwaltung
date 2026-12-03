@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Loader2 } from "lucide-react"
 import { updateEmailTemplate } from "@/lib/actions/email-templates"
 import type { EmailTemplate } from "@/lib/konfigurator/types"
@@ -25,7 +24,6 @@ export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] 
   const selected = templates.find((t) => t.template_key === selectedKey)
   const [subject, setSubject] = useState(selected?.subject || "")
   const [body, setBody] = useState(selected?.body || "")
-  const [sendByDefault, setSendByDefault] = useState(selected?.send_by_default ?? true)
 
   function selectTemplate(key: string) {
     setSelectedKey(key)
@@ -33,7 +31,6 @@ export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] 
     if (t) {
       setSubject(t.subject)
       setBody(t.body)
-      setSendByDefault(t.send_by_default)
     }
     setSuccess(false)
     setError(null)
@@ -47,7 +44,6 @@ export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] 
     const result = await updateEmailTemplate(selectedKey, {
       subject,
       body,
-      send_by_default: sendByDefault,
     })
     if (!result.success) {
       setError(result.error || "Speichern fehlgeschlagen")
@@ -116,7 +112,7 @@ export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] 
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-xs text-muted-foreground">{PLACEHOLDER_HINT}</p>
-            <p className="text-xs text-muted-foreground">Beim Versand werden der Kundenkommentar, falls vorhanden, sowie die gemeinsame Signatur mit Impressum ergänzt.</p>
+            <p className="text-xs text-muted-foreground">Die Vorschau am Auftrag enthält die gemeinsame Signatur mit Impressum. Der Versand erfordert eine Freigabe am Auftrag.</p>
             {error && <p className="text-sm text-destructive">{error}</p>}
             {success && <p className="text-sm text-emerald-600">Gespeichert.</p>}
             <div className="space-y-2">
@@ -126,16 +122,6 @@ export function EmailTemplateEditor({ templates }: { templates: EmailTemplate[] 
             <div className="space-y-2">
               <Label>Text</Label>
               <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={16} className="font-mono text-sm" />
-            </div>
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="send-default"
-                checked={sendByDefault}
-                onCheckedChange={(v) => setSendByDefault(v === true)}
-              />
-              <Label htmlFor="send-default" className="font-normal cursor-pointer">
-                Standardmäßig Mail senden bei diesem Schritt
-              </Label>
             </div>
             <Button onClick={handleSave} disabled={loading}>
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Speichern"}

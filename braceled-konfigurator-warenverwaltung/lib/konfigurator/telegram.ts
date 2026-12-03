@@ -1,7 +1,6 @@
 import "server-only"
 
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
-import { REJECTION_REASONS } from "@/lib/konfigurator/rejection-reasons"
 import type { OfferPaymentMode, QuoteSource } from "@/lib/konfigurator/types"
 import { SOURCE_LABELS } from "@/lib/konfigurator/quote-status"
 
@@ -55,15 +54,7 @@ Admin: ${adminUrl}`
     chat_id: getChatId(),
     text,
     reply_markup: {
-      inline_keyboard: [
-        [{ text: "✅ Angebot an Kunden schicken", callback_data: `approve:${params.quoteId}` }],
-        ...REJECTION_REASONS.map((reason) => [
-          {
-            text: `❌ ${reason.label}`,
-            callback_data: `reject:${params.quoteId}:${reason.id}`,
-          },
-        ]),
-      ],
+      inline_keyboard: [[{ text: "Auftrag öffnen", url: adminUrl }]],
     },
   })
 }

@@ -14,9 +14,9 @@ import { createSevdeskInvoiceFromOrder, downloadSevdeskInvoicePdf, findSevdeskIn
 import { readSevdeskOfferTotals } from "@/lib/konfigurator/sevdesk-offer"
 import { isSevdeskConfigured } from "@/lib/konfigurator/sevdesk"
 import { sendTemplatedEmail } from "@/lib/konfigurator/email"
-import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
+import { orderEmailMessageSchema, type EmailRecipients, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 
-type InvoiceAction = { kind: "prepare" } | { kind: "fetch"; invoiceNumber?: string } | { kind: "send"; revision: string; message: OrderEmailMessage } |
+type InvoiceAction = { kind: "prepare" } | { kind: "fetch"; invoiceNumber?: string } | { kind: "send"; revision: string; message: OrderEmailMessage; reviewedRecipients: EmailRecipients } |
   { kind: "review"; revision: string; reviewed: boolean; acknowledgeDifference: boolean; offerGrossCents: number; invoiceGrossCents: number }
 
 async function prepareStripeInvoice(quoteId: number) {
@@ -100,12 +100,13 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
         if (!attachment?.pdf_data) return { success: false, error: "Rechnungs-PDF fehlt." }
         const result = await sendTemplatedEmail({
           email: quote.lead_email,
+          reviewedRecipients: action.reviewedRecipients,
           subject: message.data.subject,
           text: message.data.body,
           attachments: [{ filename: attachment.pdf_filename, content: Buffer.from(attachment.pdf_data) }],
           idempotencyKey: `braceled-invoice/${quoteId}/${action.revision}`,
         })
-        if (!result.success) return { success: false, error: "Die Rechnung konnte nicht versendet werden. Bitte erneut versuchen." }
+        if (!result.success) return { success: false, error: "Versand fehlgeschlagen. Bitte die Empfänger prüfen und erneut versuchen." }
         await query("UPDATE quote_sevdesk_invoices SET sent_at = NOW() WHERE quote_id = $1 AND revision = $2", [quoteId, action.revision])
         return { success: true, publishedToken: quote.public_token }
       }

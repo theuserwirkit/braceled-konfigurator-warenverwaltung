@@ -5,7 +5,8 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Loader2 } from "lucide-react"
 import { OfferReviewCard, OfferReviewPdfActions } from "@/components/admin/offer-review-card"
-import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { EmailRecipientPreview, QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { stripBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/hooks/use-toast"
@@ -68,7 +69,7 @@ export function EmailOfferDispatchReview({ fingerprint, offer, relatedOffers, ad
       if (action === "preview") {
         if (result.dispatchPreview) {
           setPreview(result.dispatchPreview)
-          setMessage({ subject: result.dispatchPreview.subject, body: result.dispatchPreview.body })
+          setMessage({ subject: result.dispatchPreview.subject, body: stripBraceledEmailFooter(result.dispatchPreview.body) })
         } else {
           setError("Die Mailvorschau konnte nicht geladen werden.")
         }
@@ -137,7 +138,7 @@ export function EmailOfferDispatchReview({ fingerprint, offer, relatedOffers, ad
       ) : currentPreview ? (
         <section aria-label="Vorschau der Angebotsmail" className="min-w-0 space-y-3">
           <h3 className="text-sm font-semibold">Vorschau der Angebotsmail</h3>
-          <p className="break-words text-sm">An: <strong>{currentPreview.recipient}</strong></p>
+          <EmailRecipientPreview recipients={{ to: currentPreview.recipient, cc: currentPreview.cc }} />
           {currentPreview.editable
             ? <QuoteEmailEditor value={message} onChange={setMessage} disabled={pending} />
             : <QuoteEmailPreview subject={currentPreview.subject} body={currentPreview.body} />}

@@ -1,6 +1,6 @@
 import "server-only"
 
-import { randomUUID } from "crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { after } from "next/server"
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction, type TxQuery } from "@/lib/db"
@@ -18,17 +18,9 @@ import {
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { getLeadById } from "@/lib/actions/leads-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
-import {
-  sendCustomerAcceptedEmail,
-  sendCustomerApprovedEmail,
-  sendCustomerCancelledEmail,
-  sendCustomerPaidEmail,
-  sendCustomerRejectedEmail,
-  sendCustomerSubmittedEmail,
-  sendN8nApprovedOfferEmail,
-  sendTeamOfferAcceptedNotification,
-  sendTeamQuoteNotification,
-} from "@/lib/konfigurator/email"
+import { getEmailRecipients, renderEmailPreview, sendTemplatedEmail } from "@/lib/konfigurator/email"
+import { withBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
+import { formatAblehnungsgrundBlock } from "@/lib/konfigurator/email-template-render"
 import {
   sendOfferAcceptedTelegramNotification,
   sendQuoteTelegramNotification,
@@ -225,40 +217,19 @@ async function notifyTeamAboutQuote(
   price: { gesamt_netto: number; gesamt_brutto: number },
   source: QuoteSource = "konfigurator",
 ) {
-  const adminUrl = `${getAppBaseUrl()}/warenverwaltung/auftraege/${quoteId}`
-  const notificationTasks: Array<{ name: string; task: Promise<unknown> }> = [
-    {
-      name: "team-email",
-      task: sendTeamQuoteNotification({
-        quoteId,
-        email,
-        configSummary: configSummary(config),
-        totalNetto: price.gesamt_netto,
-        totalBrutto: price.gesamt_brutto,
-        adminUrl,
-      }),
-    },
-  ]
-  if (isTelegramConfigured()) {
-    notificationTasks.push({
-      name: "telegram",
-      task: sendQuoteTelegramNotification({
-        quoteId,
-        email,
-        summary: configSummary(config),
-        totalNetto: price.gesamt_netto,
-        totalBrutto: price.gesamt_brutto,
-        source,
-      }),
+  if (!isTelegramConfigured()) return
+  try {
+    await sendQuoteTelegramNotification({
+      quoteId,
+      email,
+      summary: configSummary(config),
+      totalNetto: price.gesamt_netto,
+      totalBrutto: price.gesamt_brutto,
+      source,
     })
+  } catch (error) {
+    console.error("Quote Telegram notification failed:", error)
   }
-
-  const settled = await Promise.allSettled(notificationTasks.map((entry) => entry.task))
-  settled.forEach((result, index) => {
-    if (result.status === "rejected") {
-      console.error(`Quote notification ${notificationTasks[index].name} failed:`, result.reason)
-    }
-  })
 }
 
 async function scheduleConfiguratorDraft(quoteId: number, version: number) {
@@ -279,7 +250,6 @@ export async function createQuoteWithHold(input: {
   source: QuoteSource
   externalRef?: string
   notes?: string
-  sendCustomerEmail?: boolean
   skipNotifications?: boolean
   manualSubmission?: { id: string; paymentMode: OfferPaymentMode }
 }): Promise<{ success: boolean; error?: string; quoteId?: number; publicToken?: string }> {
@@ -325,34 +295,11 @@ export async function createQuoteWithHold(input: {
   revalidateBookingPaths()
   if (input.source === "konfigurator") await scheduleConfiguratorDraft(quoteId, 1)
 
-  const notificationTasks: Array<{ name: string; task: Promise<unknown> }> = []
-
-  if (input.sendCustomerEmail && lead) {
-    const offerUrl = `${getAppBaseUrl()}/angebot/${publicToken}`
-    notificationTasks.push({
-      name: "customer-submitted-email",
-      task: sendCustomerSubmittedEmail({ email: lead.email, quoteId, offerUrl }),
-    })
-  }
-
   if (lead && !input.skipNotifications) {
-    const priceNotify = {
-      gesamt_netto: Number((input.price as { gesamt_netto?: number }).gesamt_netto) || 0,
-      gesamt_brutto: Number((input.price as { gesamt_brutto?: number }).gesamt_brutto) || 0,
-    }
-    notificationTasks.push({
-      name: "team-notifications",
-      task: notifyTeamAboutQuote(quoteId, lead.email, config, priceNotify, input.source),
-    })
-  }
-
-  if (notificationTasks.length > 0) {
-    const settled = await Promise.allSettled(notificationTasks.map((entry) => entry.task))
-    settled.forEach((result, index) => {
-      if (result.status === "rejected") {
-        console.error(`Quote notification ${notificationTasks[index].name} failed:`, result.reason)
-      }
-    })
+    await notifyTeamAboutQuote(quoteId, lead.email, config, {
+      gesamt_netto: input.price.gueltig ? input.price.gesamt_netto : 0,
+      gesamt_brutto: input.price.gueltig ? input.price.gesamt_brutto : 0,
+    }, input.source)
   }
 
   revalidatePath("/warenverwaltung/auftraege")
@@ -403,7 +350,6 @@ export async function createExternalQuoteRequest(
     source: "n8n_email",
     externalRef: input.external_ref,
     notes: input.notes,
-    sendCustomerEmail: false,
     skipNotifications: input.skip_notifications ?? false,
   })
 }
@@ -543,42 +489,45 @@ export async function updateQuoteByPublicToken(input: {
   }
 }
 
-export async function sendApprovalCustomerEmail(params: {
-  quoteId: number
-  email: string
-  quote: QuoteRequest
-  paymentMode: OfferPaymentMode
-  idempotencyKey?: string
-  message?: OrderEmailMessage
-}) {
-  const pdf = await getQuoteOfferPdfForEmail(params.quoteId)
-  if (params.idempotencyKey && !pdf) {
-    return { success: false, error: "Angebots-PDF fehlt" }
-  }
-  return sendCustomerApprovedEmail({
-    email: params.email,
-    quote: params.quote,
-    paymentMode: params.paymentMode,
-    attachments: pdf ? [{ filename: pdf.filename, content: pdf.data }] : undefined,
-    idempotencyKey: params.idempotencyKey,
-    message: params.message,
-  })
+export async function prepareApprovalMail(quote: QuoteRequest, paymentMode: OfferPaymentMode, expiresAt: string) {
+  if (!quote.lead_email || quote.archived_at || quote.status !== "submitted") return null
+  const email = quote.lead_email
+  const legacy = quote.source === "n8n_email" && !isForwardedEmailReference(quote.external_ref)
+  const [recipients, message, pdf] = await Promise.all([
+    getEmailRecipients(email),
+    legacy
+      ? (quote.notes?.trim() ? {
+        subject: "Dein Angebot für BraceLED LED-Armbänder",
+        body: withBraceledEmailFooter(quote.notes),
+      } : null)
+      : renderEmailPreview({
+        templateKey: paymentMode === "stripe" ? "quote_approved_stripe" : "quote_approved_manual",
+        quote: { ...quote, status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
+        leadEmail: email,
+      }),
+    legacy ? null : getQuoteOfferPdfForEmail(quote.id),
+  ])
+  if (!message || (!legacy && !pdf)) return null
+  const hash = createHash("sha256").update(JSON.stringify([
+    quote.id, paymentMode, recipients, message, quote.sevdesk_order_id,
+    quote.price_snapshot_json, pdf?.filename,
+  ]))
+  if (pdf) hash.update(pdf.data)
+  return { ...message, recipients, previewId: hash.digest("hex"), pdf }
 }
 
-function scheduleN8nApprovedOfferEmail(params: { quoteId: number; email: string; offerText: string }) {
-  after(async () => {
-    try {
-      const sent = await sendN8nApprovedOfferEmail(params)
-      if (sent.success) {
-        await getDb()`UPDATE quote_requests SET offer_email_sent_at = COALESCE(offer_email_sent_at, NOW()) WHERE id = ${params.quoteId}`
-        revalidatePath("/warenverwaltung/auftraege")
-        revalidatePath(EMAIL_OFFER_INBOX)
-      } else {
-        console.error("n8n offer email failed:", sent.error)
-      }
-    } catch (e) {
-      console.error("n8n offer email failed:", e)
-    }
+function sendApprovalCustomerEmail(
+  draft: NonNullable<Awaited<ReturnType<typeof prepareApprovalMail>>>,
+  message: OrderEmailMessage,
+  idempotencyKey: string,
+) {
+  return sendTemplatedEmail({
+    email: draft.recipients.to,
+    reviewedRecipients: draft.recipients,
+    subject: message.subject,
+    text: message.body,
+    attachments: draft.pdf ? [{ filename: draft.pdf.filename, content: draft.pdf.data }] : undefined,
+    idempotencyKey,
   })
 }
 
@@ -627,13 +576,15 @@ export async function ensureQuoteReservation(
   return validateSaleReservation({ ...quote, booking_id: created.bookingId }, query)
 }
 
-async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, paymentMode: OfferPaymentMode, message?: OrderEmailMessage) {
+async function approveForwardedEmailOffer(
+  quote: QuoteRequest, paymentMode: OfferPaymentMode, expiresAt: string,
+  draft: NonNullable<Awaited<ReturnType<typeof prepareApprovalMail>>>, message: OrderEmailMessage,
+) {
   const orderId = quote.sevdesk_order_id
   if (!orderId || !quote.offer_pdf_filename) {
     return { success: false, error: "Das sevDesk-Angebots-PDF muss vor der Freigabe fertig sein." }
   }
 
-  const expiresAt = computeOfferExpiry().toISOString()
   try {
     const approved = await withInteractiveTransaction(async (query) => {
       const current = await getQuoteByIdInternal(quote.id, query)
@@ -642,6 +593,8 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
       }
       const reservation = await ensureQuoteReservation(quote.id, query)
       if (!reservation.success) return reservation
+      const currentDraft = current && await prepareApprovalMail(current, paymentMode, expiresAt)
+      if (!currentDraft || currentDraft.previewId !== draft.previewId) return { success: false, error: "Die Angebotsmail hat sich geändert. Bitte öffne die Vorschau erneut." }
       const [updated] = await query(`
         UPDATE quote_requests SET status = 'approved', approved_at = NOW(), offer_payment_mode = $2,
           expires_at = $3, reservation_expires_at = NULL, updated_at = NOW()
@@ -654,14 +607,9 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
         JSON.stringify(quote.price_snapshot_json)])
       if (!updated) return { success: false, error: "Status oder Angebots-PDF hat sich geändert." }
 
-      const mail = await sendApprovalCustomerEmail({
-        quoteId: quote.id, email, paymentMode,
-        quote: { ...quote, status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
-        idempotencyKey: `braceled-forwarded-offer/${quote.id}/${orderId}`,
-        message,
-      })
+      const mail = await sendApprovalCustomerEmail(currentDraft, message, `braceled-forwarded-offer/${quote.id}/${orderId}`)
       if (!mail.success) throw new Error("Angebotsmail konnte nicht versendet werden.")
-      await query("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1", [quote.id, message ? JSON.stringify(message) : null])
+      await query("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1", [quote.id, JSON.stringify(message)])
       return { success: true }
     })
     if (!approved.success) return approved
@@ -687,12 +635,12 @@ async function approveForwardedEmailOffer(quote: QuoteRequest, email: string, pa
 
 export async function approveQuoteRequest(
   quoteId: number,
-  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean; offerExpiresAt?: string; message?: OrderEmailMessage },
+  options?: { skipStripe?: boolean; deferCustomerEmail?: boolean; offerExpiresAt?: string; message?: OrderEmailMessage; previewId?: string },
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const quote = await getQuoteByIdInternal(quoteId)
     if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-    if (quote.status !== "submitted") {
+    if (quote.status !== "submitted" || quote.archived_at) {
       return { success: false, error: `Status ${quote.status} kann nicht freigegeben werden` }
     }
     if (quote.manual_offer_delivery && !options?.deferCustomerEmail) {
@@ -707,18 +655,17 @@ export async function approveQuoteRequest(
       if (paymentError) return { success: false, error: paymentError }
     }
 
-    const lead = await getLeadById(quote.lead_id)
-    if (!lead) return { success: false, error: "Lead nicht gefunden" }
-
-    if (quote.source === "n8n_email" && isForwardedEmailReference(quote.external_ref)) {
-      return approveForwardedEmailOffer(quote, lead.email, paymentMode, options?.message)
+    const expiresAt = options?.offerExpiresAt ?? computeOfferExpiry().toISOString()
+    const message = options?.message
+    const draft = options?.deferCustomerEmail ? null : await prepareApprovalMail(quote, paymentMode, expiresAt)
+    if (!options?.deferCustomerEmail && (!message || !draft || options?.previewId !== draft.previewId)) {
+      return { success: false, error: "Bitte die aktuelle Angebotsmail öffnen und den Versand bestätigen." }
     }
 
-    const legacy = quote.source === "n8n_email"
-    const expiresAt = options?.offerExpiresAt ?? computeOfferExpiry().toISOString()
+    const legacy = quote.source === "n8n_email" && !isForwardedEmailReference(quote.external_ref)
 
-    if (!options?.deferCustomerEmail && quote.source === "konfigurator" && (!quote.offer_pdf_filename || !quote.sevdesk_order_id)) {
-      return { success: false, error: "Bitte zuerst das sevdesk-Angebot und das PDF vorbereiten." }
+    if (quote.source === "n8n_email" && isForwardedEmailReference(quote.external_ref) && draft && message) {
+      return approveForwardedEmailOffer(quote, paymentMode, expiresAt, draft, message)
     }
 
     const approved = await withInteractiveTransaction(async (query) => {
@@ -732,27 +679,26 @@ export async function approveQuoteRequest(
       }
       const reservation = await ensureQuoteReservation(quoteId, query)
       if (!reservation.success) return reservation
+      const currentDraft = draft && await prepareApprovalMail(current, paymentMode, expiresAt)
+      if (draft && (!currentDraft || currentDraft.previewId !== draft.previewId)) {
+        return { success: false, error: "Die Angebotsmail hat sich geändert. Bitte öffne die Vorschau erneut." }
+      }
       await query(`
         UPDATE quote_requests SET status = 'approved', approved_at = NOW(), offer_payment_mode = $2,
           accepted_at = NULL, accepted_ip = NULL, expires_at = $3, reservation_expires_at = NULL,
           stripe_checkout_session_id = NULL, stripe_payment_link_url = NULL, updated_at = NOW() WHERE id = $1
       `, [quoteId, legacy ? null : paymentMode, expiresAt])
 
-      if (!legacy && !options?.deferCustomerEmail) {
-        const mail = await sendApprovalCustomerEmail({
-          quoteId, email: lead.email, quote: { ...current, booking_id: reservation.bookingId ?? current.booking_id,
-            status: "approved", offer_payment_mode: paymentMode, expires_at: expiresAt },
-          paymentMode, message: options?.message,
-          idempotencyKey: current.sevdesk_order_id ? `braceled-configurator-offer/${quoteId}/${current.sevdesk_order_id}` : undefined,
-        })
+      if (currentDraft && message) {
+        const version = current.sevdesk_order_id ?? currentDraft.previewId
+        const mail = await sendApprovalCustomerEmail(currentDraft, message, `braceled-configurator-offer/${quoteId}/${version}`)
         if (!mail.success) throw new Error("Die Angebotsmail konnte nicht versendet werden.")
         await query("UPDATE quote_requests SET offer_email_sent_at = NOW(), email_dispatch_message = $2 WHERE id = $1",
-          [quoteId, options?.message ? JSON.stringify(options.message) : null])
+          [quoteId, JSON.stringify(message)])
       }
       return { success: true }
     })
     if (!approved.success) return approved
-    if (legacy && quote.notes) scheduleN8nApprovedOfferEmail({ quoteId, email: lead.email, offerText: quote.notes })
     revalidateBookingPaths()
     revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
     return { success: true }
@@ -769,29 +715,20 @@ function scheduleOfferAcceptedNotifications(params: {
   email: string
   paymentMode: OfferPaymentMode
 }) {
+  if (!isTelegramConfigured()) return
   const { quote, email, paymentMode } = params
   after(async () => {
-    const results = await Promise.allSettled([
-      sendCustomerAcceptedEmail({ email, quote, paymentMode }),
-      sendTeamOfferAcceptedNotification({ quote, email, paymentMode }),
-      isTelegramConfigured()
-        ? sendOfferAcceptedTelegramNotification({
-            quoteId: quote.id,
-            auftragsNr: formatAuftragsNr(quote),
-            email,
-            kunde: [quote.config_json.kontaktName, quote.config_json.kontaktFirma]
-              .filter(Boolean)
-              .join(" · "),
-            totalBrutto: Number((quote.price_snapshot_json as { gesamt_brutto?: number }).gesamt_brutto) || 0,
-            paymentMode,
-          })
-        : Promise.resolve(),
-    ])
-    for (const r of results) {
-      if (r.status === "rejected") console.error("Offer-accepted notification failed:", r.reason)
-      else if (r.value && typeof r.value === "object" && "success" in r.value && !r.value.success) {
-        console.error("Offer-accepted email failed:", r.value.error)
-      }
+    try {
+      await sendOfferAcceptedTelegramNotification({
+        quoteId: quote.id,
+        auftragsNr: formatAuftragsNr(quote),
+        email,
+        kunde: [quote.config_json.kontaktName, quote.config_json.kontaktFirma].filter(Boolean).join(" · "),
+        totalBrutto: Number(quote.price_snapshot_json.gesamt_brutto) || 0,
+        paymentMode,
+      })
+    } catch (error) {
+      console.error("Offer-accepted Telegram notification failed:", error)
     }
   })
 }
@@ -987,10 +924,13 @@ export async function getCheckoutUrlForQuote(
 }
 
 async function closeQuoteAndReleaseHold(
-  id: number, status: "rejected" | "cancelled", reason: string, expected: string[],
+  id: number, status: "rejected" | "cancelled", reason: string, expected: string[], previewId?: string,
 ) {
   const before = await getQuoteByIdInternal(id)
   if (!before || before.archived_at || before.payment_received_at || !expected.includes(before.status)) return false
+  if (previewId && (await prepareQuoteClosureMail(before, status, reason))?.previewId !== previewId) {
+    throw new QuoteClosureMailError("Die Mailvorschau hat sich geändert. Bitte öffne sie erneut.")
+  }
   if (before.stripe_checkout_session_id && !(await closeStripeCheckoutSession(before.stripe_checkout_session_id))) return false
   const closed = await withInteractiveTransaction(async (query) => {
     const quote = await getQuoteByIdInternal(id, query)
@@ -1003,6 +943,22 @@ async function closeQuoteAndReleaseHold(
         updated_at = NOW() WHERE id = $1
     `, [id, status, reason])
     await releaseQuoteBooking(quote.booking_id, query)
+    if (previewId) {
+      const draft = await prepareQuoteClosureMail(quote, status, reason)
+      if (draft?.previewId !== previewId) {
+        throw new QuoteClosureMailError("Die Mailvorschau hat sich geändert. Bitte öffne sie erneut.")
+      }
+      const result = await sendTemplatedEmail({
+        email: draft.recipients.to,
+        reviewedRecipients: draft.recipients,
+        subject: draft.subject,
+        text: draft.body,
+        idempotencyKey: `braceled-quote-closure/${id}/${status}/${previewId}`,
+      })
+      if (!result.success) {
+        throw new QuoteClosureMailError("Der Mailversand konnte nicht bestätigt werden. Bitte prüfe den Versand und versuche es erneut.")
+      }
+    }
     return true
   })
   if (closed) revalidateBookingPaths()
@@ -1020,87 +976,48 @@ export async function recordStaffOfferDecline(quoteId: number, reason: string) {
   }
 }
 
-export async function rejectQuoteRequest(
-  quoteId: number,
-  reasonId: RejectionReasonId = "nicht_lieferbar",
-): Promise<{ success: boolean; error?: string }> {
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
-  if (quote.status !== "submitted") {
-    return { success: false, error: `Status ${quote.status} kann nicht abgelehnt werden` }
-  }
+export const QUOTE_CANCELLABLE_STATUSES = ["submitted", "payment_pending", "approved"]
+export const DEFAULT_QUOTE_CANCEL_REASON = "Manuell storniert"
 
-  const reasonMessage = getRejectionMessage(reasonId)
-  const lead = await getLeadById(quote.lead_id)
-
-  if (!(await closeQuoteAndReleaseHold(quote.id, "rejected", reasonMessage, ["submitted"]))) {
-    return { success: false, error: "Der Auftrag wurde zwischenzeitlich geändert." }
-  }
-
-  if (lead) {
-    try {
-      await sendCustomerRejectedEmail({
-        email: lead.email,
-        quote,
-        reason: reasonMessage,
-      })
-    } catch (e) {
-      console.error("Rejection email failed:", e)
-    }
-  }
-
-  return { success: true }
+export async function prepareQuoteClosureMail(quote: QuoteRequest, status: "rejected" | "cancelled", reason: string) {
+  const email = quote.lead_email
+  const allowed = status === "rejected" ? quote.status === "submitted" : QUOTE_CANCELLABLE_STATUSES.includes(quote.status)
+  if (!email || !allowed || quote.archived_at || quote.payment_received_at) return null
+  const [message, recipients] = await Promise.all([
+    renderEmailPreview({
+      quote: { ...quote, status, rejection_reason: reason },
+      templateKey: status === "rejected" ? "quote_rejected" : "quote_cancelled",
+      leadEmail: email,
+      extraVars: { ablehnungsgrund: formatAblehnungsgrundBlock(reason) },
+    }),
+    getEmailRecipients(email),
+  ])
+  if (!message) return null
+  const previewId = createHash("sha256").update(JSON.stringify([quote.id, quote.status, status, reason, recipients, message])).digest("hex")
+  return { ...message, recipients, previewId }
 }
 
-function scheduleCancelledCustomerEmail(params: {
-  email: string
-  quote: QuoteRequest
-  reason?: string
-}) {
-  after(async () => {
-    try {
-      const mailResult = await sendCustomerCancelledEmail(params)
-      if (!mailResult.success) {
-        console.error("Cancellation email failed:", mailResult.error)
-      }
-    } catch (e) {
-      console.error("Cancellation email failed:", e)
+class QuoteClosureMailError extends Error {}
+
+async function closeQuote(quoteId: number, status: "rejected" | "cancelled", reason: string, expected: string[], previewId?: string) {
+  try {
+    if (!(await closeQuoteAndReleaseHold(quoteId, status, reason, expected, previewId))) {
+      return { success: false, error: "Der Auftrag ist geschlossen, wurde geändert oder befindet sich in einem Zahlungsvorgang." }
     }
-  })
+    revalidatePath("/warenverwaltung/auftraege")
+    revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
+    return { success: true }
+  } catch (error) {
+    return { success: false, error: error instanceof QuoteClosureMailError ? error.message : toSafeErrorMessage(error, "closeQuote") }
+  }
 }
 
-export async function cancelQuoteRequest(
-  quoteId: number,
-  reason?: string,
-): Promise<{ success: boolean; error?: string }> {
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
+export function rejectQuoteRequest(quoteId: number, reasonId: RejectionReasonId = "nicht_lieferbar", previewId?: string) {
+  return closeQuote(quoteId, "rejected", getRejectionMessage(reasonId), ["submitted"], previewId)
+}
 
-  if (quote.payment_received_at) {
-    return { success: false, error: "Für diesen Auftrag ist bereits ein Zahlungseingang erfasst." }
-  }
-  const cancellable = ["submitted", "payment_pending", "approved"]
-  if (!cancellable.includes(quote.status)) {
-    return { success: false, error: `Status ${quote.status} kann nicht storniert werden` }
-  }
-
-  const cancelReason = reason || "Manuell storniert"
-  const lead = await getLeadById(quote.lead_id)
-
-  if (!(await closeQuoteAndReleaseHold(quoteId, "cancelled", cancelReason, cancellable))) {
-    return { success: false, error: "Der Auftrag wurde zwischenzeitlich geändert." }
-  }
-
-  if (lead) {
-    scheduleCancelledCustomerEmail({
-      email: lead.email,
-      quote: { ...quote, status: "cancelled", rejection_reason: cancelReason },
-      reason: cancelReason,
-    })
-  }
-
-  revalidatePath("/warenverwaltung/auftraege")
-  return { success: true }
+export function cancelQuoteRequest(quoteId: number, reason = DEFAULT_QUOTE_CANCEL_REASON, previewId?: string) {
+  return closeQuote(quoteId, "cancelled", reason, QUOTE_CANCELLABLE_STATUSES, previewId)
 }
 
 /** Zahlungsbeleg und Lager buchen in eigenen Transaktionen. */
@@ -1207,8 +1124,6 @@ export async function finalizeQuoteAsPaid(
   options: {
     paymentMethod: PaymentMethod
     paymentNote?: string
-    sendMail?: boolean
-    message?: OrderEmailMessage
     allowMissingSaleStock?: boolean
     requireReviewedInvoice?: boolean
   },
@@ -1282,61 +1197,18 @@ export async function finalizeQuoteAsPaid(
       WHERE id = $1
     `, [quoteId, options.paymentMethod, options.paymentNote?.trim() || null, stockPending ? null : "angenommen", paidByTransferAfterLinkRelease])
 
-    if (stockPending) return { success: true, lead, fulfillmentEventId: undefined, stockPending } as const
+    if (stockPending) return { success: true } as const
 
-    const insertedEvent = await query(`
+    await query(`
       INSERT INTO quote_fulfillment_events (
         quote_id, from_status, to_status, comment, mail_sent, mail_subject, created_by
       ) VALUES ($1, NULL, 'angenommen', 'Zahlung eingegangen', false, NULL, $2)
-      RETURNING id
     `, [quoteId, options.paymentMethod === "stripe" ? "stripe" : "admin"])
-    return { success: true, lead, fulfillmentEventId: insertedEvent[0]?.id as number | undefined, stockPending } as const
+    return { success: true } as const
   })
 
-  if (!("lead" in settlement)) return settlement
-  const { lead, fulfillmentEventId, stockPending } = settlement
+  if (!settlement.success || "alreadyProcessed" in settlement) return settlement
   revalidateBookingPaths()
-
-  const sql = getDb()
-  const shouldSendMail = options.sendMail ?? true
-  let mailSent = false
-
-  if (shouldSendMail && lead) {
-    try {
-      const paidQuote = await getQuoteByIdInternal(quoteId)
-      if (!paidQuote) return { success: true }
-      const pdf = await getQuoteOfferPdfForEmail(quoteId)
-      const mailResult = await sendCustomerPaidEmail({
-        email: lead.email,
-        quote: paidQuote,
-        paymentNote: options.paymentNote,
-        message: options.message,
-        stockPending,
-        attachments: pdf ? [{ filename: pdf.filename, content: pdf.data }] : undefined,
-      })
-      mailSent = mailResult.success
-      if (!mailResult.success) {
-        console.error("Paid email failed:", mailResult.error)
-      }
-    } catch (e) {
-      console.error("Paid email failed:", e)
-    }
-  }
-
-  if (mailSent) {
-    await sql`
-      INSERT INTO quote_order_operations (quote_id, payment_mail_sent_at) VALUES (${quoteId}, NOW())
-      ON CONFLICT (quote_id) DO UPDATE SET payment_mail_sent_at = COALESCE(quote_order_operations.payment_mail_sent_at, NOW())
-    `
-  }
-  if (mailSent && fulfillmentEventId) {
-    await sql`
-      UPDATE quote_fulfillment_events SET
-        mail_sent = true,
-        mail_subject = ${options.message?.subject ?? "Zahlung eingegangen"}
-      WHERE id = ${fulfillmentEventId}
-    `
-  }
 
   revalidatePath("/warenverwaltung/auftraege")
   revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)

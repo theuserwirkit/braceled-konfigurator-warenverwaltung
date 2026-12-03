@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server"
 import { unauthorizedResponse, verifyApiKeyApprove } from "@/lib/api-auth"
-import { approveQuoteRequest, getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 
 export const dynamic = "force-dynamic"
 
@@ -21,16 +21,9 @@ export async function POST(
     return Response.json({ error: "Anfrage nicht gefunden" }, { status: 404 })
   }
 
-  const result = await approveQuoteRequest(quoteId)
-  if (!result.success) {
-    return Response.json(result, { status: 422 })
-  }
-
-  const updated = await getQuoteByIdInternal(quoteId)
   return Response.json({
-    success: true,
-    quoteId,
-    status: updated?.status,
-    booking_id: updated?.booking_id,
-  })
+    success: false,
+    error: "Bitte die Angebotsmail am Auftrag prüfen und den Versand bestätigen.",
+    reviewPath: `/warenverwaltung/auftraege/${quoteId}`,
+  }, { status: 409 })
 }

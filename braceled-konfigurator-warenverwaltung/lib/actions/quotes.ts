@@ -11,11 +11,10 @@ import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { isLogoAvailableForNewQuote } from "@/lib/konfigurator/logo-storage"
 import { showStationProblem } from "@/lib/konfigurator/show-design"
 import { requiredStationCount, warehouseStationMode } from "@/lib/konfigurator/warehouse-material"
-import { renderEmailPreview } from "@/lib/konfigurator/email"
+import { getEmailRecipients } from "@/lib/konfigurator/email"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
-import type { PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus, FulfillmentStatus } from "@/lib/konfigurator/types"
-import { formatAblehnungsgrundBlock } from "@/lib/konfigurator/email-template-render"
-import { type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
+import type { OfferPaymentMode, PaymentMethod, QuoteConfig, QuoteRequest, QuoteSource, QuoteStatus, FulfillmentStatus } from "@/lib/konfigurator/types"
+import { getRejectionMessage, getRejectionReasonById, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
 import { isAuthenticated, requireRole } from "@/lib/auth"
 import {
   approveQuoteRequest,
@@ -28,6 +27,10 @@ import {
   getQuoteByTokenInternal,
   mapQuoteRow,
   rejectQuoteRequest,
+  prepareApprovalMail,
+  prepareQuoteClosureMail,
+  QUOTE_CANCELLABLE_STATUSES,
+  DEFAULT_QUOTE_CANCEL_REASON,
   type ExternalQuoteInput,
 } from "@/lib/quotes-internal"
 import {
@@ -37,7 +40,6 @@ import {
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { computeOfferExpiry } from "@/lib/konfigurator/angebot-annahme"
 import type { QuoteInvoiceStatus } from "@/lib/konfigurator/quote-status"
-import { formatDate } from "@/lib/utils/date"
 
 export type { ExternalQuoteInput }
 
@@ -146,7 +148,6 @@ export async function submitQuoteRequest(
     config,
     price,
     source: "konfigurator",
-    sendCustomerEmail: true,
   })
 
   return {
@@ -333,38 +334,68 @@ export async function getQuoteRequestStats(options?: {
   return stats
 }
 
-export async function adminApproveQuote(quoteId: number, options?: { skipStripe?: boolean; message?: OrderEmailMessage }) {
+type QuoteClosure = { kind: "reject"; reasonId: RejectionReasonId } | { kind: "cancel" }
+const MAIL_PREVIEW_ID = /^[a-f0-9]{64}$/
+
+export async function previewQuoteApprovalEmail(quoteId: number, paymentMode: OfferPaymentMode) {
   await requireRole(["ADMIN"])
-  const message = options?.message === undefined ? undefined : orderEmailMessageSchema.safeParse(options.message)
-  if (message && !message.success) return { success: false, error: "Betreff oder Mailtext sind ungültig." }
-  return approveQuoteRequest(quoteId, { skipStripe: options?.skipStripe, message: message?.data })
+  if (!["manual", "stripe"].includes(paymentMode)) return null
+  const quote = await getQuoteByIdInternal(quoteId)
+  if (!quote) return null
+  const draft = await prepareApprovalMail(quote, paymentMode, computeOfferExpiry().toISOString())
+  if (!draft) return null
+  const { pdf, ...preview } = draft
+  return { ...preview, attachment: pdf?.filename }
 }
 
-export async function adminRejectQuote(quoteId: number, reasonId: RejectionReasonId) {
+export async function adminApproveQuote(quoteId: number, options?: { skipStripe?: boolean; message?: OrderEmailMessage; previewId?: string }) {
   await requireRole(["ADMIN"])
-  return rejectQuoteRequest(quoteId, reasonId)
+  const message = orderEmailMessageSchema.safeParse(options?.message)
+  if (!message.success || typeof options?.previewId !== "string" || !MAIL_PREVIEW_ID.test(options.previewId)) {
+    return { success: false, error: "Bitte die aktuelle Angebotsmail prüfen und den Versand bestätigen." }
+  }
+  return approveQuoteRequest(quoteId, { skipStripe: options.skipStripe, message: message.data, previewId: options.previewId })
 }
 
-export async function adminCancelQuote(quoteId: number, reason?: string) {
+export async function previewQuoteClosureEmail(quoteId: number, action: QuoteClosure) {
   await requireRole(["ADMIN"])
-  return cancelQuoteRequest(quoteId, reason)
+  const quote = await getQuoteByIdInternal(quoteId)
+  if (!quote) return null
+  if (action.kind === "cancel") return prepareQuoteClosureMail(quote, "cancelled", DEFAULT_QUOTE_CANCEL_REASON)
+  if (action.kind !== "reject" || !getRejectionReasonById(action.reasonId)) return null
+  return prepareQuoteClosureMail(quote, "rejected", getRejectionMessage(action.reasonId))
+}
+
+export async function adminCloseQuote(quoteId: number, action: QuoteClosure, confirmation?: { previewId: string }) {
+  await requireRole(["ADMIN"])
+  const previewId = confirmation?.previewId
+  if (confirmation !== undefined && (typeof previewId !== "string" || !MAIL_PREVIEW_ID.test(previewId))) {
+    return { success: false, error: "Bitte die Mailvorschau öffnen und den Versand bestätigen." }
+  }
+  if (action.kind === "cancel") return cancelQuoteRequest(quoteId, DEFAULT_QUOTE_CANCEL_REASON, previewId)
+  if (action.kind !== "reject" || !getRejectionReasonById(action.reasonId)) {
+    return { success: false, error: "Ungültiger Ablehnungsgrund." }
+  }
+  return rejectQuoteRequest(quoteId, action.reasonId, previewId)
+}
+
+export async function previewOrderMailRecipients(quoteId: number) {
+  await requireRole(["ADMIN"])
+  const quote = await getQuoteByIdInternal(quoteId)
+  return quote?.lead_email && !quote.archived_at ? getEmailRecipients(quote.lead_email) : null
 }
 
 export async function adminMarkQuotePaid(
   quoteId: number,
-  input?: { paymentMethod?: PaymentMethod; paymentNote?: string; sendMail?: boolean; message?: OrderEmailMessage; allowMissingSaleStock?: boolean },
+  input?: { paymentMethod?: PaymentMethod; paymentNote?: string; allowMissingSaleStock?: boolean },
 ) {
   await requireRole(["ADMIN"])
-  const message = input?.message === undefined ? undefined : orderEmailMessageSchema.safeParse(input.message)
-  if (message && !message.success) return { success: false, error: "Betreff oder Mailtext sind ungültig." }
   if (input?.paymentMethod && !["manual", "bank_transfer"].includes(input.paymentMethod)) {
     return { success: false, error: "Ungültige Zahlungsart." }
   }
   return finalizeQuoteAsPaid(quoteId, {
     paymentMethod: input?.paymentMethod || "bank_transfer",
     paymentNote: input?.paymentNote,
-    sendMail: input?.sendMail,
-    message: message?.data,
     allowMissingSaleStock: input?.allowMissingSaleStock === true,
     requireReviewedInvoice: true,
   })
@@ -380,7 +411,7 @@ export async function adminRetryStripeWarehouse(quoteId: number) {
   return retryStripeWarehouse(quoteId)
 }
 
-/** Soft-Archive: aus Liste ausblenden. Bei stornierbaren Status zusätzlich Hold freigeben + Storno-Mail. */
+/** Aktive Aufträge archivieren und ihre Reservierung freigeben. */
 export async function archiveQuote(
   quoteId: number,
 ): Promise<{ success: boolean; error?: string }> {
@@ -389,8 +420,7 @@ export async function archiveQuote(
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) return { success: false, error: "Auftrag nicht gefunden" }
 
-  const cancellable = ["submitted", "payment_pending", "approved"]
-  if (cancellable.includes(quote.status)) {
+  if (QUOTE_CANCELLABLE_STATUSES.includes(quote.status)) {
     const cancelled = await cancelQuoteRequest(quoteId, "Archiviert")
     if (!cancelled.success) return cancelled
   }
@@ -423,31 +453,4 @@ export async function unarchiveQuote(
   revalidatePath("/warenverwaltung/auftraege")
   revalidatePath(`/warenverwaltung/auftraege/${quoteId}`)
   return { success: true }
-}
-
-export async function previewQuoteEmail(
-  quoteId: number,
-  templateKey: string,
-  extra?: { reason?: string; paymentNote?: string },
-) {
-  await requireRole(["ADMIN"])
-  const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote) return null
-  const lead = await getLeadById(quote.lead_id)
-  if (!lead) return null
-
-  return renderEmailPreview({
-    templateKey,
-    quote,
-    leadEmail: lead.email,
-    extraVars: {
-      ablehnungsgrund: formatAblehnungsgrundBlock(extra?.reason),
-      zahlungsnotiz: extra?.paymentNote?.trim()
-        ? `Hinweis: ${extra.paymentNote.trim()}\n\n`
-        : "",
-      ...(templateKey.startsWith("quote_approved_") && quote.status === "submitted"
-        ? { gueltig_bis: formatDate(computeOfferExpiry()) }
-        : {}),
-    },
-  })
 }

@@ -35,7 +35,6 @@ export type EmailTemplate = {
   category: string
   subject: string
   body: string
-  send_by_default: boolean
   updated_at: string
 }
 

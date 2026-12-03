@@ -4,8 +4,7 @@ import {
   answerCallbackQuery,
   editMessageAfterAction,
 } from "@/lib/konfigurator/telegram"
-import { approveQuoteRequest, getQuoteByIdInternal, rejectQuoteRequest } from "@/lib/quotes-internal"
-import { getRejectionReasonById, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
+import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -52,43 +51,18 @@ export async function POST(request: NextRequest) {
   const quoteId = Number(parts[1])
 
   try {
-    if (!Number.isFinite(quoteId)) {
+    if (!Number.isSafeInteger(quoteId) || quoteId <= 0) {
       await answerCallbackQuery(callback.id, "Ungültige Anfrage")
       return Response.json({ ok: true })
     }
 
-    if (action === "approve") {
-      const quote = await getQuoteByIdInternal(quoteId)
-      const result = await approveQuoteRequest(quoteId)
-      const successMsg =
-        quote?.source === "n8n_email"
-          ? `✅ Auftrag #${quoteId}: Angebot versendet`
-          : `✅ Auftrag #${quoteId}: Angebot versendet – wartet auf Annahme durch den Kunden`
-      const msg = result.success ? successMsg : `❌ Versand fehlgeschlagen: ${result.error}`
-      await answerCallbackQuery(callback.id, result.success ? "Angebot versendet" : "Fehler")
+    if (action === "approve" || action === "reject") {
+      const reviewUrl = `${getAppBaseUrl()}/warenverwaltung/auftraege/${quoteId}`
+      await answerCallbackQuery(callback.id, "Bitte den Auftrag in der Warenverwaltung öffnen")
       await editMessageAfterAction(
         callback.message.chat.id,
         callback.message.message_id,
-        `${callback.message.text || ""}\n\n${msg}`,
-      )
-    } else if (action === "reject") {
-      const reasonId = parts[2] as RejectionReasonId | undefined
-      const reason = reasonId ? getRejectionReasonById(reasonId) : undefined
-
-      if (!reason) {
-        await answerCallbackQuery(callback.id, "Ungültiger Ablehnungsgrund")
-        return Response.json({ ok: true })
-      }
-
-      const result = await rejectQuoteRequest(quoteId, reason.id)
-      const msg = result.success
-        ? `❌ Auftrag #${quoteId} abgelehnt (${reason.label})`
-        : `Fehler: ${result.error}`
-      await answerCallbackQuery(callback.id, result.success ? reason.label : "Fehler")
-      await editMessageAfterAction(
-        callback.message.chat.id,
-        callback.message.message_id,
-        `${callback.message.text || ""}\n\n${msg}`,
+        `${callback.message.text || ""}\n\nAuftrag öffnen und Entscheidung prüfen:\n${reviewUrl}`,
       )
     } else {
       await answerCallbackQuery(callback.id, "Unbekannte Aktion")

@@ -7,7 +7,8 @@ import { FileText, Info, Loader2, TriangleAlert } from "lucide-react"
 import { OfferPreparationProgress } from "@/components/admin/offer-preparation-progress"
 import { EmailOfferDispatchReview } from "@/components/admin/email-offer-dispatch-review"
 import { OfferReviewCard, OfferReviewPdfActions } from "@/components/admin/offer-review-card"
-import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { EmailRecipientPreview, QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { stripBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
 import { EmailOfferDraftDialog } from "@/components/admin/email-offer-draft-dialog"
 import { useEmailOfferReviewStatus } from "@/components/admin/email-offer-review-status"
@@ -112,7 +113,10 @@ export function ManualOfferReview({ quoteId, status, orderNumber, sevdeskOrderId
         return
       }
       if (nextAction === "preview") {
-        if (result.preview) setPreview(result.preview)
+        if (result.preview) {
+          const preview = result.preview
+          setPreview(preview.editable === false ? preview : { ...preview, body: stripBraceledEmailFooter(preview.body) })
+        }
         else setError("Die Mailvorschau konnte nicht geladen werden.")
         return
       }
@@ -251,7 +255,7 @@ export function ManualOfferReview({ quoteId, status, orderNumber, sevdeskOrderId
         {draftReady && reviewed && preview && (
           <section aria-label="Vorschau der Angebotsmail" className="min-w-0 space-y-3">
             <h3 className="text-sm font-semibold">Vorschau der Angebotsmail</h3>
-            <p className="break-words text-sm">An: <strong>{preview.recipient}</strong></p>
+            <EmailRecipientPreview recipients={{ to: preview.recipient, cc: preview.cc }} />
             {preview.editable === false ? <QuoteEmailPreview subject={preview.subject} body={preview.body} /> : (
               <QuoteEmailEditor value={preview} disabled={pending} onChange={(message) => setPreview({ ...preview, ...message })} />
             )}

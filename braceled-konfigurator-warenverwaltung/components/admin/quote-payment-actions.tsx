@@ -1,18 +1,15 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Loader2 } from "lucide-react"
-import { adminMarkQuotePaid, previewQuoteEmail } from "@/lib/actions/quotes"
+import { adminMarkQuotePaid } from "@/lib/actions/quotes"
 import type { PaymentMethod, QuoteStatus } from "@/lib/konfigurator/types"
-import { pendingStockPaymentMessage, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
 import Link from "next/link"
 
 const PAYMENT_METHOD_LABELS: Record<Exclude<PaymentMethod, "stripe">, string> = {
@@ -25,13 +22,11 @@ export function QuotePaymentActions({
   status,
   stripePaymentLinkUrl,
   embedded = false,
-  recordOnly = false,
 }: {
   quoteId: number
   status: QuoteStatus
   stripePaymentLinkUrl?: string | null
   embedded?: boolean
-  recordOnly?: boolean
 }) {
   const router = useRouter()
   const [loading, setLoading] = useState(false)
@@ -39,20 +34,6 @@ export function QuotePaymentActions({
   const [stockUnavailable, setStockUnavailable] = useState(false)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("bank_transfer")
   const [paymentNote, setPaymentNote] = useState("")
-  const [sendMail, setSendMail] = useState(!recordOnly)
-  const [preview, setPreview] = useState<{ subject: string; body: string } | null>(null)
-  const [edit, setEdit] = useState<OrderEmailMessage | null>(null)
-  const message = edit ?? (stockUnavailable ? pendingStockPaymentMessage(paymentNote) : preview)
-  const canSend = !sendMail || Boolean(message?.subject.trim() && message.body.trim())
-
-  const loadPreview = useCallback(async () => {
-    const result = await previewQuoteEmail(quoteId, "quote_paid", { paymentNote })
-    setPreview(result)
-  }, [quoteId, paymentNote])
-
-  useEffect(() => {
-    if (!recordOnly) void loadPreview()
-  }, [loadPreview, recordOnly])
 
   if (!["payment_pending", "approved"].includes(status)) return null
 
@@ -63,8 +44,6 @@ export function QuotePaymentActions({
       const result = await adminMarkQuotePaid(quoteId, {
         paymentMethod,
         paymentNote,
-        sendMail,
-        message: sendMail ? message ?? undefined : undefined,
         allowMissingSaleStock,
       })
       if (!result.success) {
@@ -99,8 +78,7 @@ export function QuotePaymentActions({
             {stripePaymentLinkUrl}
           </a>
           <p className="mt-2 text-muted-foreground">
-            Nach Stripe-Zahlung erfolgt die Bestätigung automatisch. Alternativ können Sie die
-            Zahlung manuell bestätigen.
+            Stripe-Zahlungen werden im Auftrag erfasst. Eine Kundenmail kannst du anschließend im Auftrag freigeben.
           </p>
         </div>
       )}
@@ -131,7 +109,7 @@ export function QuotePaymentActions({
         </Select>
       </div>
       <div className="space-y-2">
-        <Label htmlFor="payment-note">{recordOnly ? "Interne Notiz (optional)" : "Notiz (optional, wird in die Mailvorlage übernommen)"}</Label>
+        <Label htmlFor="payment-note">Interne Notiz (optional)</Label>
         <Textarea
           id="payment-note"
           value={paymentNote}
@@ -140,33 +118,13 @@ export function QuotePaymentActions({
           rows={2}
         />
       </div>
-      {!recordOnly && <div className="flex items-center gap-2">
-        <Checkbox
-          id="payment-send-mail"
-          checked={sendMail}
-          onCheckedChange={(v) => setSendMail(v === true)}
-        />
-        <Label htmlFor="payment-send-mail" className="cursor-pointer font-normal">
-          Kunden-Mail bei Geldeingang senden
-        </Label>
-      </div>}
-      {sendMail && message && (
-        <div className="space-y-2">
-          <Label>Vorschau Kunden-Mail</Label>
-          <QuoteEmailEditor value={message} onChange={setEdit} disabled={loading} />
-        </div>
-      )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button onClick={() => void handleMarkPaid()} disabled={loading || !canSend}>
+        <Button onClick={() => void handleMarkPaid()} disabled={loading}>
           {loading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
-          ) : sendMail ? (
-            "Geldeingang bestätigen & Mail senden"
-          ) : (
-            recordOnly ? "Geldeingang erfassen" : "Geldeingang bestätigen (ohne Mail)"
-          )}
+          ) : "Geldeingang erfassen"}
         </Button>
-        {stockUnavailable && <Button variant="outline" disabled={loading || !canSend} onClick={() => void handleMarkPaid(true)}>
+        {stockUnavailable && <Button variant="outline" disabled={loading} onClick={() => void handleMarkPaid(true)}>
           Geldeingang trotz fehlender Charge bestätigen
         </Button>}
       </div>

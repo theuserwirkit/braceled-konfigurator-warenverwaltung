@@ -8,7 +8,7 @@ import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal
 import { ensureQuoteReservation, mapQuoteRow } from "@/lib/quotes-internal"
 import { asIsoString } from "@/lib/utils/date"
 import { computeOfferExpiry } from "./angebot-annahme"
-import { renderEmailPreview, sendTemplatedEmail } from "./email"
+import { getEmailRecipients, renderEmailPreview, sendTemplatedEmail } from "./email"
 import { EMAIL_OFFER_INBOX, forwardedEmailReference } from "./email-offer-reference"
 import { getAppBaseUrl } from "./lead-auth"
 import { emailOfferDraftIsStale, getManualOfferConfigurationError } from "./manual-offer"
@@ -24,6 +24,7 @@ export const MAX_DISPATCH_BODY_LENGTH = 20000
 export type DispatchPreview = {
   id: string
   recipient: string
+  cc: string[]
   subject: string
   body: string
   editable: boolean
@@ -161,9 +162,10 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
       recipient,
     )
     if (!message) return { success: false, error: "Die Mailvorlage konnte nicht geladen werden." }
+    const recipients = await getEmailRecipients(recipient)
     const previewAttachments = attachments.map(({ quoteId, filename }) => ({ quoteId, filename }))
     const hash = createHash("sha256").update(JSON.stringify([
-      reference, ids, recipient, message, reserved, previewAttachments,
+      reference, ids, recipients, message, reserved, previewAttachments,
       offers.map(({ orderId, paymentMode }) => ({ orderId, paymentMode })),
     ]))
     if (rows.some(({ offer_pdf_changed_at }) => Boolean(offer_pdf_changed_at))) {
@@ -174,7 +176,7 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
     if (request.kind === "preview") {
       return {
         success: true,
-        dispatchPreview: { id, recipient, ...message, editable: !reserved, attachments: previewAttachments },
+        dispatchPreview: { id, recipient, cc: recipients.cc, ...message, editable: !reserved, attachments: previewAttachments },
       }
     }
 
@@ -239,18 +241,35 @@ async function processDispatch(reference: string, ids: number[], query: TxQuery,
       }
     }
 
-    const result = await sendTemplatedEmail({
-      email: recipient,
-      subject,
-      text: body,
-      attachments,
-      idempotencyKey: key,
+    const delivered = await withInteractiveTransaction(async (write) => {
+      const current = await write(`
+        SELECT qr.id, qr.offer_pdf_filename, qr.offer_pdf_data, l.email AS recipient
+        FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
+        WHERE qr.id = ANY($1::int[]) AND qr.email_dispatch_key = $2 AND qr.status = 'approved'
+          AND qr.archived_at IS NULL AND qr.offer_email_sent_at IS NULL AND qr.expires_at > NOW()
+        ORDER BY qr.id FOR UPDATE OF qr
+      `, [ids, key])
+      if (current.length !== ids.length || current.some((row, index) => {
+        const file = files[index]
+        return !file || String(row.recipient).trim().toLowerCase() !== recipient ||
+          row.offer_pdf_filename !== file.filename || !row.offer_pdf_data || !file.data.equals(row.offer_pdf_data)
+      })) {
+        return { success: false, previewChanged: true, error: "Auftrag, Empfänger oder Angebots-PDF wurden geändert. Bitte neu laden und prüfen." }
+      }
+      const result = await sendTemplatedEmail({
+        email: recipient,
+        reviewedRecipients: recipients,
+        subject,
+        text: body,
+        attachments,
+        idempotencyKey: key,
+      })
+      if (!result.success) return { success: false, error: "Der Versand konnte nicht bestätigt werden. Bitte denselben Versand erneut versuchen." }
+      await write("UPDATE quote_requests SET offer_email_sent_at = NOW(), updated_at = NOW() WHERE id = ANY($1::int[]) AND email_dispatch_key = $2", [ids, key])
+      return { success: true }
     })
-    if (!result.success) return { success: false, error: "Der Versand konnte nicht bestätigt werden. Bitte denselben Versand erneut versuchen." }
-    await sql`
-      UPDATE quote_requests SET offer_email_sent_at = NOW(), updated_at = NOW()
-      WHERE id = ANY(${ids}::int[]) AND email_dispatch_key = ${key}
-    `
+    if (!delivered.success) return delivered
+
   }
 
   const synced = await Promise.allSettled(offers.filter((offer) => !offer.sevdeskSynced).map(async (offer) => {

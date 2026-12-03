@@ -139,8 +139,8 @@ export function QuotesListPanel({
         description: archived
           ? "Auftrag erscheint wieder in der aktiven Liste."
           : willCancel
-            ? "Aus Liste entfernt, Hold freigegeben, Storno-Mail an Kunden."
-            : "Aus Liste entfernt.",
+            ? "Reservierung freigegeben. Ohne Kundenmail archiviert."
+            : "Ohne Kundenmail archiviert.",
       })
       router.refresh()
     })

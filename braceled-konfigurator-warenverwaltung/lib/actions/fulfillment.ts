@@ -3,7 +3,6 @@
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { requireRole } from "@/lib/auth"
-import { getLeadById } from "@/lib/actions/leads-internal"
 import { readRentalReturnProgress } from "@/lib/actions/rental-stock-internal"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { getEmailTemplateByKey } from "@/lib/konfigurator/email-template-store"
@@ -12,7 +11,8 @@ import {
   appendCustomerCommentToEmail,
   renderTemplateText,
 } from "@/lib/konfigurator/email-template-render"
-import { sendFulfillmentStepEmail } from "@/lib/konfigurator/email"
+import { getEmailRecipients, sendTemplatedEmail } from "@/lib/konfigurator/email"
+import { orderEmailMessageSchema, type EmailRecipients } from "@/lib/konfigurator/order-email"
 import { withBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import {
   fulfillmentTemplateKey,
@@ -68,6 +68,7 @@ export async function advanceFulfillmentStep(
     sendMail?: boolean
     mailSubject?: string
     mailBody?: string
+    reviewedRecipients?: EmailRecipients
   },
 ): Promise<{ success: boolean; error?: string; mailSent?: boolean }> {
   try {
@@ -128,41 +129,23 @@ export async function advanceFulfillmentStep(
       const versandDienstleister =
         input.versandDienstleister || quote.versand_dienstleister || null
 
-      const templateKey = fulfillmentTemplateKey(next)
-      const template = input.sendMail === false ? null : await getEmailTemplateByKey(templateKey)
-      const shouldSend = input.sendMail ?? template?.send_by_default ?? false
-
-      const extraVars = {
-        tracking_nr: input.trackingNumber?.trim() || quote.tracking_number || "",
-        versand_dienstleister: versandDienstleister || "",
-      }
-
       let mailSent = false
       let mailSubject: string | null = null
-
-      if (shouldSend && (template || (input.mailSubject?.trim() && input.mailBody?.trim()))) {
-        const lead = await getLeadById(quote.lead_id)
-        if (!lead) return { success: false, error: "Lead nicht gefunden" }
-        const vars = buildQuoteTemplateVars(quote, lead.email, extraVars)
-        const rendered = await sendFulfillmentStepEmail({
-          email: lead.email,
-          quote,
-          templateKey,
-          comment: input.comment,
-          trackingNumber: input.trackingNumber,
-          versandDienstleister: versandDienstleister || undefined,
-          customSubject: input.mailSubject,
-          customBody: input.mailBody,
-        })
-        mailSent = rendered.success
-        mailSubject =
-          input.mailSubject?.trim() ||
-          (template
-            ? template.subject.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? "")
-            : null)
-        if (shouldSend && !mailSent) {
-          console.error("Fulfillment mail failed for quote", quoteId, next)
+      if (input.sendMail === true) {
+        const message = orderEmailMessageSchema.safeParse({ subject: input.mailSubject, body: input.mailBody })
+        if (!message.success || !input.reviewedRecipients || !quote.lead_email) {
+          return { success: false, error: "Bitte die Kundenmail öffnen und den Versand bestätigen." }
         }
+        const sent = await sendTemplatedEmail({
+          email: quote.lead_email,
+          reviewedRecipients: input.reviewedRecipients,
+          subject: message.data.subject,
+          text: message.data.body,
+          idempotencyKey: `braceled-fulfillment/${quoteId}/${next}/${quote.updated_at ?? quote.paid_at ?? "paid"}`,
+        })
+        if (!sent.success) return { success: false, error: "Versand fehlgeschlagen. Bitte die Empfänger prüfen und erneut versuchen." }
+        mailSent = true
+        mailSubject = message.data.subject
       }
 
       const fromStatus = quote.fulfillment_status
@@ -246,14 +229,8 @@ export async function previewFulfillmentEmail(
   return {
     subject: renderTemplateText(template.subject, vars),
     body: withBraceledEmailFooter(appendCustomerCommentToEmail(renderTemplateText(template.body, vars), input?.comment)),
-    sendByDefault: template.send_by_default,
+    recipients: await getEmailRecipients(quote.lead_email),
   }
-}
-
-export async function getFulfillmentTemplateDefaults(toStatus: FulfillmentStatus) {
-  await requireRole(["ADMIN"])
-  const template = await getEmailTemplateByKey(fulfillmentTemplateKey(toStatus))
-  return template ? { sendByDefault: template.send_by_default } : { sendByDefault: false }
 }
 
 export async function getFulfillmentProgress(quoteId: number) {

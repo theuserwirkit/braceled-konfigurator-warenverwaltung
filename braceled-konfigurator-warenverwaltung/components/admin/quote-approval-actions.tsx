@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -8,17 +8,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Loader2 } from "lucide-react"
 import {
   adminApproveQuote,
-  adminCancelQuote,
-  adminRejectQuote,
-  previewQuoteEmail,
+  previewQuoteApprovalEmail,
 } from "@/lib/actions/quotes"
-import { REJECTION_REASONS, getRejectionMessage, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
+import { REJECTION_REASONS, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
 import type { OfferPaymentMode, QuoteSource, QuoteStatus } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import { EmailRecipientPreview } from "@/components/admin/quote-email-preview"
+import { stripBraceledEmailFooter } from "@/lib/konfigurator/email-footer"
 import { QuoteEmailEditor } from "@/components/admin/quote-email-editor"
 import type { OrderEmailMessage } from "@/lib/konfigurator/order-email"
 import { QuoteOfferPdfUpload } from "@/components/admin/quote-offer-pdf-upload"
+import { QuoteClosureDialog } from "@/components/admin/quote-closure-dialog"
 
 export function QuoteApprovalActions({
   quoteId,
@@ -48,12 +48,11 @@ export function QuoteApprovalActions({
   embedded?: boolean
 }) {
   const router = useRouter()
-  const [loading, setLoading] = useState<"approve" | "reject" | "cancel" | null>(null)
+  const [loading, setLoading] = useState<"preview" | "approve" | null>(null)
   const [reasonId, setReasonId] = useState<RejectionReasonId>("nicht_lieferbar")
   const [error, setError] = useState<string | null>(null)
-  const [approvePreview, setApprovePreview] = useState<{ subject: string; body: string } | null>(null)
+  const [approvePreview, setApprovePreview] = useState<Awaited<ReturnType<typeof previewQuoteApprovalEmail>>>(null)
   const [approvalDraft, setApprovalDraft] = useState<OrderEmailMessage | null>(null)
-  const [rejectPreview, setRejectPreview] = useState<{ subject: string; body: string } | null>(null)
 
   const skipStripe = paymentMode === "manual"
   const isLegacyEmail = source === "n8n_email" && !forwardedEmail
@@ -61,42 +60,34 @@ export function QuoteApprovalActions({
   const approvalMessage = approvalDraft ?? approvePreview
   const paymentNeedsPreparation = paymentSettingsPending || (!skipStripe && (!stripeConfigured || !stripeOfferPrepared))
 
-  const loadPreviews = useCallback(async () => {
-    if (status !== "submitted") return
-    const approveKey =
-      isLegacyEmail
-        ? null
-        : skipStripe || !stripeConfigured
-          ? "quote_approved_manual"
-          : "quote_approved_stripe"
-    if (approveKey) {
-      const preview = await previewQuoteEmail(quoteId, approveKey)
-      setApprovePreview(preview)
-    } else {
-      setApprovePreview(null)
+  async function loadApprovalPreview() {
+    setLoading("preview")
+    setError(null)
+    setApprovePreview(null)
+    setApprovalDraft(null)
+    try {
+      const preview = await previewQuoteApprovalEmail(quoteId, paymentMode)
+      if (preview) setApprovePreview({ ...preview, body: stripBraceledEmailFooter(preview.body) })
+      else setError("Für dieses Angebot ist keine Mailvorschau verfügbar.")
+    } catch {
+      setError("Die Mailvorschau konnte nicht geladen werden.")
+    } finally {
+      setLoading(null)
     }
-    const rejected = await previewQuoteEmail(quoteId, "quote_rejected", {
-      reason: getRejectionMessage(reasonId),
-    })
-    setRejectPreview(rejected)
-  }, [quoteId, reasonId, skipStripe, isLegacyEmail, status, stripeConfigured])
-
-  useEffect(() => {
-    void loadPreviews()
-  }, [loadPreviews])
-
-  if (!["submitted", "payment_pending", "approved"].includes(status)) return null
+  }
 
   async function handleApprove() {
+    if (!approvePreview || !approvalMessage) return
     setLoading("approve")
     setError(null)
     try {
       const result = await adminApproveQuote(quoteId, {
-        skipStripe: source === "konfigurator" || forwardedEmail ? skipStripe : undefined,
-        message: !isLegacyEmail ? approvalMessage ?? undefined : undefined,
+        skipStripe,
+        previewId: approvePreview.previewId,
+        message: { subject: approvalMessage.subject, body: approvalMessage.body },
       })
       if (!result.success) {
-        setError(result.error || "Fehler")
+        setError(result.error || "Die Angebotsmail konnte nicht versendet werden.")
         return
       }
       router.refresh()
@@ -107,59 +98,10 @@ export function QuoteApprovalActions({
     }
   }
 
-  async function handleReject() {
-    setLoading("reject")
-    setError(null)
-    try {
-      const result = await adminRejectQuote(quoteId, reasonId)
-      if (!result.success) {
-        setError(result.error || "Fehler")
-        return
-      }
-      router.refresh()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Verbindungsfehler")
-    } finally {
-      setLoading(null)
-    }
+  if (status === "payment_pending" || status === "approved") {
+    return <QuoteClosureDialog quoteId={quoteId} action={{ kind: "cancel" }} />
   }
-
-  async function handleCancel() {
-    setLoading("cancel")
-    setError(null)
-    try {
-      const result = await adminCancelQuote(quoteId)
-      if (!result.success) {
-        setError(result.error || "Fehler")
-        return
-      }
-      router.refresh()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Verbindungsfehler")
-    } finally {
-      setLoading(null)
-    }
-  }
-
-  const approveLabel = "Angebot an Kunden schicken"
-
-  const cancelSection =
-    (status === "payment_pending" || status === "approved") ? (
-      <Card className={embedded ? "border-dashed" : undefined}>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg">Stornierung</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Button variant="destructive" onClick={handleCancel} disabled={loading !== null}>
-            {loading === "cancel" ? <Loader2 className="h-4 w-4 animate-spin" /> : "Stornieren"}
-          </Button>
-        </CardContent>
-      </Card>
-    ) : null
-
-  if (status !== "submitted") {
-    return cancelSection
-  }
+  if (status !== "submitted") return null
 
   const content = (
     <div className="space-y-4">
@@ -204,19 +146,23 @@ export function QuoteApprovalActions({
             />
           )}
 
-          {isLegacyEmail && (
-            <p className="text-sm text-muted-foreground">
-              Der Angebotstext aus den Notizen wird per E-Mail versendet.
-            </p>
-          )}
           {needsImportPdf && (
             <p className="text-sm text-muted-foreground">Das sevDesk-PDF muss vor der Freigabe fertig sein.</p>
           )}
-          {approvalMessage && <QuoteEmailEditor value={approvalMessage} onChange={setApprovalDraft} disabled={loading !== null} />}
-          <Button onClick={handleApprove} disabled={loading !== null || needsImportPdf || paymentNeedsPreparation ||
-            (!isLegacyEmail && (!approvalMessage?.subject.trim() || !approvalMessage.body.trim()))} className="w-full sm:w-auto">
-            {loading === "approve" ? <Loader2 className="h-4 w-4 animate-spin" /> : approveLabel}
+          <Button type="button" onClick={loadApprovalPreview} variant={approvePreview ? "outline" : "default"}
+            disabled={loading !== null || needsImportPdf || paymentNeedsPreparation}>
+            {loading === "preview" ? <Loader2 className="h-4 w-4 animate-spin" /> : approvePreview ? "Vorschau neu laden" : "Mailvorschau öffnen"}
           </Button>
+          {approvePreview && approvalMessage && <div className="space-y-3">
+            <EmailRecipientPreview recipients={approvePreview.recipients} />
+            {approvePreview.attachment && <a href={`/api/admin/quotes/${quoteId}/offer-pdf`} target="_blank"
+              rel="noreferrer" className="block text-sm text-primary underline">{approvePreview.attachment}</a>}
+            <QuoteEmailEditor value={approvalMessage} onChange={setApprovalDraft} disabled={loading !== null} />
+            <Button type="button" onClick={handleApprove} disabled={loading !== null || needsImportPdf || paymentNeedsPreparation ||
+              !approvalMessage.subject.trim() || !approvalMessage.body.trim()}>
+              {loading === "approve" ? <Loader2 className="h-4 w-4 animate-spin" /> : "Angebotsmail freigeben und senden"}
+            </Button>
+          </div>}
         </CardContent>
       </Card>
 
@@ -240,31 +186,11 @@ export function QuoteApprovalActions({
               </SelectContent>
             </Select>
           </div>
-          {rejectPreview && (source === "konfigurator" || forwardedEmail) && (
-            <div className="space-y-2">
-              <Label>Vorschau Ablehnungs-Mail</Label>
-              <QuoteEmailPreview subject={rejectPreview.subject} body={rejectPreview.body} />
-            </div>
-          )}
-          <Button
-            variant="destructive"
-            onClick={handleReject}
-            disabled={loading !== null}
-            className="w-full sm:w-auto"
-          >
-            {loading === "reject" ? <Loader2 className="h-4 w-4 animate-spin" /> : "Ablehnen & Mail senden"}
-          </Button>
+          <QuoteClosureDialog quoteId={quoteId} action={{ kind: "reject", reasonId }} disabled={loading !== null} />
         </CardContent>
       </Card>
     </div>
   )
 
-  if (embedded) return content
-
-  return (
-    <div className="space-y-4">
-      {content}
-      {cancelSection}
-    </div>
-  )
+  return embedded ? content : <div className="space-y-4">{content}</div>
 }

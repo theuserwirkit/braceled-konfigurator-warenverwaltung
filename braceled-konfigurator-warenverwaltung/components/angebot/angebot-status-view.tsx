@@ -156,8 +156,7 @@ export function AngebotStatusView({
           <Card className="border-green-200 bg-green-50">
             <CardContent className="pt-6 flex items-center gap-2 text-green-800">
               <CheckCircle2 className="h-5 w-5 shrink-0" />
-              Vielen Dank – du hast das Angebot angenommen! Eine Bestätigung ist per E-Mail
-              unterwegs.
+              Vielen Dank! Deine Angebotsannahme ist hier im Auftrag erfasst.
             </CardContent>
           </Card>
         )}

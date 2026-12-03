@@ -11,11 +11,10 @@ import { Button } from "@/components/ui/button"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { Input } from "@/components/ui/input"
 
-export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agreedPrice = false, canPrepareStripeInvoice = false }: {
+export function QuoteInvoiceReview({ quoteId, invoice, editable, agreedPrice = false, canPrepareStripeInvoice = false }: {
   quoteId: number
   invoice: InvoiceReview | null
   editable: boolean
-  recipient: string
   agreedPrice?: boolean
   canPrepareStripeInvoice?: boolean
 }) {
@@ -126,13 +125,13 @@ export function QuoteInvoiceReview({ quoteId, invoice, editable, recipient, agre
       {invoice?.sentAt && <p className="text-sm">Rechnung versendet am {formatDateTime(invoice.sentAt)}.</p>}
       {editable && revision && invoice?.reviewedAt && !invoice.sentAt && <OrderMailForm
         key={revision}
-        recipient={recipient}
+        quoteId={quoteId}
         attachment={invoice.filename}
         draft={{
           subject: `Deine BraceLED-Rechnung${invoice.number ? ` ${invoice.number}` : ""}`,
           body: `Hallo,\n\nim Anhang findest du die Rechnung${invoice.number ? ` ${invoice.number}` : ""} für deinen BraceLED-Auftrag.${invoice.invoiceGrossCents === null ? "" : ` Die Rechnungssumme beträgt ${formatEur(invoice.invoiceGrossCents / 100)} brutto.`}\n\nDu findest das Rechnungs-PDF auch in deiner Auftragsübersicht. Falls noch eine Überweisung aussteht, findest du Zahlungsfrist, Bankverbindung und Verwendungszweck auf dem Beleg.`,
         }}
-        send={(message) => updateOrderInvoice(quoteId, { kind: "send", revision, message })}
+        send={(message, reviewedRecipients) => updateOrderInvoice(quoteId, { kind: "send", revision, message, reviewedRecipients })}
       />}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
     </div>

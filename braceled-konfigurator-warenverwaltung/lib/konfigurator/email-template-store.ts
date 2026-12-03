@@ -9,7 +9,6 @@ function mapRow(row: Record<string, unknown>): EmailTemplate {
     category: row.category as string,
     subject: row.subject as string,
     body: row.body as string,
-    send_by_default: Boolean(row.send_by_default),
     updated_at: row.updated_at as string,
   }
 }
@@ -33,14 +32,13 @@ export async function listEmailTemplatesFromDb(): Promise<EmailTemplate[]> {
 
 export async function updateEmailTemplateInDb(
   templateKey: string,
-  input: { subject: string; body: string; send_by_default: boolean },
+  input: { subject: string; body: string },
 ): Promise<boolean> {
   const sql = getDb()
   const result = await sql`
     UPDATE email_templates SET
       subject = ${input.subject},
       body = ${input.body},
-      send_by_default = ${input.send_by_default},
       updated_at = NOW()
     WHERE template_key = ${templateKey}
     RETURNING id

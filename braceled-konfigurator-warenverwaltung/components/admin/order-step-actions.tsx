@@ -72,8 +72,8 @@ export function OrderProofStep({ quoteId, customer, proof, editable }: {
         <div className="space-y-3">
           <p className="text-sm">Versende die Freigabe-Mail, damit der Kunde den Probedruck in seiner Auftragsübersicht ansehen und freigeben kann.</p>
           {draft ? (
-            <OrderMailForm recipient={customer} draft={draft} attachment="BraceLED-Probedruck.jpg" label="Probedruck-Mail senden"
-              send={(message) => updateOrderOperations(quoteId, { kind: "proof_mail", proofId: proof.id, message })} />
+            <OrderMailForm quoteId={quoteId} draft={draft} attachment="BraceLED-Probedruck.jpg" label="Probedruck-Mail senden"
+              send={(message, reviewedRecipients) => updateOrderOperations(quoteId, { kind: "proof_mail", proofId: proof.id, message, reviewedRecipients })} />
           ) : <OrderStepAction disabled={!customer} action={async () => {
             const message = await previewOrderProofMail(quoteId, proof.id)
             if (!message) return { success: false, error: "Für dieses Foto ist keine Mailvorschau verfügbar. Bitte lade den Auftrag neu." }
@@ -101,9 +101,8 @@ export function OrderProofStep({ quoteId, customer, proof, editable }: {
   )
 }
 
-export function OrderShippingStep({ quoteId, customer, operations, carrier, tracking, ordered, handedOver, readyToHandOver, mailed, editable, canOrder }: {
+export function OrderShippingStep({ quoteId, operations, carrier, tracking, ordered, handedOver, readyToHandOver, mailed, editable, canOrder }: {
   quoteId: number
-  customer: string
   operations: OrderOperations | null
   carrier: string | null
   tracking: string | null
@@ -176,12 +175,12 @@ export function OrderShippingStep({ quoteId, customer, operations, carrier, trac
       </>}
       {isOrdered && !editing && <>
         {mailed ? <p className="text-sm">Tracking-Mail gesendet.</p> : editable && savedTracking && <OrderMailForm
-          recipient={customer}
+          quoteId={quoteId}
           draft={{
             subject: handedOver ? "Deine BraceLED-Sendung ist unterwegs" : "Sendungsverfolgung für deinen BraceLED-Auftrag",
             body: `Hallo,\n\n${handedOver ? "wir haben deine LED-Armbänder an den Versanddienstleister übergeben." : "wir haben den Versand deiner LED-Armbänder beauftragt."}\n\nVersanddienstleister: ${getVersandDienstleisterLabel(savedCarrier)}\nSendungsnummer: ${savedTracking}\n\nMit der Sendungsnummer kannst du den Zustellstatus beim Versanddienstleister abrufen. Die erste Meldung erscheint in der Regel nach dem ersten Scan.`,
           }}
-          send={(message) => updateOrderOperations(quoteId, { kind: "shipping_mail", message })}
+          send={(message, reviewedRecipients) => updateOrderOperations(quoteId, { kind: "shipping_mail", message, reviewedRecipients })}
         />}
         {editable && !handedOver && (readyToHandOver && savedTracking ?
           <OrderStepAction action={() => updateOrderOperations(quoteId, { kind: "handover" })}>Übergabe an Dienstleister bestätigen</OrderStepAction>

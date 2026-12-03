@@ -1,5 +1,7 @@
 "use client"
 
+import { EmailRecipientPreview, QuoteEmailPreview } from "@/components/admin/quote-email-preview"
+import type { EmailRecipients } from "@/lib/konfigurator/order-email"
 import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
@@ -152,13 +154,14 @@ export function QuoteFulfillmentWorkflow({
   const [versandDienstleister, setVersandDienstleister] = useState<VersandDienstleister | "">(
     quote.versand_dienstleister || "",
   )
-  const [sendMail, setSendMail] = useState(true)
+  const [sendMail, setSendMail] = useState(false)
+  const [recipients, setRecipients] = useState<EmailRecipients | null>(null)
   const [mailSubject, setMailSubject] = useState("")
   const [mailBody, setMailBody] = useState("")
   const [editedStep, setEditedStep] = useState<string | null>(null)
   const [previewVersion, setPreviewVersion] = useState(0)
   const [confirmOpen, setConfirmOpen] = useState(false)
-  const [confirmSendMail, setConfirmSendMail] = useState(true)
+  const [confirmSendMail, setConfirmSendMail] = useState(false)
 
   const hasDruck = orderNeedsProof(quote.config_json, quote.print_required_at)
   const steps = getActiveFulfillmentSteps(hasDruck)
@@ -191,12 +194,16 @@ export function QuoteFulfillmentWorkflow({
         if (!active) return
         if (firstPreview) {
           previewStep.current = step
-          setSendMail(preview?.sendByDefault ?? false)
+          setSendMail(false)
         }
+        setRecipients(preview?.recipients ?? null)
         setMailSubject(preview?.subject ?? "")
         setMailBody(preview?.body ?? "")
       } catch {
-        if (active && firstPreview) setSendMail(false)
+        if (active) {
+          setRecipients(null)
+          setSendMail(false)
+        }
       } finally {
         if (active) setPreviewLoading(false)
       }
@@ -251,6 +258,7 @@ export function QuoteFulfillmentWorkflow({
         sendMail: confirmSendMail,
         mailSubject: confirmSendMail ? mailSubject : undefined,
         mailBody: confirmSendMail ? mailBody : undefined,
+        reviewedRecipients: confirmSendMail ? recipients ?? undefined : undefined,
       })
       if (!result.success) {
         setError(result.error || "Fehler")
@@ -429,9 +437,7 @@ export function QuoteFulfillmentWorkflow({
                           className="font-sans text-sm"
                         />
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        Empfänger: {leadEmail}
-                      </p>
+                      {recipients && <EmailRecipientPreview recipients={recipients} />}
                     </AccordionContent>
                   </AccordionItem>
                 </Accordion>
@@ -453,7 +459,7 @@ export function QuoteFulfillmentWorkflow({
                   setConfirmSendMail(sendMail)
                   setConfirmOpen(true)
                 }}
-                disabled={loading || stepBlocked || (sendMail && (!mailSubject.trim() || !mailBody.trim()))}
+                disabled={loading || stepBlocked || (sendMail && (previewLoading || !recipients || !mailSubject.trim() || !mailBody.trim()))}
               >
                 {loading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -580,23 +586,17 @@ export function QuoteFulfillmentWorkflow({
 
   const dialog = (
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <AlertDialogHeader>
             <AlertDialogTitle>
               Schritt „{next ? FULFILLMENT_STATUS_LABELS[next] : ""}" abschließen?
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2 text-sm text-muted-foreground">
-                {confirmSendMail ? (
+                {confirmSendMail && recipients ? (
                   <>
-                    <p>
-                      Es wird eine E-Mail an <strong>{leadEmail}</strong> gesendet.
-                    </p>
-                    {mailSubject && (
-                      <p>
-                        Betreff: <em>{mailSubject}</em>
-                      </p>
-                    )}
+                    <EmailRecipientPreview recipients={recipients} />
+                    <QuoteEmailPreview subject={mailSubject} body={mailBody} />
                   </>
                 ) : (
                   <p>Der Schritt wird ohne Kunden-Mail fortgesetzt.</p>

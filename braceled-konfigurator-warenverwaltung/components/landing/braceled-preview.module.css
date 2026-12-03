@@ -99,6 +99,43 @@
   font-size: 0.75rem;
 }
 
+.orderPreview {
+  overflow: hidden;
+  padding: 0;
+  border-color: #dedbea;
+  border-radius: 1rem;
+  background: radial-gradient(ellipse at 50% 75%, #44246b, #1d163a 56%, #141327 96%);
+  color: #f7f3ff;
+}
+
+.orderHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  padding: 0.9rem 0.95rem 0.6rem;
+}
+
+.orderHeader h2 { font-size: 1.05rem; font-weight: 720; }
+.orderHeader span { color: #ded5f0; font-size: 0.75rem; }
+.orderPreview .stage { height: clamp(220px, 29vw, 300px); }
+.orderPreview .compactTools { justify-content: center; padding: 0.55rem; border: 0; background: var(--color-card); }
+.orderPreview .iconButtons button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+.orderPreview .iconButtons button:enabled:hover { background: #f1edff; color: #5632ae; }
+.orderPreview .iconButtons button:focus-visible { outline-color: #6a40c4; }
+.orderPreview .iconButtons button[aria-pressed="true"] { background: #f1edff; color: #5632ae; border-color: #5632ae; }
+.orderPreview .iconButtons .orderPulse { width: auto; padding-inline: 0.55rem; gap: 0.25rem; }
+.orderPreview .dragHint { bottom: 0.55rem; left: 0.55rem; padding: 0.2rem 0.45rem; border-radius: 0.3rem; background: #17122de6; }
+.orderPreview .stageMessage { left: 0.55rem; bottom: 0.55rem; }
+
 .dragHint,
 .stageMessage {
   position: absolute;
@@ -428,4 +465,8 @@
     font-size: 0.9375rem;
   }
 
+}
+
+@media (max-width: 720px) {
+  .orderPreview .stage { height: clamp(190px, 62vw, 310px); }
 }

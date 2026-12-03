@@ -7,9 +7,10 @@ import type { ShowDesign } from "@/lib/konfigurator/show-design"
 import { usePrintPreviewLogo } from "./print-preview-logo"
 import { WristbandMockup } from "./wristband-mockup"
 
-export function OfferWristbandPreview({ logoUrl, showDesign }: {
+export function OfferWristbandPreview({ logoUrl, showDesign, orderLabel }: {
   logoUrl: string | null
   showDesign?: ShowDesign
+  orderLabel?: string
 }) {
   const { previewUrl, loading } = usePrintPreviewLogo(logoUrl)
   const printUrl = logoUrl && !loading ? previewUrl : null
@@ -35,6 +36,7 @@ export function OfferWristbandPreview({ logoUrl, showDesign }: {
   return (
     <BraceledPreview
       compact
+      orderLabel={orderLabel}
       artwork={artwork}
       lighting={showDesign?.scenes.length ? showDesign.scenes : undefined}
       fallback={<WristbandMockup compact printPreviewUrl={printUrl} previewLoading={loading} />}

@@ -36,11 +36,22 @@ export function getOrderReturnOpenQuantity(progress: { positions: { open: number
     : null
 }
 
+export type PrintProofFeedback = {
+  id: string
+  action: "comment" | "approve" | "reject"
+  message: string | null
+  createdAt: string
+}
+
 export type PrintProof = {
   id: string
   sentAt: string | null
   approvedAt: string | null
   comment: string | null
+  publishedAt?: string | null
+  rejectedAt?: string | null
+  version?: number
+  feedback?: PrintProofFeedback[]
 }
 
 export type OrderOperations = {
@@ -127,7 +138,7 @@ export function getOrderWorkflow(
     vorbereitung: prepared || packed ? "done" : paid ? "ready" : "blocked",
     packen: packed ? "done" : paid && prepared ? "ready" : "blocked",
     probedruck: !needsProof || proofAlreadyPassed ? "skipped" : proof?.approvedAt ? "done"
-      : !packed ? "blocked" : proof?.sentAt && !proof.comment ? "waiting" : "ready",
+      : !packed ? "blocked" : (proof?.sentAt || proof?.publishedAt) && !proof.comment && !proof.rejectedAt ? "waiting" : "ready",
     druck: !needsProof ? "skipped" : printed && (operations?.printMailSentAt || legacyPrintMail) ? "done"
       : printed || (packed && proof?.approvedAt) ? "ready" : "blocked",
     versand: handedOver && (operations?.shippingMailSentAt || legacyShippingMail) ? "done"

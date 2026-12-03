@@ -86,6 +86,7 @@ async function main() {
     await runFile(pool, join(migrationDir, "50-invoice-delivery-revision.sql"))
     await runFile(pool, join(migrationDir, "51-order-print-required.sql"))
     await runFile(pool, join(migrationDir, "52-email-offer-clarification-notes.sql"))
+    await runFile(pool, join(migrationDir, "53-customer-order-documents.sql"))
     console.log("Migration abgeschlossen.")
   } finally {
     await pool.end()

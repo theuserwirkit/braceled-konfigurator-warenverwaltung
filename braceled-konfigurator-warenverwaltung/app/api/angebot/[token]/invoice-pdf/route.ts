@@ -21,7 +21,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
   return new Response(new Uint8Array(invoice.data), {
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="${sanitizeFilename(invoice.filename ?? "", "rechnung.pdf")}"`,
+      "Content-Disposition": `attachment; filename="${sanitizeFilename(invoice.filename ?? "", "rechnung.pdf")}"`,
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
     },

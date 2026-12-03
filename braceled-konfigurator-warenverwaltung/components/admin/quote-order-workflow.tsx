@@ -85,12 +85,14 @@ export type QuoteOrderWorkflowProps = {
   stripePaymentUrl?: string
   operations: OrderOperations | null
   proof: PrintProof | null
+  proofHistory?: PrintProof[]
+  artworkFilename?: string | null
   initialStep?: OrderStep
 }
 
 export function QuoteOrderWorkflow({
   quote, userCanAdmin, leadEmail, events, stripeConfigured, sevdeskConfigured, allocationComplete,
-  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, offerVersion, stripePaymentUrl, operations, proof, initialStep,
+  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, offerVersion, stripePaymentUrl, operations, proof, proofHistory, artworkFilename, initialStep,
 }: QuoteOrderWorkflowProps) {
   const legacyPaymentMail = events.some((event) => event.to_status === "angenommen" && event.mail_sent)
   const legacyPrintMail = events.some((event) => event.to_status === "bedruckt" && event.mail_sent)
@@ -348,7 +350,7 @@ export function QuoteOrderWorkflow({
           </OrderStepAction>}
         </>
       case "probedruck":
-        return <OrderProofStep key={proof?.id ?? "new"} quoteId={quote.id} customer={leadEmail} proof={proof} editable={editable && !reached("bedruckt")} />
+        return <OrderProofStep key={proof?.id ?? "new"} quoteId={quote.id} customer={leadEmail} proof={proof} history={proofHistory} artworkFilename={artworkFilename} editable={editable && !reached("bedruckt")} />
       case "druck":
         return reached("bedruckt") ? <>
           <p className="text-sm">Seriendruck abgeschlossen.</p>

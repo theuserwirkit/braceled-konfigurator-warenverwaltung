@@ -17,7 +17,8 @@ import { ArrowLeft } from "lucide-react"
 import { AuftragDetailView } from "@/components/admin/auftrag-detail-view"
 import { AuftragInfoTab } from "@/components/admin/auftrag-info-tab"
 import { getQuoteStatusLabel, SOURCE_LABELS, statusBadgeVariant } from "@/lib/konfigurator/quote-status"
-import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
+import { getCustomerArtwork } from "@/lib/konfigurator/customer-artwork"
+import { getOrderOperations, getPrintProof, listPrintProofs } from "@/lib/konfigurator/order-operations"
 import { canPrepareOrderShipping, ORDER_STEPS, orderNeedsProof } from "@/lib/konfigurator/order-workflow"
 import { OrderEmailInquiryForm } from "@/components/admin/order-email-inquiry-form"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
@@ -70,7 +71,7 @@ export default async function AuftragDetailPage({
 
   const config = quote.config_json ?? ({} as NonNullable<typeof quote.config_json>)
 
-  const [events, warehouseData, versions, emailIntake, invoiceReview, approvalMail, operations, proof] = await Promise.all([
+  const [events, warehouseData, versions, emailIntake, invoiceReview, approvalMail, operations, proof, proofHistory, customerArtwork] = await Promise.all([
     userCanAdmin && ["paid", "approved", "payment_pending", "submitted"].includes(quote.status)
       ? listFulfillmentEvents(quoteId).catch(() => [])
       : [],
@@ -81,6 +82,8 @@ export default async function AuftragDetailPage({
     quote.approved_at ? getDb()`SELECT offer_email_sent_at, email_dispatch_message FROM quote_requests WHERE id = ${quote.id}`.then(([row]) => row) : null,
     quote.status === "paid" || canPrepareOrderShipping(quote) ? getOrderOperations(quoteId) : null,
     quote.status === "paid" && orderNeedsProof(config, quote.print_required_at) ? getPrintProof(quoteId) : null,
+    orderNeedsProof(config, quote.print_required_at) ? listPrintProofs(quoteId) : [],
+    orderNeedsProof(config, quote.print_required_at) ? getCustomerArtwork(quote) : null,
   ])
   const activeBooking = warehouseData.primaryBooking?.status === "STORNIERT" ? null : warehouseData.primaryBooking
   const invoiceStatus = invoiceReview?.sentAt ? "sent" : invoiceReview?.created ? "created" : null
@@ -196,6 +199,8 @@ export default async function AuftragDetailPage({
           offerVersion={versions[0]?.version_number ?? 0}
           operations={operations}
           proof={proof}
+          proofHistory={proofHistory.filter((revision) => revision.id !== proof?.id)}
+          artworkFilename={customerArtwork?.filename ?? null}
           initialStep={ORDER_STEPS.find(([key]) => key === schritt)?.[0]}
           infoTab={<AuftragInfoTab quote={quote} config={config} price={price} versions={versions} />}
         />

@@ -20,14 +20,29 @@ export async function getOrderOperations(id: number, query: TxQuery = getDb().qu
   }
 }
 
+export async function listPrintProofs(id: number, query: TxQuery = getDb().query, currentOnly = false): Promise<PrintProof[]> {
+  const rows = await query(`
+    WITH revisions AS (
+      SELECT id, quote_id, created_at, is_current, sent_at, published_at, approved_at, rejected_at, customer_comment,
+        ROW_NUMBER() OVER (ORDER BY created_at, id) AS version FROM quote_print_proofs WHERE quote_id = $1
+    )
+    SELECT p.id, p.sent_at, p.published_at, p.approved_at, p.rejected_at, p.customer_comment, p.version, f.feedback
+    FROM revisions p
+    LEFT JOIN LATERAL (
+      SELECT jsonb_agg(jsonb_build_object('id', request_id, 'action', action, 'message', message, 'createdAt', created_at)
+        ORDER BY created_at, request_id) AS feedback
+      FROM quote_print_proof_feedback WHERE proof_id = p.id
+    ) f ON TRUE
+    WHERE (NOT $2::boolean OR p.is_current) ORDER BY p.is_current DESC, p.version DESC
+  `, [id, currentOnly])
+  return rows.map((row) => ({
+    id: row.id, sentAt: asIsoString(row.sent_at), publishedAt: asIsoString(row.published_at),
+    approvedAt: asIsoString(row.approved_at), rejectedAt: asIsoString(row.rejected_at),
+    comment: row.customer_comment ?? null, version: Number(row.version), feedback: row.feedback ?? [],
+  }))
+}
+
 export async function getPrintProof(id: number, query: TxQuery = getDb().query): Promise<PrintProof | null> {
-  const [row] = await query(`
-    SELECT id, sent_at, approved_at, customer_comment FROM quote_print_proofs WHERE quote_id = $1 AND is_current
-  `, [id])
-  return row ? {
-    id: row.id,
-    sentAt: asIsoString(row.sent_at),
-    approvedAt: asIsoString(row.approved_at),
-    comment: row.customer_comment ?? null,
-  } : null
+  const [proof] = await listPrintProofs(id, query, true)
+  return proof ?? null
 }

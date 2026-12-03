@@ -45,10 +45,12 @@ export function OrderStepAction({ children, action, disabled, variant }: {
   )
 }
 
-export function OrderProofStep({ quoteId, customer, proof, editable }: {
+export function OrderProofStep({ quoteId, customer, proof, history = [], artworkFilename, editable }: {
   quoteId: number
   customer: string
   proof: PrintProof | null
+  history?: PrintProof[]
+  artworkFilename?: string | null
   editable: boolean
 }) {
   const [image, setImage] = useState<File | null>(null)
@@ -57,20 +59,41 @@ export function OrderProofStep({ quoteId, customer, proof, editable }: {
 
   return (
     <div className="space-y-4">
+      {artworkFilename && <a className="text-sm underline" href={`/api/admin/quotes/${quoteId}/artwork`}>Druckdaten herunterladen · {artworkFilename}</a>}
       {proof && <>
         {/* The photo is served by an authenticated route. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={`${url}?v=${proof.id}`} alt="Aktuelles Foto des Probedrucks" className="max-h-80 max-w-full rounded-lg object-contain" />
+        {proof.publishedAt && !proof.sentAt && <p className="text-sm">Im Kundenportal bereitgestellt am {formatDateTime(proof.publishedAt)}.</p>}
+        {proof.rejectedAt && <p className="text-sm text-destructive">Abgelehnt am {formatDateTime(proof.rejectedAt)}. Bitte ein neues Foto bereitstellen.</p>}
         {proof.approvedAt && <p className="text-sm">Freigegeben am {formatDateTime(proof.approvedAt)}.</p>}
         {proof.sentAt && !proof.approvedAt && <p className="text-sm">Zur Freigabe versendet am {formatDateTime(proof.sentAt)}.</p>}
-        {proof.comment && <div className="rounded-md border p-3 text-sm">
+        {proof.comment && !proof.feedback?.some((entry) => entry.message) && <div className="rounded-md border p-3 text-sm">
           <p className="font-medium">Kommentar des Kunden</p>
           <p className="whitespace-pre-wrap break-words">{proof.comment}</p>
         </div>}
+        {proof.feedback?.slice().reverse().map((entry) => <div key={entry.id} className="rounded-md border p-3 text-sm">
+          <p className="font-medium">{entry.action === "reject" ? "Abgelehnt" : entry.action === "approve" ? "Freigegeben" : "Kommentar des Kunden"} · {formatDateTime(entry.createdAt)}</p>
+          {entry.message && <p className="whitespace-pre-wrap break-words">{entry.message}</p>}
+        </div>)}
       </>}
-      {editable && proof && !proof.sentAt && (
+      {history.length > 0 && <details className="rounded-md border p-3 text-sm">
+        <summary className="cursor-pointer font-medium">Frühere Proof-Versionen</summary>
+        <ul className="mt-2 space-y-3">{history.map((revision) => <li key={revision.id}>
+          <a className="underline" href={`${url}?v=${revision.id}`} target="_blank" rel="noreferrer">Version {revision.version} · Foto öffnen</a>
+          <p>{revision.approvedAt ? "Freigegeben" : revision.rejectedAt ? "Abgelehnt" : "Ersetzt"}</p>
+          {revision.feedback?.some((entry) => entry.message)
+            ? revision.feedback.filter((entry) => entry.message).map((entry) => <p key={entry.id} className="whitespace-pre-wrap break-words">{entry.message}</p>)
+            : revision.comment && <p className="whitespace-pre-wrap break-words">{revision.comment}</p>}
+        </li>)}</ul>
+      </details>}
+      {editable && proof && !proof.publishedAt && !proof.sentAt && <OrderStepAction action={async () => {
+        const response = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json", "x-braceled-staff": "1" }, body: JSON.stringify({ proofId: proof.id }) })
+        return response.ok ? { success: true } : { success: false, error: (await response.json().catch(() => null))?.error || "Das Foto konnte nicht bereitgestellt werden." }
+      }}>Im Kundenportal bereitstellen</OrderStepAction>}
+      {editable && proof && !proof.sentAt && !proof.rejectedAt && !proof.approvedAt && (
         <div className="space-y-3">
-          <p className="text-sm">Versende die Freigabe-Mail, damit der Kunde den Probedruck in seiner Auftragsübersicht ansehen und freigeben kann.</p>
+          <p className="text-sm">Du kannst zusätzlich eine Freigabe-Mail mit dem Foto vorbereiten.</p>
           {draft ? (
             <OrderMailForm quoteId={quoteId} draft={draft} attachment="BraceLED-Probedruck.jpg" label="Probedruck-Mail senden"
               send={(message, reviewedRecipients) => updateOrderOperations(quoteId, { kind: "proof_mail", proofId: proof.id, message, reviewedRecipients })} />

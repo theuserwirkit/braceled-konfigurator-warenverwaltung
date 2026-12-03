@@ -1,5 +1,5 @@
 import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
-import { ProbedruckFreigabe } from "@/components/angebot/probedruck-freigabe"
+import { getCustomerArtwork, canUploadArtwork, usesArmbandLogo } from "@/lib/konfigurator/customer-artwork"
 import { notFound } from "next/navigation"
 import { getQuoteByPublicToken, getPublicFulfillmentEvents } from "@/lib/actions/quotes"
 import {
@@ -14,7 +14,7 @@ import { getPublishedOrderInvoice } from "@/lib/konfigurator/order-invoice"
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { AngebotPlzGate } from "@/components/angebot/plz-gate"
 import { AngebotStatusView } from "@/components/angebot/angebot-status-view"
-import { orderNeedsProof, reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { orderNeedsProof } from "@/lib/konfigurator/order-workflow"
 
 export const dynamic = "force-dynamic"
 
@@ -40,12 +40,13 @@ export default async function AngebotPage({
     return <AngebotPlzGate token={token} quoteId={quote.id} billingCountry={resolveBillingCountry(kontaktLand, kontaktPlz, land)} />
   }
 
-  const [fulfillmentEvents, versions, operations, proof, invoice] = await Promise.all([
+  const [fulfillmentEvents, versions, operations, proof, invoice, artwork] = await Promise.all([
     getPublicFulfillmentEvents(token),
     listQuoteVersions(quote.id),
     quote.status === "paid" ? getOrderOperations(quote.id) : null,
     quote.status === "paid" && orderNeedsProof(quote.config_json, quote.print_required_at) ? getPrintProof(quote.id) : null,
     getPublishedOrderInvoice(quote),
+    getCustomerArtwork(quote),
   ])
 
   return (
@@ -53,10 +54,12 @@ export default async function AngebotPage({
       quote={quote}
       fulfillmentEvents={fulfillmentEvents}
       versions={versions}
-      proofCard={proof?.sentAt && <ProbedruckFreigabe key={proof.id} token={token} proof={proof}
-        readOnly={Boolean(quote.archived_at) || reachedStatus(quote.fulfillment_status, "bedruckt")} />}
+      proof={proof?.publishedAt || proof?.sentAt ? proof : null}
       invoice={invoice ? { number: invoice.number } : null}
-      stripeAvailable={isStripeConfigured()}
+      artwork={artwork}
+      uploadAllowed={canUploadArtwork(quote)}
+      logoPrint={usesArmbandLogo(quote)}
+      stripeConfigured={isStripeConfigured()}
       shippingOrdered={Boolean(operations?.shippingOrderedAt)}
       approvedTracking={operations?.shippingMailSentAt ? operations.shippingTracking : null}
       approvedCarrier={operations?.shippingMailSentAt ? operations.shippingCarrier : null}

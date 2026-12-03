@@ -60,6 +60,7 @@ import {
   isFlexRueckgabeAllowed,
   isLieferpaketAllowed,
   isTechnikerAllowed,
+  minWerktageForPaket,
   normalizeFlexRueckgabe,
   normalizeLieferpaket,
   syncLieferpaketFromEvent,
@@ -1754,8 +1755,8 @@ export function ConfiguratorWizard({
                     )}
                     {!hasAllowedLieferpaket(werktageBisEvent) && (
                       <p className="text-xs text-destructive">
-                        Mit dem gewählten Eventtermin ist kein Lieferpaket mehr möglich (mindestens
-                        48 Stunden Vorlauf erforderlich). Bitte wählen Sie einen späteren Termin.
+                        Kein Lieferpaket ist für diesen Eventtermin verfügbar. Bitte wählen Sie einen Termin
+                        mit mindestens {minWerktageForPaket("eil")} Werktagen Vorlauf.
                       </p>
                     )}
                   </div>

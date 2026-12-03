@@ -47,7 +47,7 @@ assert("Eilauftrag = 919 EUR", LIEFERPAKET_PREIS.eil === 919)
 
 assert("Regulär min = 24", minWerktageForPaket("regulaer", false) === 24)
 assert("Express min = 14", minWerktageForPaket("express", false) === 14)
-assert("Eil min = 3", minWerktageForPaket("eil", false) === 3)
+assert("Eil min = 5", minWerktageForPaket("eil", false) === 5)
 assert("Express+Flex min = 17", minWerktageForPaket("express", true) === 17)
 assert("Regulär+Flex min = 27", minWerktageForPaket("regulaer", true) === 27)
 
@@ -65,7 +65,8 @@ assert(
 )
 assert("24 WT: Regulär ja", isLieferpaketAllowed("regulaer", 24))
 assert("2 WT: kein Paket", !hasAllowedLieferpaket(2))
-assert("3 WT: nur Eil", firstAllowedLieferpaket(3) === "eil")
+assert("4 WT: kein Paket", !hasAllowedLieferpaket(4))
+assert("5 WT: nur Eil", firstAllowedLieferpaket(5) === "eil")
 
 assert(
   "Eilauftrag mit Bedruckung bei 14 WT wählbar",

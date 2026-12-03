@@ -153,7 +153,7 @@ Staffelpreise **100–4.000** (Schritt 50). Tabellen in `lib/pricing/preis-engin
 | Gruppenprogrammierung | 65 EUR netto **pro programmierter Gruppe** (nur PRO-Station) |
 | Basis-Station ECO | Kauf 399 / Miete 250 EUR netto |
 | Basis-Station PRO | Nur Miete 649 EUR netto |
-| **Lieferpaket Regulär** | 100 EUR netto (20 WT Produktion, Anlieferung bis 2 Tage vor Event, Rückversand 3 WT) |
+| **Lieferpaket Regulär** | 100 EUR netto (20 WT Produktion, Anlieferung bis 2 Werktage vor Event, Rückversand 3 WT) |
 | **Lieferpaket Express** | 349 EUR netto (10 WT Produktion, gleiche Anlieferung) |
 | **Lieferpaket Eilauftrag** | 919 EUR netto (48 h Produktion + Overnight UPS/TNT, Bedruckung möglich) |
 | Flex-Rückgabe | +199 EUR netto (optional bei Regulär/Express: frühere Anlieferung ≥5 WT, Rückversand 8 WT) |
@@ -168,9 +168,9 @@ Kunde wählt **ein Paket** statt getrennt Lieferzeit + Lieferart. Intern werden 
 |-------|---------------|-------------------------|------------|
 | Regulär | `regulaer` | 24 | erlaubt |
 | Express | `express` | 14 | erlaubt |
-| Eilauftrag | `eil` | 3 | möglich |
+| Eilauftrag | `eil` | 5 | möglich |
 
-Formel: **Produktion + 2 WT Versand + Ankunft** (Standard 2 WT vor Event, Flex 5 WT vor Event).
+Formel: **Produktion + Versand + Anlieferungspuffer**. Die Versandlaufzeit beträgt 2 Werktage, bei Eilaufträgen 1 Werktag. Der Anlieferungspuffer beträgt 2 Werktage ohne Flex und 5 Werktage mit Flex.
 
 Bei zu kurzem Vorlauf werden nicht verfügbare Pakete ausgegraut; das schnellste noch mögliche Paket wird vorausgewählt.
 
@@ -470,17 +470,18 @@ Berechnet Zieltermine und Dringlichkeit für offene Aufträge (`paid`, Fulfillme
 
 | Paket / Phase | Fälligkeit (Admin-Priorität) |
 |---------------|----------------------------|
-| Regulär / Express | Anlieferung bis **2 Kalendertage vor Event** (`config_json.von`) |
-| Eilauftrag (`eil`) | **2 Kalendertage nach Zahlung** (`paid_at`) |
+| Ohne Flex (Regulär, Express, Eilauftrag) | Anlieferung bis **2 Werktage vor Event** (`config_json.von`) |
+| Mit Flex | Anlieferung bis **5 Werktage vor Event** |
+| Eilauftrag ohne Eventdatum | **2 Kalendertage nach Zahlung** (`paid_at`) |
 | Nach Versand (`versandt` / `ruecksendung_angekommen`) | Rücksendung **3 Werktage nach Eventende** |
 
-**Lager-Packlisten** (Versand am / Anlieferung beim Kunden) – eigene Berechnung in **Werktagen**:
+Die Lager-Packlisten verwenden dieselbe Anlieferungsfrist und berücksichtigen die Versandlaufzeit:
 
 | Modus | Anlieferung beim Kunden | Versand aus Lager |
 |-------|-------------------------|-------------------|
 | Standard | **2 Werktage** vor Event | **2 Werktage** vor Anlieferung |
 | Flex (`flexRueckgabe` / `lieferart: flex`) | **5 Werktage** vor Event | **2 Werktage** vor Anlieferung |
-| Kurierfahrt (`eil` / `overnight`) | **1 Werktag** vor Event | **1 Werktag** vor Anlieferung |
+| Kurierfahrt (`eil` / `overnight`) | **2 Werktage** vor Event | **1 Werktag** vor Anlieferung |
 
 Bereits versendet: tatsächliches Versanddatum aus Fulfillment-Event (`versand_beauftragt` / `versandt`), Anlieferung weiterhin Plantermin.
 

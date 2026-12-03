@@ -4,7 +4,7 @@ import {
   OVERNIGHT_NETTO,
 } from "@/lib/pricing/constants"
 import { TECHNIKER_INFO } from "@/lib/konfigurator/product-info"
-import { workdaysUntil } from "@/lib/utils/date"
+import { subtractWorkdays, workdaysUntil } from "@/lib/utils/date"
 
 export type Lieferpaket = "regulaer" | "express" | "eil"
 export type Lieferart = "standard" | "flex" | "overnight"
@@ -42,13 +42,17 @@ export const ANKUNFT_WERKTAGE_STANDARD = 2
 /** Anlieferungspuffer vor Event bei Flex-Rückgabe, in Werktagen. */
 export const ANKUNFT_WERKTAGE_FLEX = 5
 
+export function getPlannedArrival(event: Date, flexRueckgabe: boolean): Date {
+  return subtractWorkdays(event, flexRueckgabe ? ANKUNFT_WERKTAGE_FLEX : ANKUNFT_WERKTAGE_STANDARD)
+}
+
 /**
  * Mindestvorlauf in Werktagen: Produktion + Versand + Ankunftspuffer.
  * Eilauftrag ignoriert Flex (kein Flex-Angebot für Eil).
  */
 export function minWerktageForPaket(paket: Lieferpaket, flexRueckgabe = false): number {
   if (paket === "eil") {
-    return PRODUKTION_WERKTAGE.eil + VERSAND_WERKTAGE_EIL
+    return PRODUKTION_WERKTAGE.eil + VERSAND_WERKTAGE_EIL + ANKUNFT_WERKTAGE_STANDARD
   }
   const ankunft = flexRueckgabe ? ANKUNFT_WERKTAGE_FLEX : ANKUNFT_WERKTAGE_STANDARD
   return PRODUKTION_WERKTAGE[paket] + VERSAND_WERKTAGE_STANDARD + ankunft
@@ -78,8 +82,8 @@ export const LIEFERPAKET_OPTIONS: ReadonlyArray<{
     value: "regulaer",
     label: "Regulär",
     badge: "20 WT",
-    shortDescription: `Anlieferung bis 2 Tage vor Event · Rückversand 3 WT (${CARRIER_SHORT})`,
-    description: `Produktion 20 Werktage · Anlieferung bis 2 Tage vor Event (${CARRIER_SHORT}) · Rückversand 3 Werktage`,
+    shortDescription: `Anlieferung bis ${ANKUNFT_WERKTAGE_STANDARD} Werktage vor Event · Rückversand 3 WT (${CARRIER_SHORT})`,
+    description: `Produktion 20 Werktage · Anlieferung bis ${ANKUNFT_WERKTAGE_STANDARD} Werktage vor Event (${CARRIER_SHORT}) · Rückversand 3 Werktage`,
     minWerktage: minWerktageForPaket("regulaer", false),
     preisNetto: LIEFERPAKET_PREIS.regulaer,
   },
@@ -87,8 +91,8 @@ export const LIEFERPAKET_OPTIONS: ReadonlyArray<{
     value: "express",
     label: "Express",
     badge: "10 WT",
-    shortDescription: `Schnellere Produktion · Anlieferung bis 2 Tage vor Event (${CARRIER_SHORT})`,
-    description: `Produktion 10 Werktage · Anlieferung bis 2 Tage vor Event (${CARRIER_SHORT}) · Rückversand 3 Werktage`,
+    shortDescription: `Schnellere Produktion · Anlieferung bis ${ANKUNFT_WERKTAGE_STANDARD} Werktage vor Event (${CARRIER_SHORT})`,
+    description: `Produktion 10 Werktage · Anlieferung bis ${ANKUNFT_WERKTAGE_STANDARD} Werktage vor Event (${CARRIER_SHORT}) · Rückversand 3 Werktage`,
     minWerktage: minWerktageForPaket("express", false),
     preisNetto: LIEFERPAKET_PREIS.express,
   },
@@ -97,7 +101,7 @@ export const LIEFERPAKET_OPTIONS: ReadonlyArray<{
     label: "Eilauftrag",
     badge: "48 Std",
     shortDescription: `Overnight-Versand · Druck möglich (${CARRIER_SHORT})`,
-    description: `Produktion 48 Std · Overnight per ${CARRIER_SHORT} · Rückversand 3 Werktage · Bedruckung möglich`,
+    description: `Produktion 48 Std · Overnight per ${CARRIER_SHORT} · Anlieferung bis ${ANKUNFT_WERKTAGE_STANDARD} Werktage vor Event · Rückversand 3 Werktage · Bedruckung möglich`,
     minWerktage: minWerktageForPaket("eil", false),
     preisNetto: LIEFERPAKET_PREIS.eil,
   },

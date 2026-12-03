@@ -61,7 +61,7 @@ export const LIEFERART_OPTIONS: ReadonlyArray<{
     value: "standard",
     label: "Standard-Anlieferung",
     description:
-      "Bis 2 Tage vor Event per UPS, DHL, TNT oder FedEx. Rückversandfenster 3 Werktage, bis Miet-Equipment wieder bei uns sein muss.",
+      "Bis 2 Werktage vor Event per UPS, DHL, TNT oder FedEx. Rückversandfenster 3 Werktage, bis Miet-Equipment wieder bei uns sein muss.",
     preisNetto: 0,
   },
   {

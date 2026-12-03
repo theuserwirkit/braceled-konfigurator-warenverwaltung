@@ -1,9 +1,8 @@
 import {
-  ANKUNFT_WERKTAGE_FLEX,
-  ANKUNFT_WERKTAGE_STANDARD,
   PRODUKTION_WERKTAGE,
   VERSAND_WERKTAGE_EIL,
   VERSAND_WERKTAGE_STANDARD,
+  getPlannedArrival,
   minWerktageForPaket,
   normalizeFlexRueckgabe,
   normalizeLieferpaket,
@@ -89,13 +88,11 @@ export function buildLogisticsTimeline(
   const eventEnd = parseDateOnly(config.bis || config.von)
   const paket = normalizeLieferpaket(config)
   const flex = normalizeFlexRueckgabe(config)
-  const ankunftWd = flex ? ANKUNFT_WERKTAGE_FLEX : ANKUNFT_WERKTAGE_STANDARD
   const transitWd = paket === "eil" ? VERSAND_WERKTAGE_EIL : VERSAND_WERKTAGE_STANDARD
   const produktionWd = PRODUKTION_WERKTAGE[paket]
   const rueckWd = flex ? RUECKVERSAND_WERKTAGE_FLEX : RUECKVERSAND_WERKTAGE_STANDARD
 
-  const ankunft =
-    paket === "eil" ? subtractWorkdays(event, 1) : subtractWorkdays(event, ankunftWd)
+  const ankunft = getPlannedArrival(event, flex)
   const versand = subtractWorkdays(ankunft, transitWd)
   const produktionBis = versand
   const produktionStart =

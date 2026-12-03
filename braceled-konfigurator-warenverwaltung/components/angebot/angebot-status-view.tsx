@@ -257,6 +257,17 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
                 </details>}
               </CardContent>
             </Card>
+            {summary && price.positionen && <Card className="rounded-2xl shadow-none">
+              <CardHeader><CardTitle>Preisübersicht (B2B)</CardTitle><CardDescription>{PRICING_NOTICE_B2B}</CardDescription></CardHeader>
+              <CardContent className="space-y-2">
+                {price.positionen.map((position, index) => <div key={`${position.pos}-${index}`} className="flex justify-between gap-3 text-sm"><span>{position.pos}</span><span className="shrink-0">{formatEur(position.summe)} netto</span></div>)}
+                <dl className="space-y-1 border-t pt-2 text-sm">
+                  <div className="flex justify-between gap-2"><dt>Gesamt netto</dt><dd>{summary.nettoLabel}</dd></div>
+                  <div className="flex justify-between gap-2 text-muted-foreground"><dt>zzgl. 19 % MwSt.</dt><dd>{summary.mwstLabel}</dd></div>
+                  <div className="flex justify-between gap-2 font-bold"><dt>Zahlungsbetrag</dt><dd>{summary.bruttoLabel}</dd></div>
+                </dl>
+              </CardContent>
+            </Card>}
           </div>
 
           <aside className="grid min-w-0 content-start gap-4" aria-label="Armband, Rechnung und Angebotsdetails">
@@ -302,23 +313,10 @@ export function AngebotStatusView({ quote, fulfillmentEvents, versions, proof, i
                 </div>
               </CardContent>
             </Card>
+            {versions.length > 0 && <Card className="rounded-2xl shadow-none"><CardHeader><CardTitle>Änderungsverlauf</CardTitle></CardHeader><CardContent><QuoteVersionTimeline versions={versions} publicToken={token} /></CardContent></Card>}
           </aside>
         </div>
 
-        <div className="mt-4 grid items-start gap-4 md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-          {summary && price.positionen && <Card className="rounded-2xl shadow-none">
-            <CardHeader><CardTitle>Preisübersicht (B2B)</CardTitle><CardDescription>{PRICING_NOTICE_B2B}</CardDescription></CardHeader>
-            <CardContent className="space-y-2">
-              {price.positionen.map((position, index) => <div key={`${position.pos}-${index}`} className="flex justify-between gap-3 text-sm"><span>{position.pos}</span><span className="shrink-0">{formatEur(position.summe)} netto</span></div>)}
-              <dl className="space-y-1 border-t pt-2 text-sm">
-                <div className="flex justify-between gap-2"><dt>Gesamt netto</dt><dd>{summary.nettoLabel}</dd></div>
-                <div className="flex justify-between gap-2 text-muted-foreground"><dt>zzgl. 19 % MwSt.</dt><dd>{summary.mwstLabel}</dd></div>
-                <div className="flex justify-between gap-2 font-bold"><dt>Zahlungsbetrag</dt><dd>{summary.bruttoLabel}</dd></div>
-              </dl>
-            </CardContent>
-          </Card>}
-          {versions.length > 0 && <Card className="rounded-2xl shadow-none"><CardHeader><CardTitle>Änderungsverlauf</CardTitle></CardHeader><CardContent><QuoteVersionTimeline versions={versions} publicToken={token} /></CardContent></Card>}
-        </div>
         <div className="mt-4"><TrustpilotReviewCollector /></div>
       </main>
     </div>

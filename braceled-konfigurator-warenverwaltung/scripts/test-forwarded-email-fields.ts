@@ -25,8 +25,8 @@ const recovered = recoverForwardedEmailFields({}, compact.email, compact.sourceT
 ])
 assert.deepEqual(recovered.config, {
   produkt: "armband", menge: 100, modus: "kauf", druck: true, station: "pro", stationModus: "miete",
-  von: "2027-01-20", kontaktFirma: "Muster GmbH", kontaktName: "Mia Muster",
-  kontaktStrasse: "Teststraße 1", kontaktPlz: "61273", kontaktOrt: "Wehrheim",
+  von: "2027-01-20", bis: "2027-01-20", eventEndDerived: true, kontaktFirma: "Muster GmbH", kontaktName: "Mia Muster",
+  kontaktStrasse: "Teststraße 1", kontaktPlz: "61273", kontaktOrt: "Wehrheim", kontaktLand: undefined,
 })
 assert.equal(recovered.suggestedEmail, "kunde+test@example.test")
 assert.equal(recovered.reasons.length, 2)
@@ -42,6 +42,12 @@ assert.equal(withOriginal.email, "original@example.test")
 assert.equal(withOriginal.body, text)
 assert.equal(recoverForwardedEmailFields({}, withOriginal.email, text, []).suggestedEmail, undefined)
 assert.equal(parse({ ...message, from: "unknown@example.test" }), null)
+
+const explicitRange = (bis: string) => recoverForwardedEmailFields({ von: "2027-01-20", bis }, withOriginal.email, text, []).config
+assert.equal(explicitRange("2027-01-22").bis, "2027-01-22")
+assert.equal(explicitRange("2027-01-22").eventEndDerived, undefined)
+assert.equal(explicitRange("2027-01-19").bis, "2027-01-19")
+assert.equal(explicitRange("2027-01-19").eventEndDerived, undefined)
 
 const ambiguous = recoverForwardedEmailFields({}, null, text + "\nzweitadresse@example.test", [...compact.review])
 assert.equal(ambiguous.suggestedEmail, undefined)

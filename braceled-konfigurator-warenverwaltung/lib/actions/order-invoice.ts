@@ -7,6 +7,8 @@ import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { canPrepareStripeInvoice, grossCents, requiresInvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
+import { getQuotePaymentAmountCents } from "@/lib/konfigurator/quote-payment"
+import { readLateStripeLink } from "@/lib/konfigurator/stripe-offer-fee"
 import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
 import { createSevdeskInvoiceFromOrder, downloadSevdeskInvoicePdf, findSevdeskInvoices, readSevdeskInvoice } from "@/lib/konfigurator/sevdesk-invoice"
 import { readSevdeskOfferTotals } from "@/lib/konfigurator/sevdesk-offer"
@@ -141,7 +143,8 @@ export async function updateOrderInvoice(quoteId: number, action: InvoiceAction)
       }
       const invoiceId = match ? String(match.id) : saved?.sevdesk_invoice_id as string | undefined
       if (!invoiceId) return { success: false, error: "In sevdesk ist noch keine zugehörige Rechnung vorhanden." }
-      const acceptedGross = getAcceptedGrossCents(quote.price_snapshot_json)
+      const lateStripeReceipt = quote.payment_method === "stripe" && quote.payment_received_at && readLateStripeLink(quote.price_snapshot_json)
+      const acceptedGross = lateStripeReceipt ? getQuotePaymentAmountCents(quote) : getAcceptedGrossCents(quote.price_snapshot_json)
       const [invoice, offerCents] = await Promise.all([
         readSevdeskInvoice(invoiceId, orderId),
         acceptedGross ?? readSevdeskOfferTotals(orderId).then((offer) => grossCents(offer.gesamt_brutto)),

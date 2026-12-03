@@ -89,12 +89,13 @@ export const resolveGroupsForProduct = cache(async (
   produkt: WristlinkProdukt,
   kanalanzahl?: number,
 ): Promise<Array<{ id: number; name: string; kanalanzahl: number }>> => {
-  const mapping = await getProductMapping()
-  const patterns = mapping[produkt]
   const sql = getDb()
-  const groups = (await sql`
-    SELECT id, name, kanalanzahl FROM groups ORDER BY name ASC
-  `) as Array<{ id: number; name: string; kanalanzahl: number }>
+  const [rows, mapping] = await Promise.all([
+    sql`SELECT id, name, kanalanzahl FROM groups ORDER BY name ASC`,
+    usesArmbandLager(produkt) ? null : getProductMapping(),
+  ])
+  const groups = rows as Array<{ id: number; name: string; kanalanzahl: number }>
+  const patterns = mapping?.[produkt] ?? DEFAULT_PRODUCT_PATTERNS[produkt]
 
   const effectiveKanal =
     produkt === "textilband" ? 40 : kanalanzahl

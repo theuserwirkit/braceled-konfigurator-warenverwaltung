@@ -1,6 +1,7 @@
 import { revalidatePath } from "next/cache"
 import { Mail } from "lucide-react"
 import { requireRole } from "@/lib/auth"
+import { BILLING_COUNTRY_OPTIONS } from "@/lib/konfigurator/billing-country"
 import { type getEmailOfferIntake, setEmailOfferReviewClosed } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import { EMAIL_OFFER_MODES } from "@/lib/konfigurator/email-offer-draft"
@@ -9,6 +10,7 @@ import { getManualOfferConfigurationError } from "@/lib/konfigurator/manual-offe
 import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { ManualQuoteForm } from "@/components/admin/manual-quote-form"
 import { EmailOfferDrafts } from "@/components/admin/email-offer-drafts"
+import { EmailOfferClarificationNotes } from "@/components/admin/email-offer-clarification-notes"
 import { EmailOfferSource } from "@/components/admin/email-offer-source"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -31,7 +33,8 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
   const accepted = intake.accepted_data
   const saved = accepted ? {
     revision: accepted.revision, acceptedAt: accepted.acceptedAt,
-    email: accepted.email, notes: accepted.notes, paymentMode: accepted.paymentMode, config: accepted.config,
+    email: accepted.email, notes: accepted.notes, paymentMode: accepted.paymentMode,
+    stripeFeeRateBps: accepted.stripeFeeRateBps, config: accepted.config,
   } : null
   const replyTo = intake.customer_email
     ? `mailto:${encodeURIComponent(intake.customer_email).replace(/%40/g, "@")}?subject=${encodeURIComponent(/^(re|aw):/i.test(subject) ? subject : `Re: ${subject}`)}`
@@ -51,10 +54,11 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
             {reasons.map((reason) => <li key={reason}>{reason}</li>)}
           </ul>
         )}
+        <EmailOfferClarificationNotes key={fingerprint} fingerprint={fingerprint} initialNotes={intake.clarification_notes} />
         {replyTo && <Button asChild size="sm" variant="outline"><a href={replyTo}><Mail /> Rückfrage im Mailprogramm öffnen</a></Button>}
         {intake.status !== "ready" && intake.status !== "preparing" && (
           <form action={changeReviewStatus}>
-            <Button size="sm" variant="outline" className="w-full">{closed ? "Rückfragen wieder öffnen" : "Rückfragen erledigt markieren"}</Button>
+            <Button size="sm" variant="outline" className="w-full">{closed ? "Rückfragen wieder öffnen" : "Rückfragen erledigt"}</Button>
           </form>
         )}
       </CardContent>
@@ -62,10 +66,11 @@ export function OrderEmailInquiryForm({ intake, fingerprint }: {
   )
 
   return <ManualQuoteForm key={saved?.revision ?? fingerprint}
+    billingCountries={BILLING_COUNTRY_OPTIONS}
     stripeConfigured={isStripeConfigured()}
     configurationError={getManualOfferConfigurationError()}
     emailReview={{
-      fingerprint, extracted: config, email, subject, saved, availableModes, reviseModes,
+      fingerprint, extracted: config, email, subject, saved, availableModes, reviseModes, confirmBlocked: !closed,
       offers: <EmailOfferDrafts offers={intake.offers} />,
       source,
       questions,

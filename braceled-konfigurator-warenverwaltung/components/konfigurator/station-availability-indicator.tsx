@@ -8,11 +8,13 @@ export function StationAvailabilityIndicator({
   station,
   availability,
   loading,
+  requiredCount = 1,
 }: {
   station: string
   kanalanzahl?: number
   availability: StationAvailability | null
   loading?: boolean
+  requiredCount?: number
 }) {
   if (loading) {
     return (
@@ -54,6 +56,7 @@ export function StationAvailabilityIndicator({
         </div>
       </div>
 
+      {requiredCount > 1 && <p className="text-sm">Für den Repeater werden {requiredCount} PRO-Basisstationen benötigt.</p>}
       <p className="text-sm">
         {availability.verfuegbar ? (
           <span className="text-green-700 font-medium">

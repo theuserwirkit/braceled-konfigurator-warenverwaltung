@@ -14,13 +14,15 @@ import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
 import { getCustomerEditAccess } from "@/lib/konfigurator/customer-edit-access"
 import { mergeCustomerEditConfig } from "@/lib/konfigurator/quote-customer-edit"
+import { getConfiguratorPreview, publicProductAvailability } from "@/lib/konfigurator/configurator-preview"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
-import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
+import { publicQuoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 
 const sessionBodySchema = z.object({
   action: z.string().max(50).optional(),
   editToken: z.uuid().optional(),
-  config: quoteConfigSchema,
+  includeStock: z.boolean().optional(),
+  config: publicQuoteConfigSchema,
 })
 
 export async function GET(request: NextRequest) {
@@ -67,14 +69,23 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const { action, editToken } = parsed.data
+  const { action, editToken, includeStock = true } = parsed.data
   let rawConfig = parsed.data.config as QuoteConfig
+  let excludeBookingId: number | undefined
   if (editToken) {
     const access = await getCustomerEditAccess(editToken)
     if (!access.quote) return Response.json({ error: access.error }, { status: access.status })
     rawConfig = mergeCustomerEditConfig(access.quote.config_json, rawConfig)
+    excludeBookingId = access.quote.booking_id ?? undefined
   } else if (!localPreview && !(await getVerifiedLead())) {
     return Response.json({ error: "Nicht verifiziert" }, { status: 401 })
+  }
+
+  if (action === "preview") {
+    const result = await getConfiguratorPreview(rawConfig, {
+      edit: Boolean(editToken), includeStock: includeStock && (!localPreview || Boolean(editToken)), excludeBookingId,
+    })
+    return Response.json(result)
   }
 
   if (action === "price") {
@@ -89,10 +100,11 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "Lagerprüfung ist im lokalen Testzugang deaktiviert." }, { status: 503 })
   }
 
+  const stockContext = { excludeBookingId }
   const kanalanzahl = editToken
     ? rawConfig.kanalanzahl
     : usesArmbandLager(rawConfig.produkt)
-      ? await resolveKanalanzahlForConfig(rawConfig)
+      ? await resolveKanalanzahlForConfig(rawConfig, stockContext)
       : undefined
   const config: QuoteConfig =
     kanalanzahl != null ? { ...rawConfig, kanalanzahl } : rawConfig
@@ -105,26 +117,13 @@ export async function POST(request: NextRequest) {
       von: config.von,
       bis: config.bis,
       kanalanzahl: config.kanalanzahl,
-    })
+    }, stockContext)
     // Keine exakten Stückzahlen an den Konfigurator-Client
-    const {
-      frei: _frei,
-      bestand: _bestand,
-      belegt: _belegt,
-      fehlt: _fehlt,
-      ...publicResult
-    } = result
-    return Response.json({ ...publicResult, kanalanzahl })
+    return Response.json({ ...publicProductAvailability(result), kanalanzahl })
   }
 
   if (action === "station-availability") {
-    const result = await checkStationAvailability({
-      station: config.station,
-      stationModus: config.station === "pro" ? "miete" : config.stationModus,
-      kanalanzahl: config.kanalanzahl,
-      von: config.von,
-      bis: config.bis,
-    })
+    const result = await checkStationAvailability(config, stockContext)
     return Response.json({ ...result, kanalanzahl })
   }
 
@@ -145,8 +144,9 @@ export async function POST(request: NextRequest) {
       bis: config.bis,
       kanalanzahl: config.kanalanzahl,
       produkt: config.produkt,
+      modus: config.modus,
       gruppenGroessen: normalizeGruppenGroessen(config).slice(0, config.gruppen),
-    })
+    }, stockContext)
     return Response.json({ ...result, kanalanzahl })
   }
 

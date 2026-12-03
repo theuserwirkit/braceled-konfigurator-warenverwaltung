@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { OrderTodo } from "@/lib/konfigurator/order-todo-priority"
 
 const OrderTodoContext = createContext<OrderTodo[]>([])
+const REFRESH_INTERVAL_MS = 60_000
 
 export function useOrderTodos() {
   return useContext(OrderTodoContext)
@@ -20,6 +21,7 @@ export function OrderTodoFeed({ todos, children, live = true }: {
   useEffect(() => {
     if (!live) return
     let request: AbortController | null = null
+    let interval: number | undefined
     function refresh() {
       if (request || document.visibilityState !== "visible") return
       const controller = new AbortController()
@@ -34,12 +36,22 @@ export function OrderTodoFeed({ todos, children, live = true }: {
         .catch(() => undefined)
         .finally(() => { request = null })
     }
-    const interval = window.setInterval(refresh, 30_000)
-    document.addEventListener("visibilitychange", refresh)
+    function scheduleRefresh() {
+      window.clearInterval(interval)
+      if (document.visibilityState === "visible") {
+        interval = window.setInterval(refresh, REFRESH_INTERVAL_MS)
+      }
+    }
+    function handleVisibilityChange() {
+      refresh()
+      scheduleRefresh()
+    }
+    scheduleRefresh()
+    document.addEventListener("visibilitychange", handleVisibilityChange)
     return () => {
       request?.abort()
       window.clearInterval(interval)
-      document.removeEventListener("visibilitychange", refresh)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
     }
   }, [live, todos])
 

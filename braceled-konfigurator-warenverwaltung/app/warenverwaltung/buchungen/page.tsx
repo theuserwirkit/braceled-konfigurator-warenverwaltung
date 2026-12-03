@@ -1,12 +1,4 @@
-import {
-  getBookings,
-  getGroups,
-  getBatches,
-  getBases,
-  getCustomers,
-  getOpenRentals,
-  getInventoryLots,
-} from "@/lib/actions/bookings"
+import { getBookings } from "@/lib/actions/bookings"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import {
@@ -25,35 +17,13 @@ export default async function BuchungenPage() {
   const userCanEdit = await canEdit(user)
   const userCanAdmin = await canAdmin(user)
 
-  const [
-    bookings,
-    groups,
-    batches,
-    bases,
-    customers,
-    openRentals,
-    inventoryLots,
-    quoteStats,
-  ] = await Promise.all([
+  const [bookings, quoteStats] = await Promise.all([
     getBookings(),
-    getGroups(),
-    getBatches(),
-    getBases(),
-    getCustomers(),
-    getOpenRentals(),
-    getInventoryLots(),
     userCanEdit ? getQuoteRequestStats() : Promise.resolve({}),
   ])
 
   return (
-    <BookingModalProvider
-      groups={groups}
-      batches={batches}
-      bases={bases}
-      customers={customers}
-      openRentals={openRentals}
-      inventoryLots={inventoryLots}
-    >
+    <BookingModalProvider>
       <OperationsShell
         activeTab="buchungen"
         quoteStats={quoteStats}

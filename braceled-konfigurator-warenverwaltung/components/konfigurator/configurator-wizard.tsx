@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
@@ -27,6 +27,7 @@ import {
   getDruckArtOptions,
   LIEFERLAND_INFO,
   LIEFERLAND_OPTIONS,
+  getDeliveryCountryShipping,
   TECHNIKER_CARD_IMAGE,
   GRUPPEN_INFO,
   DRUCK_INFO,
@@ -92,8 +93,9 @@ import { GruppenVerteilungsSlider } from "@/components/konfigurator/gruppen-vert
 import { WristbandMockup } from "@/components/konfigurator/wristband-mockup"
 import { readMockupCalibrateFromLocation } from "@/lib/konfigurator/mockup-calibration"
 
-import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
+import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, loadDesignerDraft, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
 import { showProgrammingProblem, showScenesForGroups, showStationProblem } from "@/lib/konfigurator/show-design"
+import { requiredStationCount } from "@/lib/konfigurator/warehouse-material"
 
 const STEPS = [
   { label: "Event", question: "Was planen Sie?" },
@@ -150,23 +152,83 @@ const DEFAULT_CONFIG: QuoteConfig = {
   gruppenGroessen: [],
 }
 
-async function requestSessionAction<T>(
-  action: "price" | "availability" | "station-availability" | "group-availability",
+type SessionPreview = {
+  price: PreisEngineResult
+  availability: AvailabilityResponse | null
+  stationAvailability: StationAvailability | null
+  groupAvailability: GroupProgrammingAvailability | null
+  kanalanzahl?: number
+}
+
+type StockPreview = {
+  key: string
+  availability: SessionPreview["availability"]
+  stationAvailability: SessionPreview["stationAvailability"]
+  groupAvailability: SessionPreview["groupAvailability"]
+  kanalanzahl?: number
+}
+
+function previewRequest(config: QuoteConfig, gruppenGroessen: number[]) {
+  const stock = {
+    produkt: config.produkt,
+    modus: config.modus,
+    menge: config.menge,
+    von: config.von,
+    bis: config.bis,
+    gruppen: config.gruppen,
+    gruppenGroessen,
+    kanalanzahl: config.kanalanzahl,
+    station: config.station,
+    stationModus: config.stationModus,
+    repeaterBasisstation: config.repeaterBasisstation,
+  }
+  return {
+    stockKey: JSON.stringify(stock),
+    configJson: JSON.stringify({
+      ...stock,
+      variante: config.variante,
+      druck: config.druck,
+      druckArt: config.druckArt,
+      druckTextilband: config.druckTextilband,
+      probedruckOption: config.probedruckOption,
+      probedruck: config.probedruck,
+      lieferpaket: config.lieferpaket,
+      lieferzeit: config.lieferzeit,
+      lieferart: config.lieferart,
+      flexRueckgabe: config.flexRueckgabe,
+      flex: config.flex,
+      land: config.land,
+      techniker: config.techniker,
+      technikerTage: config.techniker ? config.technikerTage : undefined,
+      technikerKm: config.techniker ? config.technikerKm : undefined,
+      technikerSteuerpult: config.techniker ? config.technikerSteuerpult : undefined,
+      vorprogrammiertZusenden: config.vorprogrammiertZusenden,
+      showDesign: config.vorprogrammiertZusenden ? config.showDesign : undefined,
+    }),
+  }
+}
+
+async function requestSessionPreview(
   config: QuoteConfig,
-  editToken?: string,
-  signal?: AbortSignal,
-): Promise<T> {
+  editToken: string | undefined,
+  includeStock: boolean,
+  signal: AbortSignal,
+): Promise<SessionPreview> {
   const response = await fetch("/api/konfigurator/session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, config, editToken }),
+    body: JSON.stringify({ action: "preview", config, editToken, includeStock }),
     signal,
   })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
     throw new Error(typeof data?.error === "string" ? data.error : "Der Konfigurator ist gerade nicht verfügbar.")
   }
-  return data as T
+  const price = data.price as PreisEngineResult | undefined
+  const validPrice = price?.gueltig === true ? Array.isArray(price.positionen) :
+    price?.gueltig === false && Array.isArray(price.fehler)
+  if (!validPrice) throw new Error("Preis konnte nicht berechnet werden.")
+  return data as SessionPreview
 }
 
 export function ConfiguratorWizard({
@@ -186,30 +248,28 @@ export function ConfiguratorWizard({
 }) {
   const router = useRouter()
   const [step, setStep] = useState(0)
-  const [config, setConfig] = useState<QuoteConfig>(
-    initialConfig
-      ? {
-          ...DEFAULT_CONFIG,
-          kontaktName: initialContact?.kontaktName || "",
-          kontaktFirma: initialContact?.kontaktFirma || "",
-          kontaktTelefon: initialContact?.kontaktTelefon || "",
-          ...initialConfig,
-        }
-      : {
-          ...DEFAULT_CONFIG,
-          kontaktName: initialContact?.kontaktName || "",
-          kontaktFirma: initialContact?.kontaktFirma || "",
-          kontaktTelefon: initialContact?.kontaktTelefon || "",
-        },
-  )
-  const [price, setPrice] = useState<PreisEngineResult | null>(null)
-  const [pricedConfig, setPricedConfig] = useState<QuoteConfig | null>(null)
-  const [availability, setAvailability] = useState<AvailabilityResponse | null>(null)
-  const [loadingAvailability, setLoadingAvailability] = useState(false)
-  const [stationAvailability, setStationAvailability] = useState<StationAvailability | null>(null)
-  const [groupAvailability, setGroupAvailability] = useState<GroupProgrammingAvailability | null>(null)
-  const [loadingGroupAvailability, setLoadingGroupAvailability] = useState(false)
-  const [loadingPrice, setLoadingPrice] = useState(false)
+  const [config, setConfig] = useState<QuoteConfig>(() => {
+    const draft = !initialConfig && !editMode && userEmail ? loadDesignerDraft(userEmail) : null
+    const savedConfig = draft ? {
+      ...draft,
+      ...(draft.station !== "pro" ? { gruppen: 0, gruppenGroessen: [] } : {}),
+      showDesign: draft.showDesign?.scenes.length || draft.showDesign?.placement ? draft.showDesign : undefined,
+    } : initialConfig
+    return {
+      ...DEFAULT_CONFIG,
+      kontaktName: initialContact?.kontaktName || "",
+      kontaktFirma: initialContact?.kontaktFirma || "",
+      kontaktTelefon: initialContact?.kontaktTelefon || "",
+      ...savedConfig,
+      staffFineGroups: editMode ? savedConfig?.staffFineGroups : undefined,
+    }
+  })
+  const [preview, setPreview] = useState<{
+    key: string
+    price: PreisEngineResult
+    stock: StockPreview | null
+    stockError?: boolean
+  } | null>(null)
   const [logoUploading, setLogoUploading] = useState(false)
   const [localLogoPreview, setLocalLogoPreview] = useState<string | null>(null)
   const [logoError, setLogoError] = useState<string | null>(null)
@@ -224,7 +284,7 @@ export function ConfiguratorWizard({
   const [mockupCalibrate, setMockupCalibrate] = useState(false)
   const [mobileOfferOpen, setMobileOfferOpen] = useState(false)
   const [desktopOffer, setDesktopOffer] = useState(false)
-  const requestAbortRef = useRef<AbortController | null>(null)
+  const lastStock = useRef<StockPreview | null>(null)
   const distanceDebounceRef = useRef<number | null>(null)
   const wizardTopRef = useRef<HTMLDivElement>(null)
   const skipStepScrollRef = useRef(true)
@@ -401,74 +461,6 @@ export function ConfiguratorWizard({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- debounced Entfernung bei Adressänderung
   }, [config.technikerAdresse])
 
-  const fetchPrice = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
-    setLoadingPrice(true)
-    try {
-      const data = await requestSessionAction<PreisEngineResult>("price", cfg, editToken, signal)
-      if (!signal?.aborted) {
-        const validResult = data.gueltig === true ? Array.isArray(data.positionen) :
-          data.gueltig === false && Array.isArray(data.fehler)
-        if (!validResult) throw new Error("Preis konnte nicht berechnet werden.")
-        setPrice(data)
-        setPricedConfig(cfg)
-      }
-    } catch (error) {
-      if (!signal?.aborted) {
-        setPrice({ gueltig: false, fehler: [error instanceof Error ? error.message : "Preis konnte nicht berechnet werden."] })
-        setPricedConfig(null)
-      }
-    } finally {
-      if (!signal?.aborted) setLoadingPrice(false)
-    }
-  }, [editToken])
-
-  const fetchAvailability = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
-    if (!cfg.von) {
-      setAvailability(null)
-      setLoadingAvailability(false)
-      return
-    }
-    setLoadingAvailability(true)
-    try {
-      const data = await requestSessionAction<AvailabilityResponse>("availability", cfg, editToken, signal)
-      if (!signal?.aborted) setAvailability(data)
-    } catch {
-      if (!signal?.aborted) setAvailability(null)
-    } finally {
-      if (!signal?.aborted) setLoadingAvailability(false)
-    }
-  }, [editToken])
-
-  const fetchStationAvailability = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
-    if (cfg.station === "keine") {
-      setStationAvailability(null)
-      return
-    }
-    try {
-      const data = await requestSessionAction<StationAvailability>("station-availability", cfg, editToken, signal)
-      if (!signal?.aborted) setStationAvailability(data)
-    } catch {
-      if (!signal?.aborted) setStationAvailability(null)
-    }
-  }, [editToken])
-
-  const fetchGroupAvailability = useCallback(async (cfg: QuoteConfig, signal?: AbortSignal) => {
-    if (!cfg.von || cfg.gruppen <= 0 || cfg.station !== "pro") {
-      setGroupAvailability(null)
-      setLoadingGroupAvailability(false)
-      return
-    }
-    setLoadingGroupAvailability(true)
-    try {
-      const data = await requestSessionAction<GroupProgrammingAvailability>("group-availability", cfg, editToken, signal)
-      if (!signal?.aborted) setGroupAvailability(data)
-    } catch {
-      if (!signal?.aborted) setGroupAvailability(null)
-    } finally {
-      if (!signal?.aborted) setLoadingGroupAvailability(false)
-    }
-  }, [editToken])
-
   async function handleLogoUpload(file: File) {
     if (file.size > MAX_LOGO_BYTES) {
       setLogoError(`Datei zu groß (max. ${MAX_LOGO_SIZE_MB} MB).`)
@@ -511,6 +503,7 @@ export function ConfiguratorWizard({
   }, [config.von, config.lieferpaket, config.flexRueckgabe, config.druck, config.techniker])
 
   const lieferpaket = normalizeLieferpaket(config)
+  const shipping = getDeliveryCountryShipping(config.land, lieferpaket)
   const flexRueckgabe = normalizeFlexRueckgabe(config)
   const probedruckOption = normalizeProbedruckOption(config)
   const druckArt = normalizeDruckArt(config)
@@ -524,26 +517,52 @@ export function ConfiguratorWizard({
     try { setLocalLogoPreview(localStorage.getItem(LOCAL_DRAFT_LOGO_KEY)) } catch { /* optional storage */ }
   }, [hasLocalLogo])
 
-  const requestConfig = useMemo<QuoteConfig>(
-    () => ({
-      ...DEFAULT_CONFIG,
-      ...config,
-      gruppenGroessen: normalizeGruppenGroessen(config).slice(0, config.gruppen),
-    }),
-    // Gesamtes config: sonst fallen Flags wie druckTextilband aus der Preis-API heraus
-    [config],
-  )
+  const staffFineEdit = editMode && config.staffFineGroups === true
+  const gruppenGroessen = normalizeGruppenGroessen(config)
+  const gruppenVerteilungValid = gruppenVerteilungGueltig(gruppenGroessen, config.menge, staffFineEdit)
+  const { configJson, stockKey } = previewRequest(config, gruppenGroessen)
+  const activePreview = preview?.key === configJson ? preview : null
+  const price = activePreview?.price ?? null
+  const loadingPrice = !activePreview
+  const stock = preview?.stock?.key === stockKey ? preview.stock : null
+  const stockError = activePreview?.stockError
+  const availability = stock?.availability ?? null
+  const stationAvailability = stock?.stationAvailability ?? null
+  const groupAvailability = stock?.groupAvailability ?? null
+  const loadingAvailability = !localPreview && Boolean(config.von) && !stock && !stockError
+  const loadingGroupAvailability = loadingAvailability && config.station === "pro" && config.gruppen > 0
 
   useEffect(() => {
-    requestAbortRef.current?.abort()
+    if (lastStock.current?.key !== stockKey) lastStock.current = null
     const controller = new AbortController()
-    requestAbortRef.current = controller
-    const timer = window.setTimeout(() => {
-      void fetchPrice(requestConfig, controller.signal)
-      if (!localPreview) {
-        void fetchAvailability(requestConfig, controller.signal)
-        void fetchStationAvailability(requestConfig, controller.signal)
-        void fetchGroupAvailability(requestConfig, controller.signal)
+
+    const timer = window.setTimeout(async () => {
+      const current = JSON.parse(configJson) as QuoteConfig
+      const previousStock = lastStock.current
+      const includeStock = !localPreview && Boolean(current.von) && !previousStock
+      if (!editToken && previousStock?.kanalanzahl !== undefined) {
+        current.kanalanzahl = previousStock.kanalanzahl
+      }
+      try {
+        const result = await requestSessionPreview(current, editToken, includeStock, controller.signal)
+        if (controller.signal.aborted) return
+        const nextStock = includeStock ? {
+          key: stockKey,
+          availability: result.availability,
+          stationAvailability: result.stationAvailability,
+          groupAvailability: result.groupAvailability,
+          kanalanzahl: result.kanalanzahl,
+        } : previousStock
+        lastStock.current = nextStock
+        setPreview({ key: configJson, price: result.price, stock: nextStock })
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setPreview({
+          key: configJson,
+          price: { gueltig: false, fehler: [error instanceof Error ? error.message : "Preis konnte nicht berechnet werden."] },
+          stock: previousStock,
+          stockError: includeStock,
+        })
       }
     }, 400)
 
@@ -551,20 +570,12 @@ export function ConfiguratorWizard({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [
-    requestConfig,
-    localPreview,
-    fetchPrice,
-    fetchAvailability,
-    fetchStationAvailability,
-    fetchGroupAvailability,
-  ])
+  }, [configJson, stockKey, editToken, localPreview])
 
-  const gruppenGroessen = normalizeGruppenGroessen(config)
   const maxGruppen =
     config.produkt === "textilband"
-      ? Math.min(maxGruppenAnzahl(config.menge), TEXTILBAND_MAX_GRUPPEN)
-      : maxGruppenAnzahl(config.menge)
+      ? Math.min(maxGruppenAnzahl(config.menge, staffFineEdit), TEXTILBAND_MAX_GRUPPEN)
+      : maxGruppenAnzahl(config.menge, staffFineEdit)
   const tageBisEvent = config.von ? daysUntilEvent(config.von) : null
   const werktageBisEvent = config.von ? workdaysUntilEvent(config.von) : null
   const kurzeLieferzeit =
@@ -605,7 +616,7 @@ export function ConfiguratorWizard({
       if (!config.von) return false
       if (config.station === "pro" && config.gruppen < GRUPPEN_MIN) return false
       if (config.gruppen > 0 && config.station !== "pro") return false
-      if (config.station === "pro" && !gruppenVerteilungGueltig(gruppenGroessen, config.menge)) {
+      if (config.station === "pro" && !gruppenVerteilungValid) {
         return false
       }
       if (config.techniker) {
@@ -629,7 +640,7 @@ export function ConfiguratorWizard({
 
   const plzValid = normalizePlz(config.kontaktPlz || "").length === 5
   const step2GruppenInvalid =
-    config.station === "pro" && !gruppenVerteilungGueltig(gruppenGroessen, config.menge)
+    config.station === "pro" && !gruppenVerteilungValid
   const step4LieferpaketInvalid =
     !hasAllowedLieferpaket(werktageBisEvent) ||
     !isLieferpaketAllowed(lieferpaket, werktageBisEvent)
@@ -661,7 +672,7 @@ export function ConfiguratorWizard({
       setError(showProblem)
       return
     }
-    if (pricedConfig !== requestConfig || !price?.gueltig) {
+    if (!price?.gueltig) {
       setError("Preis konnte nicht berechnet werden")
       return
     }
@@ -1122,149 +1133,154 @@ export function ConfiguratorWizard({
                 </div>
                 <div className="space-y-3">
                   <Label>Menge: {config.menge.toLocaleString("de-DE")} Stück</Label>
-                  <StepperSlider
-                    min={MIN_MENGE}
-                    max={MAX_MENGE}
-                    step={MENGE_STEP}
-                    value={config.menge}
-                    onChange={(menge) => updateConfig({ menge })}
-                    suffix="Stück"
-                    aria-label="Menge"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    {MIN_MENGE.toLocaleString("de-DE")}–{MAX_MENGE.toLocaleString("de-DE")} in{" "}
-                    {MENGE_STEP}er-Schritten
-                  </p>
+                  {staffFineEdit ? (
+                    <p className="text-xs text-muted-foreground">Die Stückzahl wurde vom Team festgelegt.</p>
+                  ) : (
+                    <>
+                      <StepperSlider
+                        min={MIN_MENGE}
+                        max={MAX_MENGE}
+                        step={MENGE_STEP}
+                        value={config.menge}
+                        onChange={(menge) => updateConfig({ menge })}
+                        suffix="Stück"
+                        aria-label="Menge"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        {MIN_MENGE.toLocaleString("de-DE")}–{MAX_MENGE.toLocaleString("de-DE")} in{" "}
+                        {MENGE_STEP}er-Schritten
+                      </p>
+                    </>
+                  )}
                 </div>
 
                 {usesArmbandLager(config.produkt) && (
                   <div className="space-y-4">
-                    <div className="rounded-lg border p-4 space-y-4">
-                      <div className="flex items-center justify-between gap-4">
+                    <div className={cn("grid gap-3", config.produkt === "textilband" && "sm:grid-cols-2")}>
+                      <div className="flex items-start justify-between gap-4 rounded-lg border p-4">
                         <div>
-                          <Label>
-                            {config.produkt === "textilband"
-                              ? "LED-Element bedrucken"
-                              : DRUCK_INFO.title}
+                          <Label htmlFor="druck-led">
+                            {config.produkt === "textilband" ? "LED-Element bedrucken" : DRUCK_INFO.title}
                           </Label>
-                          <p className="text-xs text-muted-foreground mt-1">
+                          <p className="mt-1 text-xs text-muted-foreground" id="druck-led-hinweis">
                             {config.modus === "miete"
                               ? "Bedruckung des LED-Elements ist nur beim Kauf möglich."
                               : DRUCK_INFO.summary}
                           </p>
                         </div>
                         <Switch
+                          id="druck-led"
+                          aria-describedby="druck-led-hinweis"
                           checked={config.druck}
                           disabled={config.modus === "miete"}
                           onCheckedChange={(v) => updateConfig({ druck: v })}
                         />
                       </div>
-
-                      {config.modus === "kauf" && (
-                        <div className="pt-2 border-t space-y-4">
-                          <div className="space-y-3">
-                            <Label>Druckart</Label>
-                            <div className="grid gap-3 sm:grid-cols-2">
-                              {getDruckArtOptions(config.produkt).map((option) => (
-                                <OptionCard
-                                  key={option.value}
-                                  selected={config.druck && druckArt === option.value}
-                                  onClick={() =>
-                                    updateConfig({
-                                      druck: true,
-                                      druckArt: option.value as DruckArt,
-                                    })
-                                  }
-                                  title={option.label}
-                                  description={option.description}
-                                  priceHint={option.priceHint}
-                                  imageSrc={option.imageSrc}
-                                  imageAlt={option.label}
-                                />
-                              ))}
-                            </div>
-                          </div>
-
-                          {config.druck && druckArt === "logo" && (
-                            <div
-                              className={cn(
-                                fieldError(Boolean(config.logoId)) &&
-                                  "rounded-lg ring-2 ring-destructive p-2",
-                              )}
-                            >
-                              <RequiredLabel showError={fieldError(Boolean(config.logoId))}>
-                                Logo hochladen
-                              </RequiredLabel>
-                              <LogoPreview
-                                logoUrl={logoPreviewUrl}
-                                onFileSelect={handleLogoUpload}
-                                uploading={logoUploading}
-                                uploadError={logoError}
-                                produkt={config.produkt}
-                                onBrowseRequest={() =>
-                                  updateConfig({ druck: true, druckArt: "logo" })
-                                }
-                              />
-                              {fieldError(Boolean(config.logoId)) && (
-                                <p className="text-xs text-destructive mt-2">
-                                  Bitte laden Sie Ihr Logo hoch.
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          {config.druck && druckArt === "vollflaechig" && (
-                            <p className="text-xs text-muted-foreground leading-relaxed">
-                              Vollflächiger Druck ohne Logo-Konfigurator – Motiv und Freigabe klären
-                              wir nach Ihrer Anfrage.
-                            </p>
-                          )}
-
-                          {config.druck && druckArt === "logo" && (
-                            <div className="space-y-3">
-                              <Label>Probedruck (optional)</Label>
-                              <div className="grid gap-3 sm:grid-cols-2">
-                                {getProbedruckOptions(config.produkt).map((option) => (
-                                  <OptionCard
-                                    key={option.value}
-                                    selected={probedruckOption === option.value}
-                                    onClick={() =>
-                                      updateConfig({
-                                        probedruckOption: option.value as ProbedruckOption,
-                                      })
-                                    }
-                                    title={option.label}
-                                    description={option.description}
-                                    imageSrc={option.imageSrc}
-                                    imageAlt={option.label}
-                                    priceHint={
-                                      option.preisNetto > 0
-                                        ? `+${formatEur(option.preisNetto)} netto`
-                                        : "Kein Aufpreis"
-                                    }
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {config.produkt === "textilband" && (
-                      <div className="rounded-lg border p-4">
-                        <div className="flex items-center justify-between gap-4">
+                      {config.produkt === "textilband" && (
+                        <div className="flex items-start justify-between gap-4 rounded-lg border p-4">
                           <div>
-                            <Label>{TEXTILBAND_DRUCK_INFO.title}</Label>
-                            <p className="text-xs text-muted-foreground mt-1">
+                            <Label htmlFor="druck-textilband">{TEXTILBAND_DRUCK_INFO.title}</Label>
+                            <p className="mt-1 text-xs text-muted-foreground" id="druck-textilband-hinweis">
                               {TEXTILBAND_DRUCK_INFO.description}
                             </p>
                           </div>
                           <Switch
+                            id="druck-textilband"
+                            aria-describedby="druck-textilband-hinweis"
                             checked={Boolean(config.druckTextilband)}
                             onCheckedChange={(v) => updateConfig({ druckTextilband: v })}
                           />
                         </div>
+                      )}
+                    </div>
+
+                    {config.modus === "kauf" && (
+                      <div className="space-y-4 rounded-lg border p-4">
+                        <div className="space-y-3">
+                          <Label>{config.produkt === "textilband" ? "Druckart am LED-Element" : "Druckart"}</Label>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            {getDruckArtOptions(config.produkt).map((option) => (
+                              <OptionCard
+                                key={option.value}
+                                selected={config.druck && druckArt === option.value}
+                                onClick={() =>
+                                  updateConfig({
+                                    druck: true,
+                                    druckArt: option.value as DruckArt,
+                                  })
+                                }
+                                title={option.label}
+                                description={option.description}
+                                priceHint={option.priceHint}
+                                imageSrc={option.imageSrc}
+                                imageAlt={option.label}
+                              />
+                            ))}
+                          </div>
+                        </div>
+
+                        {config.druck && druckArt === "logo" && (
+                          <div
+                            className={cn(
+                              fieldError(Boolean(config.logoId)) &&
+                                "rounded-lg ring-2 ring-destructive p-2",
+                            )}
+                          >
+                            <RequiredLabel showError={fieldError(Boolean(config.logoId))}>
+                              Logo hochladen
+                            </RequiredLabel>
+                            <LogoPreview
+                              logoUrl={logoPreviewUrl}
+                              onFileSelect={handleLogoUpload}
+                              uploading={logoUploading}
+                              uploadError={logoError}
+                              produkt={config.produkt}
+                              onBrowseRequest={() =>
+                                updateConfig({ druck: true, druckArt: "logo" })
+                              }
+                            />
+                            {fieldError(Boolean(config.logoId)) && (
+                              <p className="text-xs text-destructive mt-2">
+                                Bitte laden Sie Ihr Logo hoch.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {config.druck && druckArt === "vollflaechig" && (
+                          <p className="text-xs text-muted-foreground leading-relaxed">
+                            Vollflächiger Druck ohne Logo-Konfigurator – Motiv und Freigabe klären
+                            wir nach Ihrer Anfrage.
+                          </p>
+                        )}
+
+                        {config.druck && druckArt === "logo" && (
+                          <div className="space-y-3">
+                            <Label>Probedruck (optional)</Label>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              {getProbedruckOptions(config.produkt).map((option) => (
+                                <OptionCard
+                                  key={option.value}
+                                  selected={probedruckOption === option.value}
+                                  onClick={() =>
+                                    updateConfig({
+                                      probedruckOption: option.value as ProbedruckOption,
+                                    })
+                                  }
+                                  title={option.label}
+                                  description={option.description}
+                                  imageSrc={option.imageSrc}
+                                  imageAlt={option.label}
+                                  priceHint={
+                                    option.preisNetto > 0
+                                      ? `+${formatEur(option.preisNetto)} netto`
+                                      : "Kein Aufpreis"
+                                  }
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1282,9 +1298,9 @@ export function ConfiguratorWizard({
                       hideDetails={editMode}
                       produkt={config.produkt}
                     />
-                    {!loadingAvailability && !availability && config.von && (
+                    {!localPreview && !loadingAvailability && !availability && config.von && (
                       <p className="text-sm text-muted-foreground py-2">
-                        Verfügbarkeit wird geladen …
+                        {stockError ? "Verfügbarkeit konnte nicht geprüft werden." : "Verfügbarkeit wird geladen …"}
                       </p>
                     )}
                     {!config.von && (
@@ -1407,6 +1423,8 @@ export function ConfiguratorWizard({
                     <StationAvailabilityIndicator
                       station={config.station}
                       availability={stationAvailability}
+                      loading={loadingAvailability}
+                      requiredCount={requiredStationCount(config)}
                     />
                     {stationAvailability && !stationAvailability.verfuegbar && (
                       <p className="text-sm text-destructive rounded-lg border border-destructive/30 bg-destructive/5 p-3">
@@ -1432,33 +1450,47 @@ export function ConfiguratorWizard({
                       <p className="text-xs text-muted-foreground leading-relaxed">
                         {GRUPPEN_INFO.description}
                       </p>
-                      <StepperSlider
-                        min={GRUPPEN_MIN}
-                        max={maxGruppen}
-                        step={1}
-                        value={Math.min(config.gruppen, maxGruppen)}
-                        onChange={(gruppen) => updateConfig({ gruppen })}
-                        suffix="Gruppen"
-                        aria-label="Anzahl Gruppen"
-                      />
-                      <p className="text-xs text-muted-foreground">
-                        {config.gruppen === 1
-                          ? "Bei einer Gruppe entfällt die Programmierung."
-                          : `Je Gruppe ${GRUPPEN_INFO.preisProGruppeNetto} EUR netto.`}{" "}
-                        Max. {MAX_PHYSICAL_GROUPS} physische Lagergruppen pro Gruppe
-                        {maxGruppen < 20
-                          ? ` · bei ${config.menge} Bändern max. ${maxGruppen} Gruppen (je min. ${GRUPPEN_SLIDER_STEP} Stück)`
-                          : ""}
-                      </p>
+                      {staffFineEdit ? (
+                        <p className="text-xs text-muted-foreground">Die Gruppenverteilung wurde vom Team festgelegt.</p>
+                      ) : (
+                        <>
+                          <StepperSlider
+                            min={GRUPPEN_MIN}
+                            max={maxGruppen}
+                            step={1}
+                            value={Math.min(config.gruppen, maxGruppen)}
+                            onChange={(gruppen) => updateConfig({ gruppen })}
+                            suffix="Gruppen"
+                            aria-label="Anzahl Gruppen"
+                          />
+                          <p className="text-xs text-muted-foreground">
+                            {config.gruppen === 1
+                              ? "Bei einer Gruppe entfällt die Programmierung."
+                              : `Je Gruppe ${GRUPPEN_INFO.preisProGruppeNetto} EUR netto.`}{" "}
+                            Max. {MAX_PHYSICAL_GROUPS} physische Lagergruppen pro Gruppe
+                            {maxGruppen < 20
+                              ? ` · bei ${config.menge} Bändern max. ${maxGruppen} Gruppen (je min. ${GRUPPEN_SLIDER_STEP} Stück)`
+                              : ""}
+                          </p>
+                        </>
+                      )}
                     </div>
 
                     {config.gruppen > 0 && (
                       <div className="space-y-4 pt-2 border-t">
-                        <GruppenVerteilungsSlider
-                          menge={config.menge}
-                          groessen={gruppenGroessen}
-                          onChange={(next) => updateConfig({ gruppenGroessen: next })}
-                        />
+                        {staffFineEdit ? (
+                          <ul className="grid gap-1 text-sm sm:grid-cols-2" aria-label="Festgelegte Gruppenverteilung">
+                            {gruppenGroessen.map((groesse, index) => (
+                              <li key={index}>Gruppe {index + 1} · {groesse} Bänder</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <GruppenVerteilungsSlider
+                            menge={config.menge}
+                            groessen={gruppenGroessen}
+                            onChange={(next) => updateConfig({ gruppenGroessen: next })}
+                          />
+                        )}
 
                         <div className="min-h-[160px]">
                           {loadingGroupAvailability ? (
@@ -1688,20 +1720,20 @@ export function ConfiguratorWizard({
                   <Label>{LIEFERLAND_INFO.title}</Label>
                   <p className="text-xs text-muted-foreground">{LIEFERLAND_INFO.hinweis}</p>
                   <div className="grid items-stretch gap-3 sm:grid-cols-2">
-                    {LIEFERLAND_OPTIONS.map((opt) => (
-                      <OptionCard
-                        key={opt.value}
-                        selected={config.land === opt.value}
-                        onClick={() => updateConfig({ land: opt.value })}
-                        title={opt.label}
-                        description={opt.hinweis}
-                        priceHint={
-                          opt.nachAbsprache
-                            ? "nach Absprache"
-                            : `+${formatEur(opt.preisNetto)} netto`
-                        }
-                      />
-                    ))}
+                    {LIEFERLAND_OPTIONS.map((opt) => {
+                      const costs = getDeliveryCountryShipping(opt.value, lieferpaket)
+                      return (
+                        <OptionCard
+                          key={opt.value}
+                          selected={config.land === opt.value}
+                          disabled={editMode}
+                          onClick={() => updateConfig({ land: opt.value })}
+                          title={opt.label}
+                          description={costs?.hinweis ?? opt.hinweis}
+                          priceHint={costs?.nachAbsprache ? "nach Absprache" : `+${formatEur(costs?.preisNetto ?? opt.preisNetto)} netto`}
+                        />
+                      )
+                    })}
                   </div>
                 </div>
 
@@ -1732,6 +1764,7 @@ export function ConfiguratorWizard({
                     {LIEFERPAKET_OPTIONS.map((p) => {
                       const allowed = isLieferpaketAllowed(p.value, werktageBisEvent)
                       const blockReason = getLieferpaketBlockReason(p.value, werktageBisEvent)
+                      const austriaShipping = config.land === "AT" ? getDeliveryCountryShipping(config.land, p.value) : null
                       return (
                         <OptionCard
                           key={p.value}
@@ -1740,12 +1773,14 @@ export function ConfiguratorWizard({
                           onClick={() => updateConfig({ lieferpaket: p.value })}
                           title={p.label}
                           badge={p.badge}
-                          description={p.shortDescription}
+                          description={austriaShipping
+                            ? `${p.shortDescription} · Versand ${austriaShipping.nachAbsprache ? "nach Absprache" : `${formatEur(austriaShipping.preisNetto)} netto`}`
+                            : p.shortDescription}
                           warning={!allowed ? (blockReason ?? undefined) : undefined}
                           priceHint={
                             p.preisNetto > 0
                               ? `+${formatEur(p.preisNetto)} netto`
-                              : "kein Aufpreis"
+                              : austriaShipping ? "kein Paketaufschlag" : "kein Aufpreis"
                           }
                         />
                       )
@@ -1819,11 +1854,13 @@ export function ConfiguratorWizard({
                     `${PRODUCT_OPTIONS.find((p) => p.value === config.produkt)?.label} · ${config.modus} · ${config.menge} Stk.`,
                     config.druck
                       ? druckArt === "vollflaechig"
-                        ? "LED vollflächig bedruckt"
-                        : "LED mit Logo-Bedruckung"
+                        ? "LED-Element vollflächig bedruckt"
+                        : "LED-Element mit Logo-Bedruckung"
+                      : config.produkt === "textilband" ? "LED-Element ohne Druck" : null,
+                    config.produkt === "textilband"
+                      ? config.druckTextilband ? "Textilband bedruckt" : "Textilband ohne Druck"
                       : null,
-                    config.druckTextilband ? "Textilband bedruckt" : null,
-                    config.logoId ? "Logo hochgeladen" : null,
+                    config.druck && config.logoId ? "Logo hochgeladen" : null,
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -1863,7 +1900,7 @@ export function ConfiguratorWizard({
                         ? "Licht-Steuerpult vorhanden"
                         : null,
                     config.vorprogrammiertZusenden ? "Szenen vorprogrammieren" : null,
-                    config.repeaterBasisstation ? "Repeater / Reichweite (Info)" : null,
+                    config.repeaterBasisstation ? "Repeater / Reichweite · 2 PRO-Basisstationen" : null,
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -1874,12 +1911,9 @@ export function ConfiguratorWizard({
                   value={[
                     LIEFERLAND_OPTIONS.find((o) => o.value === config.land)?.label ||
                       config.land,
-                    config.druck
-                      ? druckArt === "vollflaechig"
-                        ? "Vollflächiger Druck"
-                        : "Logo-Bedruckung"
+                    config.land === "AT" && shipping
+                      ? `Versand ${shipping.nachAbsprache ? "nach Absprache" : `${formatEur(shipping.preisNetto)} netto`}`
                       : null,
-                    config.druckTextilband ? "Textilband-Bedruckung" : null,
                     getProbedruckLabel(probedruckOption),
                     getLieferpaketLabel(lieferpaket),
                     flexRueckgabe ? "Flex-Service" : null,
@@ -1932,7 +1966,7 @@ export function ConfiguratorWizard({
                   className="w-full"
                   size="lg"
                   onClick={handleSubmit}
-                  disabled={localPreview || submitting || logoUploading || pricedConfig !== requestConfig || !price?.gueltig}
+                  disabled={localPreview || submitting || logoUploading || !price?.gueltig}
                 >
                   {submitting ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

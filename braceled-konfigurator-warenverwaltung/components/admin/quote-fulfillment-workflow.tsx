@@ -50,7 +50,7 @@ import {
 } from "@/lib/konfigurator/fulfillment-status"
 import { VERSAND_DIENSTLEISTER_OPTIONS } from "@/lib/konfigurator/versand-dienstleister"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
-import { orderHasReturn } from "@/lib/konfigurator/order-workflow"
+import { orderHasReturn, orderNeedsProof } from "@/lib/konfigurator/order-workflow"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, QuoteRequest, VersandDienstleister } from "@/lib/konfigurator/types"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
@@ -160,7 +160,7 @@ export function QuoteFulfillmentWorkflow({
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmSendMail, setConfirmSendMail] = useState(true)
 
-  const hasDruck = Boolean(quote.config_json.druck)
+  const hasDruck = orderNeedsProof(quote.config_json, quote.print_required_at)
   const steps = getActiveFulfillmentSteps(hasDruck)
   const current = quote.fulfillment_status
   const returnRequired = orderHasReturn(quote.config_json)

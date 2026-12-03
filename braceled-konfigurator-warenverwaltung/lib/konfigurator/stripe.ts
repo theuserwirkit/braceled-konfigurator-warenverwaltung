@@ -11,7 +11,9 @@ import {
 } from "@/lib/konfigurator/product-info"
 import { getQuotePaymentAmountCents, QUOTE_PAYMENT_CURRENCY } from "@/lib/konfigurator/quote-payment"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
-import { readStripeOfferFeeNetCents } from "@/lib/konfigurator/stripe-offer-fee"
+import {
+  getStripeOfferFeeGrossCents, readLateStripeLink, readStripeOfferFeeNetCents, readStripeOfferFeeRateBps, stripeOfferFeeLabel,
+} from "@/lib/konfigurator/stripe-offer-fee"
 
 const STRIPE_NAME_MAX = 250
 const STRIPE_DESCRIPTION_MAX = 500
@@ -65,11 +67,9 @@ function formatInklLeistungen(config: QuoteConfig): string {
     parts.push(stationLabel)
   }
 
-  if (config.druck) {
-    parts.push(config.druckArt === "vollflaechig" ? "Vollflächendruck" : "Druck")
-  } else {
-    parts.push("ohne Druck")
-  }
+  if (config.druck) parts.push(config.druckArt === "vollflaechig" ? "LED-Vollflächendruck" : "LED-Druck")
+  if (config.druckTextilband) parts.push("Textilband-Bedruckung")
+  if (!config.druck && !config.druckTextilband) parts.push("ohne Druck")
 
   parts.push(config.techniker ? "Techniker" : "ohne Techniker")
 
@@ -135,12 +135,17 @@ export async function createCheckoutSessionForQuote(
 
   const { name, description } = buildStripeCheckoutLabels(quote, customer)
   const baseUrl = getAppBaseUrl()
+  const lateLink = readLateStripeLink(quote.price_snapshot_json)
+  const feeNetCents = lateLink?.feeNetCents ?? readStripeOfferFeeNetCents(quote.price_snapshot_json) ?? 0
+  const feeRateBps = lateLink?.rateBps ?? readStripeOfferFeeRateBps(quote.price_snapshot_json)
+  const feeGrossCents = getStripeOfferFeeGrossCents(feeNetCents)
+  const separateFee = feeGrossCents > 0 && feeGrossCents < amountCents
   const checkoutVersion = createHash("sha256").update(JSON.stringify([
-    quote.id, quote.accepted_at, quote.stripe_checkout_session_id, amountCents, name, description, customerEmail, baseUrl,
+    quote.id, quote.accepted_at, quote.stripe_checkout_session_id, amountCents, feeGrossCents, feeRateBps, name, description, customerEmail, baseUrl,
   ])).digest("hex")
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
-    ...((readStripeOfferFeeNetCents(quote.price_snapshot_json) ?? 0) > 0 ? { payment_method_types: ["card"] as ["card"] } : {}),
+    ...(feeNetCents > 0 ? { payment_method_types: ["card"] as ["card"] } : {}),
     customer_email: customerEmail,
     invoice_creation: { enabled: false },
     adaptive_pricing: { enabled: false },
@@ -148,7 +153,7 @@ export async function createCheckoutSessionForQuote(
       {
         price_data: {
           currency: QUOTE_PAYMENT_CURRENCY,
-          unit_amount: amountCents,
+          unit_amount: separateFee ? amountCents - feeGrossCents : amountCents,
           product_data: {
             name,
             description,
@@ -156,6 +161,14 @@ export async function createCheckoutSessionForQuote(
         },
         quantity: 1,
       },
+      ...(separateFee ? [{
+        price_data: {
+          currency: QUOTE_PAYMENT_CURRENCY,
+          unit_amount: feeGrossCents,
+          product_data: { name: stripeOfferFeeLabel(feeRateBps) },
+        },
+        quantity: 1,
+      }] : []),
     ],
     metadata: {
       quote_request_id: String(quote.id),

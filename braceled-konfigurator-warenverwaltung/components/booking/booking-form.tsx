@@ -15,17 +15,13 @@ import {
   getAvailabilityForGroupByDateRange,
   getBaseAvailabilityByDateRange,
 } from "@/lib/actions/bookings"
-import type { BaseRow, BookingType, BookingStatus } from "@/lib/types"
+import type { BookingFormOptions, BookingType, BookingStatus } from "@/lib/types"
 import { formatGroupDisplayLabel } from "@/lib/konfigurator/leuchtgruppen"
 import { Loader2, Plus, Trash2, Package } from "lucide-react"
 import { Card } from "@/components/ui/card"
 import { Combobox } from "@/components/ui/combobox"
 
-interface BookingFormProps {
-  groups: Array<{ id: number; name: string }>
-  batches: Array<{ id: number; code: string; funktionsumfang: string; lieferant?: string | null; lieferdatum?: string | Date }>
-  customers: Array<{ id: number; name: string; email: string | null; telefon: string | null }>
-  bases: Array<{ id: number; bezeichnung: string; hersteller: string; kanalanzahl: number; firmwareversion: string | null; funktionsumfang: string | null; batch_id?: number | null }>
+interface BookingFormProps extends BookingFormOptions {
   onSuccess: () => void
   onBookingCreated?: (bookingId: number) => void
   prefilledBookingType?: BookingType | null
@@ -86,7 +82,7 @@ export function BookingForm({
 
   useEffect(() => {
     if (batchId) {
-      getBasesByBatch(batchId).then((data) => setFilteredBases(data as unknown as BaseRow[]))
+      getBasesByBatch(batchId).then((data) => setFilteredBases(data as BookingFormOptions["bases"]))
     } else {
       setFilteredBases(bases)
     }

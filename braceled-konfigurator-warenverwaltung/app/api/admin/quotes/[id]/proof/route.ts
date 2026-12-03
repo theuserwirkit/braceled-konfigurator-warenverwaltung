@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache"
 import sharp from "sharp"
 import { canAdmin, canEdit, getUser } from "@/lib/auth"
 import { getDb, withInteractiveTransaction } from "@/lib/db"
-import { reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { orderNeedsProof, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
 
 type Context = { params: Promise<{ id: string }> }
@@ -52,7 +52,7 @@ export async function POST(request: Request, { params }: Context) {
 
   const saved = await withInteractiveTransaction(async (query) => {
     const quote = await getQuoteByIdInternal(quoteId, query)
-    if (!quote || quote.status !== "paid" || quote.archived_at || !quote.config_json.druck ||
+    if (!quote || quote.status !== "paid" || quote.archived_at || !orderNeedsProof(quote.config_json, quote.print_required_at) ||
         !reachedStatus(quote.fulfillment_status, "verpackt") || reachedStatus(quote.fulfillment_status, "bedruckt")) return false
     await query("UPDATE quote_print_proofs SET is_current = FALSE WHERE quote_id = $1 AND is_current", [quoteId])
     await query("INSERT INTO quote_print_proofs (id, quote_id, image_data) VALUES ($1, $2, $3)", [randomUUID(), quoteId, image])

@@ -10,6 +10,7 @@ import { isStripeConfigured } from "@/lib/konfigurator/stripe"
 import { getEmailOfferIntake } from "@/lib/konfigurator/email-offer-intake"
 import { EMAIL_OFFER_INBOX } from "@/lib/konfigurator/email-offer-reference"
 import { getManualOfferConfigurationError } from "@/lib/konfigurator/manual-offer"
+import { BILLING_COUNTRY_OPTIONS } from "@/lib/konfigurator/billing-country"
 
 export const dynamic = "force-dynamic"
 
@@ -49,6 +50,7 @@ export default async function NeuerAuftragPage({ searchParams }: {
 
         <h2 className="text-2xl font-bold">Neuer Auftrag</h2>
         <ManualQuoteForm
+          billingCountries={BILLING_COUNTRY_OPTIONS}
           stripeConfigured={isStripeConfigured()}
           configurationError={getManualOfferConfigurationError()}
         />

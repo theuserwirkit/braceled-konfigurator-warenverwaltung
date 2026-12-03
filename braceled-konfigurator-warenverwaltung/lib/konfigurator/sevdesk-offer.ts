@@ -10,6 +10,7 @@ import {
   SZENARIO_OPTIONS,
   STATION_DETAIL,
   DRUCK_INFO,
+  TEXTILBAND_DRUCK_INFO,
   getProbedruckLabel,
   modusAnzeige,
   normalizeDruckArt,
@@ -20,7 +21,11 @@ import { isSevdeskConfigured, sevdeskFetch, sevdeskJson } from "@/lib/konfigurat
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
-import { getStripeOfferFeeGrossCents, getStripeOfferFeeNetCents, STRIPE_OFFER_FEE_LABEL, STRIPE_OFFER_FEE_TAX_RATE, stripeOfferFeePosition } from "./stripe-offer-fee"
+import { getBillingCountryLabel, resolveBillingCountry } from "./billing-country"
+import {
+  getStripeOfferFeeGrossCents, getStripeOfferFeeNetCents, isStripeOfferFeeLabel, readStripeOfferFeeRateBps,
+  STRIPE_OFFER_FEE_TAX_RATE, stripeOfferFeeLabel, stripeOfferFeePosition, type StripeFeeRateBps,
+} from "./stripe-offer-fee"
 
 const CUSTOMER_CATEGORY_ID = 3
 const DEFAULT_UNITY_ID = 1
@@ -141,7 +146,7 @@ function modusLabel(modus: string): string {
   return modusAnzeige(modus)
 }
 
-function buildOrderAddress(quote: QuoteRequest): string {
+function buildOrderAddress(quote: QuoteRequest, billingCountry: string): string {
   const config = quote.config_json
   const lines: string[] = []
 
@@ -159,8 +164,16 @@ function buildOrderAddress(quote: QuoteRequest): string {
     lines.push(config.technikerAdresse.trim())
   }
 
-  lines.push("Deutschland")
+  lines.push(getBillingCountryLabel(billingCountry))
   return lines.join("\n")
+}
+
+async function getSevdeskBillingCountryId(country: string) {
+  if (country === "DE") return 1
+  const { objects } = await sevdeskJson<{ objects: Array<{ id: number | string; code?: string }> }>("StaticCountry?limit=1000")
+  const id = Number(objects?.find(({ code }) => code?.toUpperCase() === country)?.id)
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Rechnungsland ${country} ist in sevdesk nicht verfügbar.`)
+  return id
 }
 
 function htmlParagraph(text: string): string {
@@ -195,10 +208,15 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
   }
   if (pos === "Druck – pro Stück") {
     const artwork = config.logoId ? "Gemäß hochgeladenem Motiv." : "Motiv und Druckfreigabe nach Absprache."
-    return `Individueller Logo-Druck je LED-Armband (UV-Direktdruck CMYK + Vanish, Druckfläche 3 × 2 cm einseitig). ${artwork}`
+    const material = config.produkt === "textilband" ? "LED-Element" : "LED-Armband"
+    return `Individueller Logo-Druck je ${material} (UV-Direktdruck CMYK + Vanish, Druckfläche 3 × 2 cm einseitig). ${artwork}`
   }
   if (pos === "Vollflächiger Druck – pro Stück") {
-    return "Vollflächige Bedruckung je LED-Armband – Motiv und Farben werden im Projektablauf mit dir abgestimmt."
+    const material = config.produkt === "textilband" ? "LED-Element" : "LED-Armband"
+    return `Vollflächige Bedruckung je ${material} – Motiv und Farben werden im Projektablauf mit dir abgestimmt.`
+  }
+  if (pos === "Textilband-Bedruckung – pro Stück") {
+    return TEXTILBAND_DRUCK_INFO.description
   }
 
   const probedruckOption = normalizeProbedruckOption(config)
@@ -244,6 +262,7 @@ function buildPositionText(pos: string, config: QuoteConfig): string | undefined
   }
 
   if (pos.startsWith("Versand ")) {
+    if (pos === "Versand AT") return `Versand nach Österreich per ${carrierPhrase}.`
     return config.land === "DE"
       ? `Versand innerhalb Deutschlands per ${carrierPhrase}.`
       : "Versandkosten und Versandart werden separat abgestimmt."
@@ -345,6 +364,9 @@ function buildHeadText(quote: QuoteRequest, optionalPrintPrice?: number): string
     konfiguration.push(
       druckArt === "vollflaechig" ? "Bedruckung: Vollflächig" : "Bedruckung: Logo-Druck (3 × 2 cm)",
     )
+  }
+  if (config.produkt === "textilband" && config.druckTextilband) {
+    konfiguration.push("Textilband-Bedruckung: ja")
   }
   if (optionalPrintPrice != null) {
     konfiguration.push(`Optionaler Logo-Druck (3 × 2 cm): Aufpreis ${formatEur(optionalPrintPrice)} netto. Motiv und Freigabe nach Absprache.`)
@@ -630,7 +652,7 @@ export async function readSevdeskOfferRevision(quote: QuoteRequest) {
   const materialKey = (name: string, quantity: number, optional: boolean) => JSON.stringify([name.trim(), quantity, optional])
   const isOptional = (entry: SavedOrderPosition) => entry.optional === true || String(entry.optional) === "1"
   const expectedKeys = expected.map((entry) => materialKey(entry.name, entry.quantity, Boolean(entry.optional))).sort()
-  const actualKeys = actual.filter(({ name }) => name !== STRIPE_OFFER_FEE_LABEL)
+  const actualKeys = actual.filter(({ name }) => !isStripeOfferFeeLabel(name))
     .map((entry) => materialKey(entry.name, Number(entry.quantity), isOptional(entry))).sort()
   if (order.customerInternalNote !== `Wristlink Auftrag #${quote.id}` ||
       order.header?.trim() !== buildOfferHeader(config) ||
@@ -639,7 +661,7 @@ export async function readSevdeskOfferRevision(quote: QuoteRequest) {
     return { success: false as const, error: "Menge, Produkt, Zeitraum, Kundendaten oder Leistungen weichen vom BraceLED-Auftrag ab. Korrigiere den Auftrag in BraceLED oder gleiche die Angaben im sevDesk-Entwurf an." }
   }
   const totals = offerTotals(order)
-  const fees = actual.filter(({ name }) => name === STRIPE_OFFER_FEE_LABEL)
+  const fees = actual.filter(({ name }) => isStripeOfferFeeLabel(name))
   const [fee] = fees
   const feeNet = fee ? Math.round(Number(fee.priceNet ?? fee.price) * 100) : 0
   if (fees.length > 1 || (fee && (!Number.isSafeInteger(feeNet) || feeNet <= 0 ||
@@ -649,7 +671,8 @@ export async function readSevdeskOfferRevision(quote: QuoteRequest) {
   }
   const baseNet = Math.round(totals.gesamt_netto * 100) - feeNet
   if (baseNet <= 0) return { success: false as const, error: "Der Nettobetrag des Angebots muss positiv sein." }
-  const desiredFee = quote.offer_payment_mode === "stripe" ? getStripeOfferFeeNetCents(baseNet / 100) : 0
+  const rateBps = readStripeOfferFeeRateBps(quote.price_snapshot_json)
+  const desiredFee = quote.offer_payment_mode === "stripe" ? getStripeOfferFeeNetCents(baseNet / 100, rateBps) : 0
   const positionen = actual.filter((entry) => !isOptional(entry)).map((entry) => {
     const einzel = Number(entry.priceNet ?? entry.price)
     const menge = Number(entry.quantity)
@@ -658,8 +681,8 @@ export async function readSevdeskOfferRevision(quote: QuoteRequest) {
   })
   return {
     success: true as const, ...totals, positionen,
-    stripe_offer_fee_net_cents: feeNet || null,
-    stripe_offer_fee_needs_sync: feeNet !== desiredFee,
+    stripe_offer_fee_net_cents: quote.offer_payment_mode === "stripe" || feeNet > 0 ? feeNet : null,
+    stripe_offer_fee_needs_sync: feeNet !== desiredFee || Boolean(fee && fee.name !== stripeOfferFeeLabel(rateBps)),
   }
 }
 
@@ -694,6 +717,7 @@ async function deleteSevdeskPositions(positions: SavedOrderPosition[]) {
 // Save only the dedicated fee position and retain the other positions as edited in sevdesk.
 export async function syncSevdeskOfferPayment(
   quote: QuoteRequest, payment: "manual" | "stripe", beforeRemoteChange?: () => void,
+  rateBps: StripeFeeRateBps = readStripeOfferFeeRateBps(quote.price_snapshot_json),
 ) {
   const orderId = quote.sevdesk_order_id
   if (!orderId) throw new Error("Ein sevdesk-Angebot ist erforderlich.")
@@ -710,7 +734,7 @@ export async function syncSevdeskOfferPayment(
     throw new Error("Die Zahlungsart kann nur an einem verknüpften sevdesk-Nettoentwurf geändert werden.")
   }
 
-  const fees = positions.filter(({ name }) => name === STRIPE_OFFER_FEE_LABEL)
+  const fees = positions.filter(({ name }) => isStripeOfferFeeLabel(name))
   const currentFee = fees[0]
   const currentNet = currentFee ? Math.round(Number(currentFee.priceNet ?? currentFee.price) * 100) : 0
   if (fees.length > 1 || (currentFee && (!Number.isSafeInteger(currentNet) || currentNet < 0 ||
@@ -719,11 +743,12 @@ export async function syncSevdeskOfferPayment(
     throw new Error("Bitte die Zahlungsabwicklung im sevdesk-Entwurf prüfen.")
   }
   const baseNet = Math.round(before.gesamt_netto * 100) - currentNet
-  const desiredNet = payment === "stripe" ? getStripeOfferFeeNetCents(baseNet / 100) : 0
-  if (baseNet <= 0 || (payment === "stripe" && desiredNet < 1)) {
+  const desiredNet = payment === "stripe" ? getStripeOfferFeeNetCents(baseNet / 100, rateBps) : 0
+  const feeLabel = stripeOfferFeeLabel(rateBps)
+  if (baseNet <= 0 || (payment === "stripe" && rateBps > 0 && desiredNet < 1)) {
     throw new Error("Der Angebotsbetrag ist für diese Zahlungsart zu gering.")
   }
-  if (desiredNet !== currentNet) {
+  if (desiredNet !== currentNet || (currentFee && desiredNet > 0 && currentFee.name !== feeLabel)) {
     beforeRemoteChange?.()
     if (currentFee) await deleteSevdeskPositions([currentFee])
     if (desiredNet > 0) {
@@ -739,7 +764,7 @@ export async function syncSevdeskOfferPayment(
             ...Object.fromEntries(fields.map((field) => [field, draft[field]])) },
           orderPosSave: [{
             objectName: "OrderPos", mapAll: true, order: { id: orderId, objectName: "Order" },
-            name: STRIPE_OFFER_FEE_LABEL, price: desiredNet / 100, quantity: 1,
+            name: feeLabel, price: desiredNet / 100, quantity: 1,
             taxRate: STRIPE_OFFER_FEE_TAX_RATE, unity: { id: DEFAULT_UNITY_ID, objectName: "Unity" },
             positionNumber,
           }],
@@ -753,23 +778,26 @@ export async function syncSevdeskOfferPayment(
     readSevdeskOfferTotals(orderId),
     loadSevdeskOrderPositions(orderId),
   ])
-  const savedFees = saved.filter(({ name }) => name === STRIPE_OFFER_FEE_LABEL)
-  const original = positions.filter(({ name }) => name !== STRIPE_OFFER_FEE_LABEL)
+  const savedFees = saved.filter(({ name }) => isStripeOfferFeeLabel(name))
+  const original = positions.filter(({ name }) => !isStripeOfferFeeLabel(name))
   const signature = (items: SavedOrderPosition[]) => JSON.stringify(items.map(({ id, name, priceNet, price, quantity, discount, taxRate, optional }) => [
     String(id), name, Number(priceNet ?? price), Number(quantity), Number(discount ?? 0), Number(taxRate), optional === true || String(optional) === "1",
   ]))
-  if (signature(original) !== signature(saved.filter(({ name }) => name !== STRIPE_OFFER_FEE_LABEL)) ||
+  if (signature(original) !== signature(saved.filter(({ name }) => !isStripeOfferFeeLabel(name))) ||
       savedFees.length !== (desiredNet > 0 ? 1 : 0) ||
-      (desiredNet > 0 && Math.round(Number(savedFees[0].priceNet ?? savedFees[0].price) * 100) !== desiredNet) ||
+      (desiredNet > 0 && (savedFees[0].name !== feeLabel ||
+        Math.round(Number(savedFees[0].priceNet ?? savedFees[0].price) * 100) !== desiredNet)) ||
       Math.round(totals.gesamt_netto * 100) !== baseNet + desiredNet ||
       Math.round(totals.gesamt_brutto * 100) !== Math.round(before.gesamt_brutto * 100) +
         getStripeOfferFeeGrossCents(desiredNet) - getStripeOfferFeeGrossCents(currentNet)) {
     throw new Error("sevdesk hat die Angebotspositionen oder Summen abweichend gespeichert.")
   }
   const pdf = await renderSevdeskDraftPdf(orderId, quote.id)
-  const { stripe_offer_fee_net_cents: _oldFee, stripe_offer_fee_needs_sync: _sync, ...oldPrice } = quote.price_snapshot_json
+  const {
+    stripe_offer_fee_net_cents: _oldFee, stripe_offer_fee_rate_bps: _oldRate, stripe_offer_fee_needs_sync: _sync, ...oldPrice
+  } = quote.price_snapshot_json
   const calculatedPositions = Array.isArray(oldPrice.positionen)
-    ? (oldPrice.positionen as PreisPosition[]).filter(({ pos }) => pos !== STRIPE_OFFER_FEE_LABEL)
+    ? (oldPrice.positionen as PreisPosition[]).filter(({ pos }) => !isStripeOfferFeeLabel(pos))
     : []
   const calculatedNet = calculatedPositions.reduce((sum, { summe }) => sum + Math.round(summe * 100), 0)
   const basePositions = calculatedNet === baseNet ? calculatedPositions
@@ -779,9 +807,9 @@ export async function syncSevdeskOfferPayment(
     ...oldPrice, ...amounts,
     positionen: [
       ...basePositions,
-      ...(desiredNet ? [stripeOfferFeePosition(desiredNet)] : []),
+      ...(desiredNet ? [stripeOfferFeePosition(desiredNet, rateBps)] : []),
     ],
-    ...(payment === "stripe" ? { stripe_offer_fee_net_cents: desiredNet } : {}),
+    ...(payment === "stripe" ? { stripe_offer_fee_net_cents: desiredNet, stripe_offer_fee_rate_bps: rateBps } : {}),
   }
   return { orderNumber, price, pdf }
 }
@@ -842,16 +870,18 @@ export async function createSevdeskOrderForQuote(
     previousIds = new Set(positions.map(({ id }) => String(id)))
   }
 
-  const [contactId, contactPersonId, orderNumber, footText] = await Promise.all([
+  const billingCountry = resolveBillingCountry(config.kontaktLand, config.kontaktPlz, config.land)
+  const [contactId, contactPersonId, orderNumber, footText, addressCountryId] = await Promise.all([
     resolveContactId(quote),
     resolveContactPersonId(),
     requestedOrderNumber ?? getNextSevdeskOfferNumber(),
     buildFootText(),
+    getSevdeskBillingCountryId(billingCountry),
   ])
 
   const orderDate = new Date().toLocaleDateString("de-DE")
   const header = buildOfferHeader(quote.config_json)
-  const address = buildOrderAddress(quote)
+  const address = buildOrderAddress(quote, billingCountry)
   const body = JSON.stringify({
     order: {
       ...(existingOrderId ? { id: existingOrderId } : {}),
@@ -866,7 +896,7 @@ export async function createSevdeskOrderForQuote(
       headText: buildHeadText(quote, optionalPrintPrice),
       footText,
       address,
-      addressCountry: { id: 1, objectName: "StaticCountry" },
+      addressCountry: { id: addressCountryId, objectName: "StaticCountry" },
       version: 0,
       contactPerson: { id: contactPersonId, objectName: "SevUser" },
       taxRate: 0,

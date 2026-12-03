@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test, type TestContext } from "node:test"
-import { createSevdeskOrderForQuote } from "@/lib/konfigurator/sevdesk-offer"
+import { createSevdeskOrderForQuote, readSevdeskOfferRevision } from "@/lib/konfigurator/sevdesk-offer"
+import { rechnePreis } from "@/lib/pricing/preis-engine"
 import type { QuoteRequest } from "@/lib/konfigurator/types"
 
 const email = "kunde@example.test"
@@ -36,6 +37,7 @@ function way(value: string, id: number, type = "EMAIL") {
 function mockSevdesk(t: TestContext, pages: Record<number, ReturnType<typeof way>[]>) {
   const writes: { path: string; body: Record<string, unknown> }[] = []
   const offsets: number[] = []
+  const saved = { omitTextilbandPosition: false, omitTextilbandSummary: false }
 
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(input)
@@ -63,12 +65,31 @@ function mockSevdesk(t: TestContext, pages: Record<number, ReturnType<typeof way
         return Response.json({ objects: {} })
       case "POST /Order/Factory/saveOrder":
         return Response.json({ objects: { order: { id: "123", orderNumber: offerNumber } } })
+      case "GET /Order/123": {
+        const draft = writes.find(({ path }) => path === "/Order/Factory/saveOrder")?.body as unknown as DraftOrder
+        const summary = saved.omitTextilbandSummary
+          ? draft.order.headText.replace(/<br\/>Textilband-Bedruckung: ja/, "") : draft.order.headText
+        const sumNet = draft.orderPosSave.reduce((sum, { quantity, price }) => sum + quantity * price, 0)
+        const sumTax = Math.round(sumNet * 19) / 100
+        return Response.json({ objects: { ...draft.order, headText: summary, id: "123", sumNet, sumTax, sumGross: sumNet + sumTax } })
+      }
+      case "GET /Order/123/getPositions": {
+        const draft = writes.find(({ path }) => path === "/Order/Factory/saveOrder")?.body as unknown as DraftOrder
+        return Response.json({ objects: draft.orderPosSave
+          .filter(({ name }) => !saved.omitTextilbandPosition || !name.startsWith("Textilband-Bedruckung"))
+          .map((position, index) => ({ ...position, id: String(index + 1) })) })
+      }
       default:
         assert.fail(`unexpected sevdesk request to ${url.pathname}`)
     }
   })
 
-  return { writes, offsets }
+  return { writes, offsets, saved }
+}
+
+type DraftOrder = {
+  order: { headText: string }
+  orderPosSave: { name: string; quantity: number; price: number; text?: string }[]
 }
 
 function createOffer() {
@@ -120,4 +141,37 @@ test("halts the offer when the matching email has no valid contact ID", async (t
 
   await assert.rejects(createOffer(), /keinen gültigen Kontakt/)
   assert.deepEqual(writes, [])
+})
+
+test("keeps independent LED and textile print positions and the Austrian shipping amount on import", async (t) => {
+  const { writes, saved } = mockSevdesk(t, { 0: [way(email, 42)] })
+  const config = { ...quote.config_json, produkt: "textilband", druck: true, druckArt: "logo",
+    druckTextilband: true, land: "AT", lieferpaket: "regulaer" } as const
+  const price = rechnePreis(config)
+  assert.ok(price.gueltig)
+  const order = { ...quote, config_json: config, price_snapshot_json: price, sevdesk_order_id: "123" } as QuoteRequest
+  await createSevdeskOrderForQuote(order, offerNumber)
+  const draft = writes[0].body as unknown as DraftOrder
+  const led = draft.orderPosSave.find(({ name }) => name === "Druck – pro Stück")
+  const band = draft.orderPosSave.find(({ name }) => name === "Textilband-Bedruckung – pro Stück")
+  const shipping = draft.orderPosSave.find(({ name }) => name === "Versand AT")
+  assert.equal(led?.quantity, 100)
+  assert.match(led?.text ?? "", /LED-Element/)
+  assert.equal(band?.quantity, 100)
+  assert.match(band?.text ?? "", /Bedruckung des Textilbands/)
+  assert.match(draft.order.headText, /Textilband-Bedruckung: ja/)
+  assert.equal(shipping?.quantity, 1)
+  assert.equal(shipping?.price, 199)
+  assert.match(shipping?.text ?? "", /Versand nach Österreich/)
+
+  const revision = await readSevdeskOfferRevision(order)
+  assert.ok(revision.success)
+  assert.deepEqual(revision.positionen.find(({ pos }) => pos === "Versand AT"),
+    { pos: "Versand AT", menge: 1, einzel: 199, summe: 199 })
+  assert.ok(revision.positionen.some(({ pos }) => pos === "Druck – pro Stück"))
+  assert.ok(revision.positionen.some(({ pos }) => pos === "Textilband-Bedruckung – pro Stück"))
+  saved.omitTextilbandSummary = true
+  assert.equal((await readSevdeskOfferRevision(order)).success, true)
+  saved.omitTextilbandPosition = true
+  assert.equal((await readSevdeskOfferRevision(order)).success, false)
 })

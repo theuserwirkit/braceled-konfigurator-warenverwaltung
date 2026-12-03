@@ -1,6 +1,7 @@
 import { hasLocalDesignerTestSession, localDesignerTestEnabled, LOCAL_TEST_EMAIL } from "@/lib/konfigurator/local-designer-test"
 import { getVerifiedLead } from "@/lib/actions/leads"
-import { DesignerEmailGate, DesignerNavigation, WristbandDesigner } from "@/components/konfigurator/wristband-designer"
+import { DesignerEditor, DesignerEmailGate } from "@/components/konfigurator/designer-entry"
+import { DesignerNavigation } from "@/components/konfigurator/designer-navigation"
 import styles from "@/components/konfigurator/show-designer.module.css"
 
 export const dynamic = "force-dynamic"
@@ -19,7 +20,7 @@ export default async function DesignerPage({ searchParams }: {
 
   return (
     <div className={email ? "min-h-screen bg-[#100e1c] text-[#f8f5ff]" : "min-h-screen bg-muted/30"}>
-      {email ? <WristbandDesigner key={email} email={email} localPreview={localPreview} proDemo={proDemo} /> : (
+      {email ? <DesignerEditor key={email} email={email} localPreview={localPreview} proDemo={proDemo} /> : (
         <>
           <DesignerNavigation />
           <main id="designer" className={`mx-auto max-w-7xl px-5 py-8 sm:py-12 ${styles.pageMain}`}>

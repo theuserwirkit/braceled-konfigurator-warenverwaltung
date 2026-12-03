@@ -2,13 +2,17 @@ import type Stripe from "stripe"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { getStripeChargeAmount } from "@/lib/pricing/display"
 import type { QuoteRequest } from "@/lib/konfigurator/types"
+import { getStripeOfferFeeGrossCents, readLateStripeLink } from "./stripe-offer-fee"
 
 export const QUOTE_PAYMENT_CURRENCY = "eur"
 
 export function getQuotePaymentAmountCents(quote: Pick<QuoteRequest, "price_snapshot_json">): number {
   const acceptedCents = getAcceptedGrossCents(quote.price_snapshot_json)
   const gross = Number(quote.price_snapshot_json.gesamt_brutto)
-  const cents = acceptedCents ?? Math.round(getStripeChargeAmount({ gesamt_brutto: gross }) * 100)
+  const lateLink = readLateStripeLink(quote.price_snapshot_json)
+  const cents = lateLink
+    ? lateLink.baseGrossCents + getStripeOfferFeeGrossCents(lateLink.feeNetCents)
+    : acceptedCents ?? Math.round(getStripeChargeAmount({ gesamt_brutto: gross }) * 100)
   return Number.isSafeInteger(cents) && cents >= 50 && cents <= 99_999_999 ? cents : 0
 }
 

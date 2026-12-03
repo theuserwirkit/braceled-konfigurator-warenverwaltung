@@ -1,9 +1,10 @@
 "use server"
 
+import { cache } from "react"
 import { revalidatePath } from "next/cache"
 import { getDb } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
-import { formatZodError, quoteConfigSchema } from "@/lib/api-schemas"
+import { formatZodError, publicQuoteConfigSchema } from "@/lib/api-schemas"
 import { getVerifiedLead } from "@/lib/actions/leads"
 import { getLeadById } from "@/lib/actions/leads-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
@@ -24,6 +25,7 @@ import {
   retryStripeWarehouse,
   finalizeOutstandingSaleBooking,
   getQuoteByIdInternal,
+  getQuoteByTokenInternal,
   mapQuoteRow,
   rejectQuoteRequest,
   type ExternalQuoteInput,
@@ -98,7 +100,7 @@ export async function submitQuoteRequest(
     return { success: false, error: "Bitte bestätigen Sie zuerst Ihre E-Mail" }
   }
 
-  const parsed = quoteConfigSchema.safeParse(input)
+  const parsed = publicQuoteConfigSchema.safeParse(input)
   if (!parsed.success) {
     return { success: false, error: `Ungültige Konfiguration: ${formatZodError(parsed.error)}` }
   }
@@ -154,22 +156,10 @@ export async function submitQuoteRequest(
   }
 }
 
+const readPublicQuote = cache(getQuoteByTokenInternal)
+
 export async function getQuoteByPublicToken(token: string): Promise<QuoteRequest | null> {
-  const sql = getDb()
-  const rows = await sql`
-    SELECT qr.*, l.email AS lead_email
-    FROM quote_requests qr
-    JOIN leads l ON l.id = qr.lead_id
-    WHERE qr.public_token = ${token}
-    LIMIT 1
-  `
-  if (!rows.length) return null
-  const {
-    payment_booking_error: _paymentError, stripe_uses_sevdesk_invoice: _invoiceOwner,
-    stripe_payment_intent_id: _intent, stripe_invoice_id: _invoice, stripe_payment_amount_cents: _amount,
-    ...publicRow
-  } = rows[0]
-  return mapQuoteRow(publicRow)
+  return readPublicQuote(token)
 }
 
 export async function getPublicFulfillmentEvents(publicToken: string) {

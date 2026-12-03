@@ -1,13 +1,4 @@
-import {
-  getStats,
-  getGroups,
-  getBatches,
-  getBases,
-  getBaseStats,
-  getCustomers,
-  getOpenRentals,
-  getInventoryLots,
-} from "@/lib/actions/bookings"
+import { getStats, getBaseStats } from "@/lib/actions/bookings"
 import { getQuoteRequestStats } from "@/lib/actions/quotes"
 import { OperationsShell } from "@/components/dashboard/operations-shell"
 import {
@@ -34,39 +25,15 @@ export default async function DashboardPage() {
   const userCanEdit = await canEdit(user)
   const userCanAdmin = await canAdmin(user)
 
-  const [
-    stats,
-    groups,
-    batches,
-    bases,
-    baseStats,
-    customers,
-    openRentals,
-    inventoryLots,
-    quoteStats,
-    todos,
-  ] = await Promise.all([
+  const [stats, baseStats, quoteStats, todos] = await Promise.all([
     getStats(),
-    getGroups(),
-    getBatches(),
-    getBases(),
     getBaseStats(),
-    getCustomers(),
-    getOpenRentals(),
-    getInventoryLots(),
     userCanEdit ? getQuoteRequestStats() : Promise.resolve({}),
     userCanEdit ? listOrderTodos(userCanAdmin ? listOrderEmailIntakes() : Promise.resolve([]), userCanAdmin) : [],
   ])
 
   return (
-    <BookingModalProvider
-      groups={groups}
-      batches={batches}
-      bases={bases}
-      customers={customers}
-      openRentals={openRentals}
-      inventoryLots={inventoryLots}
-    >
+    <BookingModalProvider>
       <OperationsShell
         activeTab="overview"
         quoteStats={quoteStats}

@@ -2,16 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
 import { useRouter } from "next/navigation"
-import Link from "next/link"
 import { Plus } from "lucide-react"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { GruppenVerteilungsSlider } from "@/components/konfigurator/gruppen-verteilungs-slider"
-import { EmailGateForm } from "@/components/konfigurator/email-gate-form"
+import { DesignerNavigation } from "@/components/konfigurator/designer-navigation"
 import type { DesignerArtwork } from "@/components/landing/braceled-preview-scene"
 import { DEFAULT_LOGO_PLACEMENT, PRINT_WINDOW } from "@/components/landing/braceled-preview-options"
 import { LOCAL_DRAFT_LOGO_ID, LOCAL_DRAFT_LOGO_KEY, loadDesignerDraft, saveDesignerDraft } from "@/lib/konfigurator/designer-draft"
 import { equalSplitToMenge, GRUPPEN_SEGMENT_COLORS, gruppenVerteilungGueltig, maxGruppenAnzahl, normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
-import { getProbedruckOptions, MAX_MENGE, MIN_MENGE, MENGE_STEP, normalizeProbedruckOption, PRODUCT_OPTIONS, STATION_OPTIONS, TEXTILBAND_MAX_GRUPPEN, type ProbedruckOption } from "@/lib/konfigurator/product-info"
+import { getProbedruckOptions, MAX_MENGE, MIN_MENGE, MENGE_STEP, normalizeProbedruckOption, PRODUCT_OPTIONS, STATION_OPTIONS, TEXTILBAND_DRUCK_INFO, TEXTILBAND_MAX_GRUPPEN, type ProbedruckOption } from "@/lib/konfigurator/product-info"
 import {
   createShowScene, isStandardShowScene, showDesignSchema, showSceneForGroups, showScenesForGroups, showStationProblem, timelinePosition,
   type ShowCommand, type ShowDesign, type ShowMode, type ShowScene,
@@ -90,37 +89,6 @@ function prepareScene(mode: ShowMode, groups: number, sequence: number, grouped:
   return scene
 }
 
-export function DesignerEmailGate({ localTestEnabled }: { localTestEnabled: boolean }) {
-  const router = useRouter()
-  return <EmailGateForm target="designer" localTestEnabled={localTestEnabled} onVerified={() => router.refresh()} />
-}
-
-export function DesignerNavigation({ onConfigurator, canLeave, proDemo = false }: {
-  onConfigurator?: () => void
-  canLeave?: () => boolean
-  proDemo?: boolean
-}) {
-  return (
-    <header className="border-b border-current/15">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-5">
-        <Link className="text-sm font-semibold hover:underline" href="/" onNavigate={(event) => {
-          if (canLeave && !canLeave()) event.preventDefault()
-        }}>BraceLED</Link>
-        <nav aria-label="Konfiguration und Design" className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          {onConfigurator ? (
-            <button className="text-sm hover:underline" type="button" onClick={onConfigurator}>
-              {proDemo ? "Zum regulären Designer" : "Zum Konfigurator"}
-            </button>
-          ) : (
-            <Link className="text-sm hover:underline" href="/konfigurator">Zum Konfigurator</Link>
-          )}
-          <Link className="text-sm font-semibold hover:underline" href="#designer">Zum Designer</Link>
-        </nav>
-      </div>
-    </header>
-  )
-}
-
 export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   email: string
   localPreview: boolean
@@ -154,6 +122,7 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
   const show = config.showDesign ?? initialShow
   const groups = config.gruppenGroessen ?? equalSplitToMenge(config.menge, config.gruppen)
   const grouped = config.station === "pro"
+  const textil = config.produkt === "textilband"
   const active = timelinePosition(show.scenes, position)
   const scene = useMemo(() => showSceneForGroups(workingScene, groups.length), [workingScene, groups.length])
   const sceneName = sceneNameInput ?? scene.name
@@ -599,7 +568,9 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
               <label>Kauf oder Miete
                 <select disabled={uploading} value={config.modus} onChange={(event) => {
                   const modus = event.target.value
+                  if (modus === "miete") setLocalImage(null)
                   setConfig({ ...config, modus, druck: modus === "kauf" && config.druck,
+                    logoId: modus === "kauf" ? config.logoId : undefined,
                     probedruck: modus === "kauf" && config.probedruck,
                     probedruckOption: modus === "kauf" ? config.probedruckOption : "none" })
                 }}>
@@ -633,20 +604,34 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
               )}
               {stationProblem && <p className={styles.secondary}>{stationProblem}</p>}
             </div>
-            {config.modus === "kauf" && (
+            {(config.modus === "kauf" || textil) && (
               <div className={styles.section}>
-                <label>Druckvariante
-                  <select value={config.druck ? config.druckArt ?? "logo" : "none"} disabled={uploading} onChange={(event) => {
+                <label>{textil ? "Druck am LED-Element" : "Druckvariante"}
+                  <select value={config.druck ? config.druckArt ?? "logo" : "none"} disabled={uploading || config.modus === "miete"} onChange={(event) => {
                     const type = event.target.value
+                    if (type !== "logo") setLocalImage(null)
                     setConfig({ ...config, druck: type !== "none", druckArt: type === "vollflaechig" ? type : "logo",
+                      logoId: type === "logo" ? config.logoId : undefined,
                       probedruck: type === "logo" && config.probedruck,
                       probedruckOption: type === "logo" ? config.probedruckOption : "none" })
                   }}>
-                    <option value="none">Ohne Druck</option>
+                    <option value="none">{textil ? "LED-Element ohne Druck" : "Ohne Druck"}</option>
                     <option value="logo">Logo · {PRINT_WINDOW.width} × {PRINT_WINDOW.height} mm</option>
                     <option value="vollflaechig">Großflächiger Druck · 3 mm Rand</option>
                   </select>
                 </label>
+                {config.modus === "miete" && <p className={styles.secondary}>Das LED-Element kann beim Kauf bedruckt werden.</p>}
+                {textil && (
+                  <div className="rounded-md border border-current/20 p-3">
+                    <label className="!flex items-center gap-2">
+                      <input type="checkbox" checked={Boolean(config.druckTextilband)}
+                        aria-describedby="designer-textilband-druck-hinweis"
+                        onChange={(event) => setConfig({ ...config, druckTextilband: event.target.checked })} />
+                      {TEXTILBAND_DRUCK_INFO.title}
+                    </label>
+                    <p className={styles.secondary} id="designer-textilband-druck-hinweis">{TEXTILBAND_DRUCK_INFO.description}</p>
+                  </div>
+                )}
                 {config.druck && config.druckArt !== "vollflaechig" && (
                   <label>Logo für Druckvorschau
                     <input accept="image/png" type="file" onChange={(event) => void upload(event)} />
@@ -761,6 +746,9 @@ export function WristbandDesigner({ email, localPreview, proDemo = false }: {
             <div className={styles.section}>
               <strong>{show.name || "Meine Lichtshow"}</strong>
               <p>{config.menge} Bänder · {grouped && `${groups.length} Gruppen · `}{show.scenes.length} {show.scenes.length === 1 ? "Szene" : "Szenen"} · {displayShowTime(duration)}</p>
+              {textil && (
+                <p>{config.druck ? "LED-Element bedruckt" : "LED-Element ohne Druck"} · {config.druckTextilband ? "Textilband bedruckt" : "Textilband ohne Druck"}</p>
+              )}
               <p className={styles.secondary}>{station?.label}. Im Konfigurator ergänzt du Termin, Lieferung und Kontakt. Die Lichtshow geht mit der Anfrage an WIRKUNG.</p>
             </div>
             {stationProblem && <p className={styles.error}>{stationProblem}</p>}

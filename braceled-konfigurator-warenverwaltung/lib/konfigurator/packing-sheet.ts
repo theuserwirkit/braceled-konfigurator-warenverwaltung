@@ -172,7 +172,7 @@ export type PackingSheetData = {
 }
 
 export type PackingSheetQuote = Pick<QuoteRequest,
-  "id" | "config_json" | "lead_email" | "fulfillment_status" | "paid_at" | "submitted_at">
+  "id" | "config_json" | "lead_email" | "fulfillment_status" | "paid_at" | "submitted_at" | "print_required_at">
 
 function szenarioLabel(value?: string): string | null {
   if (!value) return null
@@ -188,23 +188,28 @@ function formatEventDateRange(von?: string, bis?: string): string | null {
   return start
 }
 
-function getDruckLabel(druck: boolean, druckArt: ReturnType<typeof normalizeDruckArt>): string {
-  if (!druck) return "Nein"
-  return DRUCK_ART_OPTIONS.find((o) => o.value === druckArt)?.label ?? "Ja"
+function getDruckLabel(config: QuoteRequest["config_json"]): string {
+  const labels = []
+  if (config.druck) {
+    const art = DRUCK_ART_OPTIONS.find((option) => option.value === normalizeDruckArt(config))?.label ?? "Ja"
+    labels.push(config.produkt === "textilband" ? `LED-Element: ${art}` : art)
+  }
+  if (config.produkt === "textilband" && config.druckTextilband) labels.push("Textilband bedruckt")
+  return labels.join(" · ") || "Nein"
 }
 
 function buildChecklistAccessories(
   modus: string,
   station: string,
   gruppenAnzahl: number,
-  druck: boolean,
+  printChecks: string[],
   hasLogo: boolean,
 ): string[] {
   const items: string[] = []
 
-  if (druck) {
+  if (printChecks.length) {
     items.push("Zusammengepackt")
-    items.push("Bedruckung abgeschlossen")
+    items.push(...printChecks)
     if (hasLogo) {
       items.push("Logo-Datei geprüft / verfügbar")
     }
@@ -359,7 +364,13 @@ export function buildPackingSheetData(
       anzahl: item.anzahl_basen ?? item.anzahl,
     }))
 
-  const druckArt = normalizeDruckArt(config)
+  const printChecks = []
+  if (config.druck) {
+    printChecks.push(config.produkt === "textilband" ? "LED-Element bedruckt" : "Bedruckung abgeschlossen")
+  }
+  if (config.produkt === "textilband" && config.druckTextilband) printChecks.push("Textilband bedruckt")
+  const manualPrint = Boolean(quote.print_required_at && !printChecks.length)
+  if (manualPrint) printChecks.push("Bedruckung abgeschlossen")
   const probedruckOption = normalizeProbedruckOption(config)
   const hasLogo = Boolean(config.logoId)
 
@@ -388,8 +399,8 @@ export function buildPackingSheetData(
     modus: config.modus,
     menge: config.menge,
     gruppenAnzahl: config.gruppen,
-    druck: config.druck,
-    druckLabel: getDruckLabel(config.druck, druckArt),
+    druck: printChecks.length > 0,
+    druckLabel: manualPrint ? "Druck nachträglich aktiviert" : getDruckLabel(config),
     probedruckLabel: getProbedruckLabel(probedruckOption),
     hasLogo,
     logoUrl: hasLogo && config.logoId ? `/api/konfigurator/logo/${encodeURIComponent(config.logoId)}?auftrag=${quote.id}` : null,
@@ -411,7 +422,7 @@ export function buildPackingSheetData(
       config.modus,
       station,
       config.gruppen,
-      config.druck,
+      printChecks,
       hasLogo,
     ),
     eventChecklistItems: buildEventChecklistItems(

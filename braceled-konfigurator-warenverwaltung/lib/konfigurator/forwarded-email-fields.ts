@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { normalizeBillingCountry } from "./billing-country"
+import { withDefaultEventEnd } from "./event-period"
 import type { EmailOfferFields } from "./email-offer-intake"
 
 const MISSING_ORIGINAL = new Set([
@@ -32,8 +34,9 @@ export function recoverForwardedEmailFields(
   source: string | null | undefined,
   reasons: string[],
 ) {
+  const normalized = { ...config, kontaktLand: normalizeBillingCountry(config.kontaktLand) }
   if (email || !source || !reasons.some((reason) => MISSING_ORIGINAL.has(reason))) {
-    return { config, suggestedEmail: undefined, reasons }
+    return { config: withDefaultEventEnd(normalized), suggestedEmail: undefined, reasons }
   }
 
   const lines = source.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
@@ -59,8 +62,8 @@ export function recoverForwardedEmailFields(
   const contact = company ? oneMatch(contactLines, (line) =>
     line !== company && /^(?:[\p{Lu}][\p{L}'’-]+\s+){1,4}[\p{Lu}][\p{L}'’-]+$/u.test(line) ? line : undefined) : undefined
 
-  const resolved: EmailOfferFields = {
-    ...config,
+  const resolved = {
+    ...normalized,
     produkt: config.produkt ?? product,
     menge: config.menge ?? (lineItem ? Number(lineItem[1]) : undefined),
     modus: config.modus ?? modus,
@@ -81,5 +84,5 @@ export function recoverForwardedEmailFields(
     (suggestedEmail && reason === MISSING_ADDRESS)
   ))
   if (suggestedEmail) questions.push("Bitte die aus dem Mailtext übernommene E-Mail-Adresse für den Angebotsversand prüfen.")
-  return { config: resolved, suggestedEmail, reasons: [...new Set(questions)].slice(0, 12) }
+  return { config: withDefaultEventEnd(resolved), suggestedEmail, reasons: [...new Set(questions)].slice(0, 12) }
 }

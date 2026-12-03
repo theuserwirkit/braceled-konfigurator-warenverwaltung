@@ -25,7 +25,7 @@ import { validateWarehouseForFulfillmentStep } from "@/lib/actions/quote-warehou
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, VersandDienstleister } from "@/lib/konfigurator/types"
 import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-operations"
-import { getOrderReopenTarget, getOrderReturnOpenQuantity, orderHasReturn, PACKING_PRINT_SKIPPED_NOTE } from "@/lib/konfigurator/order-workflow"
+import { getOrderReopenTarget, getOrderReturnOpenQuantity, orderHasReturn, orderNeedsProof, PACKING_PRINT_SKIPPED_NOTE } from "@/lib/konfigurator/order-workflow"
 import { asIsoString } from "@/lib/utils/date"
 
 function mapEventRow(row: Record<string, unknown>): QuoteFulfillmentEvent {
@@ -87,7 +87,7 @@ export async function advanceFulfillmentStep(
         return { success: false, error: "Bitte zuerst die offene Verkaufsbuchung zuordnen." }
       }
 
-      const hasDruck = Boolean(quote.config_json.druck)
+      const hasDruck = orderNeedsProof(quote.config_json, quote.print_required_at)
       const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck, orderHasReturn(quote.config_json))
       if (!next) {
         return { success: false, error: "Kein weiterer Schritt verfügbar" }
@@ -259,7 +259,7 @@ export async function getFulfillmentTemplateDefaults(toStatus: FulfillmentStatus
 export async function getFulfillmentProgress(quoteId: number) {
   const quote = await getQuoteByIdInternal(quoteId)
   if (!quote) return null
-  const hasDruck = Boolean(quote.config_json.druck)
+  const hasDruck = orderNeedsProof(quote.config_json, quote.print_required_at)
   const next = getNextFulfillmentStep(quote.fulfillment_status, hasDruck, orderHasReturn(quote.config_json))
   const complete = isFulfillmentComplete(quote.fulfillment_status, hasDruck)
   const events = await listFulfillmentEvents(quoteId)

@@ -7,18 +7,22 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Loader2, Lock } from "lucide-react"
+import { getBillingPostalCodeRules, isBillingPostalCode } from "@/lib/konfigurator/billing-country"
 
 export function AngebotPlzGate({
   token,
   quoteId,
+  billingCountry,
 }: {
   token: string
   quoteId: number
+  billingCountry: string
 }) {
   const router = useRouter()
   const [plz, setPlz] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const postalCode = getBillingPostalCodeRules(billingCountry)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -63,18 +67,18 @@ export function AngebotPlzGate({
               <Label htmlFor="plz">Postleitzahl</Label>
               <Input
                 id="plz"
-                inputMode="numeric"
-                pattern="[0-9]{5}"
-                maxLength={5}
-                placeholder="z. B. 10115"
+                inputMode={postalCode.inputMode}
+                pattern={postalCode.pattern}
+                maxLength={postalCode.maxLength}
+                placeholder={postalCode.example ? `z. B. ${postalCode.example}` : undefined}
                 value={plz}
-                onChange={(e) => setPlz(e.target.value.replace(/\D/g, "").slice(0, 5))}
+                onChange={(e) => setPlz(e.target.value)}
                 autoComplete="postal-code"
                 required
               />
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || plz.length < 5}>
+            <Button type="submit" className="w-full" disabled={loading || !isBillingPostalCode(plz, billingCountry)}>
               {loading ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />

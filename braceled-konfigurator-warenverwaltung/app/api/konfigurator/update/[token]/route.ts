@@ -3,15 +3,15 @@ import { z } from "zod"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import { updateQuoteByPublicToken } from "@/lib/quotes-internal"
 import { getCustomerEditAccess } from "@/lib/konfigurator/customer-edit-access"
-import { getLogoForQuote } from "@/lib/konfigurator/logo-storage"
+import { isLogoAvailableForQuote } from "@/lib/konfigurator/logo-storage"
 import { mergeCustomerEditConfig } from "@/lib/konfigurator/quote-customer-edit"
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
 import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { showStationProblem } from "@/lib/konfigurator/show-design"
 import { checkSubmitRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
-import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
+import { publicQuoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 
-const updateBodySchema = z.object({ config: quoteConfigSchema })
+const updateBodySchema = z.object({ config: publicQuoteConfigSchema })
 
 export async function POST(
   request: NextRequest,
@@ -45,7 +45,7 @@ export async function POST(
 
   const config = parsed.data.config as QuoteConfig
   const merged = mergeCustomerEditConfig(quote.config_json, config)
-  if (merged.logoId && !(await getLogoForQuote(merged.logoId, quote, true))) {
+  if (merged.logoId && !(await isLogoAvailableForQuote(merged.logoId, quote))) {
     return Response.json({ error: "Das Logo gehört nicht zu diesem Auftrag. Bitte lade es erneut hoch." }, { status: 400 })
   }
   const stationProblem = showStationProblem(merged.showDesign, merged.station, merged.gruppen)
@@ -63,7 +63,7 @@ export async function POST(
       von: merged.von,
       bis: merged.bis || merged.von,
       kanalanzahl: merged.kanalanzahl,
-    })
+    }, { excludeBookingId: quote.booking_id ?? undefined })
     availabilityLevel = availability.stressLevel
     availabilityLabel = availability.stressLabel ?? null
   } catch {

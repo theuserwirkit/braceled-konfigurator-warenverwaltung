@@ -12,6 +12,7 @@ const LOCKED_KEYS: (keyof QuoteConfig)[] = [
   "kontaktTelefon",
   "kontaktStrasse",
   "kontaktPlz",
+  "kontaktLand",
   "kontaktOrt",
   "produkt",
   "modus",
@@ -27,9 +28,17 @@ export function mergeCustomerEditConfig(
   previous: QuoteConfig,
   incoming: QuoteConfig,
 ): QuoteConfig {
-  const next: QuoteConfig = { ...incoming }
+  const { staffFineGroups: _untrusted, ...editable } = incoming
+  const next: QuoteConfig = editable
   for (const key of LOCKED_KEYS) {
     ;(next as Record<string, unknown>)[key as string] = previous[key]
+  }
+  if (previous.staffFineGroups === true) {
+    next.staffFineGroups = true
+    next.menge = previous.menge
+    next.gruppen = previous.gruppen
+    next.gruppenGroessen = previous.gruppenGroessen
+    next.baenderProGruppe = previous.baenderProGruppe
   }
   if (!next.showDesign && previous.showDesign) {
     next.showDesign = next.gruppen > 0

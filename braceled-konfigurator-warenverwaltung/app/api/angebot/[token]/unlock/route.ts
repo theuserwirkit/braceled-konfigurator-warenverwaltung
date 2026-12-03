@@ -32,7 +32,7 @@ export async function POST(
     return Response.json({ error: "Ungültiger JSON-Body" }, { status: 400 })
   }
 
-  const plz = body.plz?.trim()
+  const plz = typeof body?.plz === "string" ? body.plz.trim() : ""
   if (!plz || !verifyPlzInput(plz, expectedPlz)) {
     return Response.json(
       { error: "Die Postleitzahl stimmt nicht mit deiner Firmenadresse überein." },

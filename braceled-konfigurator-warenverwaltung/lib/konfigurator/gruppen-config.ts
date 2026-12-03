@@ -3,6 +3,7 @@ import type { QuoteConfig } from "@/lib/konfigurator/types"
 export const GRUPPEN_MIN = 1
 export const GRUPPEN_MAX = 20
 export const GRUPPEN_SLIDER_STEP = 50
+export const STAFF_GROUP_MINIMUM = 3
 
 export const GRUPPEN_SEGMENT_COLORS = [
   "#3b82f6",
@@ -27,22 +28,18 @@ export const GRUPPEN_SEGMENT_COLORS = [
   "#4f46e5",
 ] as const
 
-export function equalSplitToMenge(menge: number, gruppen: number): number[] {
-  if (gruppen <= 0) return []
-  const min = GRUPPEN_SLIDER_STEP
-  const sizes = Array.from({ length: gruppen }, () => min)
-  let remaining = menge - gruppen * min
-  if (remaining < 0) {
-    return sizes
-  }
+export function groupSizeRules(staffFineGroups = false) {
+  return staffFineGroups ? { min: STAFF_GROUP_MINIMUM, step: 1 }
+    : { min: GRUPPEN_SLIDER_STEP, step: GRUPPEN_SLIDER_STEP }
+}
 
-  let i = 0
-  while (remaining >= GRUPPEN_SLIDER_STEP) {
-    sizes[i % gruppen] += GRUPPEN_SLIDER_STEP
-    remaining -= GRUPPEN_SLIDER_STEP
-    i++
-  }
-  return sizes
+export function equalSplitToMenge(menge: number, gruppen: number, staffFineGroups = false): number[] {
+  if (gruppen <= 0) return []
+  const { min, step } = groupSizeRules(staffFineGroups)
+  const units = Number.isFinite(menge) ? Math.max(0, Math.floor((menge - gruppen * min) / step)) : 0
+  const each = Math.floor(units / gruppen)
+  const extra = units % gruppen
+  return Array.from({ length: gruppen }, (_, index) => min + (each + (index < extra ? 1 : 0)) * step)
 }
 
 export function groessenToBoundaries(groessen: number[]): number[] {
@@ -93,10 +90,10 @@ export function normalizeGruppenGroessen(config: QuoteConfig): number[] {
 
   if (Array.isArray(config.gruppenGroessen) && config.gruppenGroessen.length === count) {
     const current = [...config.gruppenGroessen]
-    if (gruppenVerteilungGueltig(current, config.menge)) return current
+    if (gruppenVerteilungGueltig(current, config.menge, config.staffFineGroups === true)) return current
   }
 
-  return equalSplitToMenge(config.menge, count)
+  return equalSplitToMenge(config.menge, count, config.staffFineGroups === true)
 }
 
 export function defaultGroesseProGruppe(menge: number, gruppen: number): number {
@@ -110,8 +107,8 @@ export function minGroesseProGruppe(menge: number, gruppen: number): number {
   return GRUPPEN_SLIDER_STEP
 }
 
-export function maxGruppenAnzahl(menge: number): number {
-  return Math.min(GRUPPEN_MAX, Math.floor(menge / GRUPPEN_SLIDER_STEP))
+export function maxGruppenAnzahl(menge: number, staffFineGroups = false): number {
+  return Math.min(GRUPPEN_MAX, Math.floor(menge / groupSizeRules(staffFineGroups).min))
 }
 
 export function maxGroesseForGruppe(
@@ -165,9 +162,10 @@ export function syncGruppenGroessen(
   return equalSplitToMenge(menge, nextGruppen)
 }
 
-export function gruppenVerteilungGueltig(groessen: number[], menge: number): boolean {
+export function gruppenVerteilungGueltig(groessen: number[], menge: number, staffFineGroups = false): boolean {
   if (groessen.length === 0) return false
-  if (groessen.some((n) => n < GRUPPEN_SLIDER_STEP || n % GRUPPEN_SLIDER_STEP !== 0)) {
+  const { min, step } = groupSizeRules(staffFineGroups)
+  if (groessen.some((n) => !Number.isSafeInteger(n) || n < min || n % step !== 0)) {
     return false
   }
   const total = groessen.reduce((sum, n) => sum + n, 0)

@@ -90,9 +90,9 @@ export const LIEFERLAND_OPTIONS = [
   {
     value: "AT" as const,
     label: "Österreich",
-    hinweis: "Versand nach Absprache – unser Team meldet sich mit den Kosten.",
-    preisNetto: 0,
-    nachAbsprache: true,
+    hinweis: "Regulärer Versand für 199 € netto.",
+    preisNetto: 199,
+    nachAbsprache: false,
   },
   {
     value: "CH" as const,
@@ -112,10 +112,18 @@ export const LIEFERLAND_OPTIONS = [
 
 export type LieferlandCode = (typeof LIEFERLAND_OPTIONS)[number]["value"]
 
+export function getDeliveryCountryShipping(land: string, lieferpaket: string) {
+  const option = LIEFERLAND_OPTIONS.find(({ value }) => value === land.toUpperCase())
+  if (option?.value === "AT" && lieferpaket !== "regulaer") {
+    return { ...option, hinweis: "Versand für dieses Lieferpaket nach Absprache.", preisNetto: 0, nachAbsprache: true }
+  }
+  return option
+}
+
 export const LIEFERLAND_INFO = {
   title: "Lieferland",
   land: "Deutschland",
-  hinweis: "DE, AT, CH oder EU – außerhalb DE Versand nach Absprache.",
+  hinweis: "Versandpreis nach Lieferland und Lieferpaket.",
 } as const
 
 export function normalizeLieferart(config: {

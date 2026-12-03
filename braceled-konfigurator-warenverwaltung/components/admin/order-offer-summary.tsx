@@ -18,11 +18,15 @@ export function OrderOfferSummary({ quote, canOpenPdf }: {
     ? [formatDate(config.von), config.bis && config.bis !== config.von ? formatDate(config.bis) : null].filter(Boolean).join(" – ")
     : null
   const station = STATION_OPTIONS.find(({ value }) => value === config.station)?.label
+  const printing = [
+    config.druck ? (config.produkt === "textilband" ? "LED-Element bedruckt" : "Mit Druck") : config.druckOptional ? "Logo-Druck optional" : null,
+    config.produkt === "textilband" && config.druckTextilband && "Textilband bedruckt",
+  ].filter(Boolean).join(" · ")
   const details = [
     { label: "Produkt", value: PRODUKT_ANZEIGE[config.produkt as keyof typeof PRODUKT_ANZEIGE] ?? config.produkt },
     { label: "Stückzahl", value: typeof config.menge === "number" ? config.menge.toLocaleString("de-DE") : "Offen" },
     { label: "Veranstaltungstermin", value: when ?? "Nach Absprache" },
-    { label: "Druck", value: config.druck ? "Mit Druck" : config.druckOptional ? "Druck optional" : "Ohne Druck" },
+    { label: "Druck", value: printing || "Ohne Druck" },
     { label: "Lieferpaket", value: getLieferpaketLabel(normalizeLieferpaket(config)) },
     { label: "Zahlungsart", value: quote.offer_payment_mode === "stripe" ? "Online-Zahlung mit Stripe" : quote.offer_payment_mode === "manual" ? "Rechnung / Überweisung" : null },
   ]

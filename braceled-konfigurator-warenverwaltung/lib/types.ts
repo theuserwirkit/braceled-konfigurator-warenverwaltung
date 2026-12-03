@@ -134,6 +134,13 @@ export interface BaseRow {
   batch_funktionsumfang?: string | null
 }
 
+export interface BookingFormOptions {
+  groups: Pick<GroupRow, "id" | "name">[]
+  batches: (Pick<BatchRow, "id" | "code"> & { funktionsumfang: string | null; lieferdatum: string | null })[]
+  bases: Pick<BaseRow, "id" | "bezeichnung" | "hersteller" | "kanalanzahl">[]
+  customers: Pick<CustomerRow, "name">[]
+}
+
 // DB row types for typed query results
 export interface BookingRow {
   id: number

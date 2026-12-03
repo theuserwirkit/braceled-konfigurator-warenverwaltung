@@ -6,12 +6,13 @@ import { angebotRequiresPlzGate, hasAngebotAccess } from "@/lib/konfigurator/ang
 import { getQuoteAccessPlz } from "@/lib/konfigurator/kontakt-adresse"
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
 import { getQuoteByIdInternal } from "@/lib/quotes-internal"
+import { orderNeedsProof, reachedStatus } from "@/lib/konfigurator/order-workflow"
 
 type Context = { params: Promise<{ token: string }> }
 
 async function getAccess(token: string) {
   const quote = await getQuoteByPublicToken(token)
-  if (!quote || quote.status !== "paid" || !quote.config_json.druck) return null
+  if (!quote || quote.status !== "paid" || !orderNeedsProof(quote.config_json, quote.print_required_at)) return null
   if (angebotRequiresPlzGate(getQuoteAccessPlz(quote.config_json)) && !(await hasAngebotAccess(token))) return null
   return quote
 }
@@ -50,7 +51,8 @@ export async function POST(request: NextRequest, { params }: Context) {
 
   const saved = await withInteractiveTransaction(async (query) => {
     const locked = await getQuoteByIdInternal(quote.id, query)
-    if (!locked || locked.status !== "paid" || locked.archived_at) return false
+    if (!locked || locked.status !== "paid" || locked.archived_at || !orderNeedsProof(locked.config_json, locked.print_required_at) ||
+        !reachedStatus(locked.fulfillment_status, "verpackt") || reachedStatus(locked.fulfillment_status, "bedruckt")) return false
     const [row] = await query(`
       UPDATE quote_print_proofs SET approved_at = CASE WHEN $3 THEN NOW() ELSE approved_at END,
         customer_comment = COALESCE(NULLIF($4, ''), customer_comment),

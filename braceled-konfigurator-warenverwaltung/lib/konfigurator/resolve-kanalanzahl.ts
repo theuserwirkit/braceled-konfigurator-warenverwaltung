@@ -7,7 +7,9 @@ import { checkStationAvailability } from "@/lib/konfigurator/station-availabilit
 import { checkGroupProgrammingAvailability } from "@/lib/konfigurator/group-allocation"
 import { normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 
-async function isKanalanzahlViable(config: QuoteConfig, kanalanzahl: Kanalanzahl): Promise<boolean> {
+type AvailabilityContext = { excludeBookingId?: number }
+
+async function isKanalanzahlViable(config: QuoteConfig, kanalanzahl: Kanalanzahl, context: AvailabilityContext): Promise<boolean> {
   if (!config.von) return true
 
   const prod = await checkProductAvailability({
@@ -17,17 +19,11 @@ async function isKanalanzahlViable(config: QuoteConfig, kanalanzahl: Kanalanzahl
     von: config.von,
     bis: config.bis,
     kanalanzahl,
-  })
+  }, context)
   if (!prod.verfuegbar) return false
 
   if (config.station && config.station !== "keine") {
-    const station = await checkStationAvailability({
-      station: config.station,
-      stationModus: config.station === "pro" ? "miete" : config.stationModus,
-      kanalanzahl,
-      von: config.von,
-      bis: config.bis,
-    })
+    const station = await checkStationAvailability({ ...config, kanalanzahl }, context)
     if (!station.verfuegbar) return false
   }
 
@@ -38,8 +34,9 @@ async function isKanalanzahlViable(config: QuoteConfig, kanalanzahl: Kanalanzahl
       bis: config.bis,
       kanalanzahl,
       produkt: config.produkt,
+      modus: config.modus,
       gruppenGroessen: normalizeGruppenGroessen(config).slice(0, gruppen),
-    })
+    }, context)
     if (!groupAvail.verfuegbar) return false
   }
 
@@ -47,7 +44,7 @@ async function isKanalanzahlViable(config: QuoteConfig, kanalanzahl: Kanalanzahl
 }
 
 /** Ermittelt die passende Kanalanzahl – Nutzer wählt nicht selbst. */
-export async function resolveKanalanzahlForConfig(config: QuoteConfig): Promise<Kanalanzahl> {
+export async function resolveKanalanzahlForConfig(config: QuoteConfig, context: AvailabilityContext = {}): Promise<Kanalanzahl> {
   if (!usesArmbandLager(config.produkt)) return 40
   if (config.produkt === "textilband") return 40
 
@@ -58,7 +55,7 @@ export async function resolveKanalanzahlForConfig(config: QuoteConfig): Promise<
   if (!config.von) return normalizeKanalanzahl(config.kanalanzahl)
 
   for (const ch of [40, 80] as const) {
-    if (await isKanalanzahlViable(config, ch)) return ch
+    if (await isKanalanzahlViable(config, ch, context)) return ch
   }
 
   return 40

@@ -20,6 +20,7 @@ import { renderEmailPreview, sendTemplatedEmail } from "./email"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference, getEmailFingerprint, isForwardedEmailReference } from "./email-offer-reference"
 import { configForEmailOfferMode, EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData, type EmailOfferMode } from "./email-offer-draft"
 import { gruppenVerteilungGueltig } from "./gruppen-config"
+import { MAX_MENGE, MENGE_STEP, MIN_MENGE, TEXTILBAND_MAX_GRUPPEN } from "./product-info"
 import { daysUntilEvent } from "./availability-stress"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, isTechnikerAllowed, workdaysUntilEvent } from "./lieferpaket"
 import { saveLogoForLead } from "./logo-storage"
@@ -35,10 +36,16 @@ import {
 } from "./sevdesk-offer"
 import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import { isStripeConfigured } from "./stripe"
-import { getOfferDraftPaymentError, priceWithOfferPayment } from "./stripe-offer-fee"
+import {
+  getOfferDraftPaymentError, isStripeFeeRateBps, priceWithOfferPayment, type StripeFeeRateBps,
+} from "./stripe-offer-fee"
 import { snapshotOfferPdfOntoLatestVersion } from "./quote-versions"
 import type { QuoteConfig, QuoteRequest } from "./types"
 import type { OrderEmailMessage } from "./order-email"
+import { withDefaultEventEnd } from "./event-period"
+import {
+  getBillingPostalCodeRules, isBillingPostalCode, MAX_BILLING_POSTAL_CODE_LENGTH, normalizeBillingPostalCode, resolveBillingCountry,
+} from "./billing-country"
 
 export const manualSubmissionSchema = z.object({
   requestId: z.uuid(),
@@ -46,27 +53,38 @@ export const manualSubmissionSchema = z.object({
   email: z.string().trim().toLowerCase().max(255).pipe(z.email()),
   notes: z.string().trim().max(5000),
   paymentMode: z.enum(["stripe", "manual"]),
+  stripeFeeRateBps: z.custom<StripeFeeRateBps>(isStripeFeeRateBps, "Bitte den Stripe-Zuschlag prüfen.").optional(),
   config: quoteConfigSchema.strip().extend({
     kontaktName: z.string().trim().min(1).max(200),
     kontaktFirma: z.string().trim().min(1).max(200),
-    kontaktTelefon: z.string().trim().min(1).max(50),
+    kontaktTelefon: z.string().trim().max(50).optional().transform((value) => value || undefined),
     kontaktStrasse: z.string().trim().min(1).max(300),
-    kontaktPlz: z.string().trim().regex(/^\d{5}$/),
+    kontaktPlz: z.string().trim().min(1).max(MAX_BILLING_POSTAL_CODE_LENGTH),
     kontaktOrt: z.string().trim().min(1).max(200),
     szenario: z.string().trim().min(1).max(200),
     technikerAdresse: z.string().trim().min(1).max(500),
     von: z.iso.date(),
     bis: z.iso.date().optional(),
+    eventEndDerived: z.literal(true).optional(),
     modus: z.enum(["miete", "kauf"]),
     variante: z.enum(["standard", "premium"]).optional(),
     druckArt: z.enum(["logo", "vollflaechig"]).optional(),
     druckOptional: z.boolean().optional(),
+    menge: z.number().int().min(MIN_MENGE).max(MAX_MENGE).multipleOf(MENGE_STEP),
     gruppen: z.number().int().min(0).max(20),
+    staffFineGroups: z.literal(true).optional(),
     gruppenGroessen: z.array(z.number().int()).max(20).optional(),
     technikerTage: z.number().int().positive().optional(),
     technikerKm: z.number().int().nonnegative().optional(),
     lieferpaket: z.enum(["regulaer", "express", "eil"]),
-  }).omit({ logoId: true, kanalanzahl: true, showDesign: true }),
+  }).omit({ logoId: true, kanalanzahl: true, showDesign: true }).transform((config) => {
+    const kontaktLand = resolveBillingCountry(config.kontaktLand, config.kontaktPlz, config.land)
+    return withDefaultEventEnd({ ...config, kontaktLand, kontaktPlz: normalizeBillingPostalCode(config.kontaktPlz) })
+  }).superRefine((config, context) => {
+    if (!isBillingPostalCode(config.kontaktPlz, config.kontaktLand)) {
+      context.addIssue({ code: "custom", path: ["kontaktPlz"], message: getBillingPostalCodeRules(config.kontaktLand).error })
+    }
+  }),
 })
 
 export type ManualOfferSubmission = z.infer<typeof manualSubmissionSchema>
@@ -110,19 +128,31 @@ export function getManualOfferConfigurationError(stage: "prepare" | "send" = "pr
   return null
 }
 
-function getConfigurationError(config: z.infer<typeof manualSubmissionSchema>["config"]) {
+type StaffOfferConfig = ManualOfferSubmission["config"]
+
+function getGroupConfigurationError(config: StaffOfferConfig) {
+  if (config.station !== "pro") {
+    return config.gruppen > 0 || config.staffFineGroups ? "Gruppenprogrammierung benötigt eine PRO-Basisstation." : null
+  }
+  if (config.produkt === "textilband" && config.gruppen > TEXTILBAND_MAX_GRUPPEN) {
+    return `Textilband unterstützt höchstens ${TEXTILBAND_MAX_GRUPPEN} Gruppen.`
+  }
+  if (config.gruppenGroessen?.length === config.gruppen &&
+    gruppenVerteilungGueltig(config.gruppenGroessen, config.menge, config.staffFineGroups)) return null
+  return config.staffFineGroups
+    ? "Kleine Gruppen müssen zusammen genau der Gesamtmenge entsprechen und jeweils mindestens 3 Bänder enthalten."
+    : "Die Gruppengrößen müssen in 50er-Schritten zur Gesamtmenge passen."
+}
+
+function getConfigurationError(config: StaffOfferConfig) {
   const days = workdaysUntilEvent(config.von)
   if (config.bis && config.bis < config.von) return "Das Eventende liegt vor dem Beginn."
   if (!isLieferpaketAllowed(config.lieferpaket, days)) return "Das Lieferpaket hat zu wenig Vorlauf."
   if (config.flexRueckgabe && !isFlexRueckgabeAllowed(days, config.lieferpaket)) {
     return "Flex-Rückgabe ist für dieses Lieferpaket oder diesen Termin nicht verfügbar."
   }
-  if (config.gruppen > 0 && (
-    config.gruppenGroessen?.length !== config.gruppen ||
-    !gruppenVerteilungGueltig(config.gruppenGroessen, config.menge)
-  )) {
-    return "Die Gruppengrößen müssen in 50er-Schritten zur Gesamtmenge passen."
-  }
+  const groupError = getGroupConfigurationError(config)
+  if (groupError) return groupError
   if (config.techniker && (
     config.station !== "pro" ||
     !isTechnikerAllowed(daysUntilEvent(config.von)) ||
@@ -474,7 +504,7 @@ async function reviseEmailOfferDraft(
 export async function createManualOfferDraft(input: unknown, logo: File | null, savedLogoId?: string, acceptedRevision?: string): Promise<ManualOfferResult> {
   const parsed = manualSubmissionSchema.safeParse(input)
   if (!parsed.success) return { success: false, error: formatZodError(parsed.error) }
-  const { requestId, emailFingerprint, email, notes, paymentMode, config: raw } = parsed.data
+  const { requestId, emailFingerprint, email, notes, paymentMode, stripeFeeRateBps, config: raw } = parsed.data
   const externalRef = emailFingerprint ? forwardedEmailReference(emailFingerprint) : undefined
   return withManualOfferLock(requestId, async (query) => {
     const sql = getDb()
@@ -535,7 +565,7 @@ export async function createManualOfferDraft(input: unknown, logo: File | null, 
     }
     const basePrice = rechnePreis(config)
     if (!basePrice.gueltig) return { success: false, error: basePrice.fehler.join(" · ") }
-    const price = priceWithOfferPayment(basePrice, paymentMode)
+    const price = priceWithOfferPayment(basePrice, paymentMode, stripeFeeRateBps)
     config.kanalanzahl = await resolveKanalanzahlForConfig(config)
     if (revisable) {
       const result = await reviseEmailOfferDraft(revisable.id, revisable.requestId, requestId, email, config, price, notes, paymentMode, query)
@@ -581,20 +611,19 @@ export async function acceptEmailOfferData(fingerprint: string, input: unknown, 
   const reference = forwardedEmailReference(fingerprint)
   return withInteractiveTransaction(async (query) => {
     await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [reference])
-    const [intake] = await query("SELECT accepted_data FROM email_offer_intakes WHERE external_ref = $1", [reference])
+    const [intake] = await query("SELECT accepted_data, status, review_closed_at FROM email_offer_intakes WHERE external_ref = $1", [reference])
     if (!intake) return { success: false, error: "E-Mail-Anfrage nicht gefunden." }
+    if (!intake.review_closed_at && intake.status !== "ready") {
+      return { success: false, error: "Bitte klicke zuerst auf „Rückfragen erledigt“. Danach kannst du die Daten bestätigen." }
+    }
 
     const data = validated.data
     const previous = intake.accepted_data as AcceptedEmailOfferData | null
     if (data.config.bis && data.config.bis < data.config.von) {
       return { success: false, error: "Das Eventende liegt vor dem Beginn." }
     }
-    if (data.config.station === "pro" && (
-      data.config.gruppen < 1 || data.config.gruppenGroessen?.length !== data.config.gruppen ||
-      !gruppenVerteilungGueltig(data.config.gruppenGroessen, data.config.menge)
-    )) {
-      return { success: false, error: "Bitte die Gruppen für die PRO-Basisstation prüfen." }
-    }
+    const groupError = getGroupConfigurationError(data.config)
+    if (groupError) return { success: false, error: groupError }
 
     let logoId: string | undefined
     if (data.config.druck && data.config.druckArt !== "vollflaechig") {
@@ -636,7 +665,7 @@ export async function createAcceptedEmailOfferDrafts(fingerprint: string, revisi
     const config = configForEmailOfferMode(accepted.config, mode)
     const result = await createManualOfferDraft({
       requestId: accepted.requestIds[mode], emailFingerprint: fingerprint, email: accepted.email,
-      notes: accepted.notes, paymentMode: accepted.paymentMode, config,
+      notes: accepted.notes, paymentMode: accepted.paymentMode, stripeFeeRateBps: accepted.stripeFeeRateBps, config,
     }, null, config.logoId, revision)
     results.push({ ...result, mode })
   }

@@ -60,6 +60,7 @@ export type QuoteConfig = {
   kontaktTelefon?: string
   kontaktStrasse?: string
   kontaktPlz?: string
+  kontaktLand?: string
   kontaktOrt?: string
   szenario?: string
   variante?: string
@@ -68,6 +69,8 @@ export type QuoteConfig = {
   menge: number
   von?: string
   bis?: string
+  /** Gilt für Angebote, bei denen nur der Eventbeginn angegeben wurde. */
+  eventEndDerived?: true
   druck: boolean
   druckOptional?: boolean
   /** Bedruckung des Textilbands (Einlassband) – Kauf und Miete, nur textilband */
@@ -88,6 +91,7 @@ export type QuoteConfig = {
   gruppen: number
   /** Bänder pro programmierter Gruppe (Index 0 = Gruppe 1) */
   gruppenGroessen?: number[]
+  staffFineGroups?: true
   /** @deprecated Nutze gruppenGroessen – Fallback für ältere Anfragen */
   baenderProGruppe?: number
   kanalanzahl?: number
@@ -104,7 +108,7 @@ export type QuoteConfig = {
   technikerSteuerpult?: "mitbuchen" | "vorhanden"
   /** Vorprogrammierung inkl. intelligentem Steuerpult (Miete), nur PRO */
   vorprogrammiertZusenden?: boolean
-  /** Zweite Basisstation – nur Info auf dem Angebot (0 €), keine Lagerbuchung */
+  /** Zweite PRO-Basisstation ohne Aufpreis, wird als separates Gerät reserviert. */
   repeaterBasisstation?: boolean
 }
 
@@ -161,6 +165,7 @@ export type QuoteRequest = {
   sevdesk_order_number: string | null
   manual_offer_delivery?: "pending" | "draft_ready" | "draft_rejected" | "email_sent"
   packing_docs_printed_at: string | null
+  print_required_at?: string | null
   archived_at: string | null
   /** Interne Druck-Einkaufskosten (netto) für das KPI-Dashboard */
   druckkosten_netto: number | null

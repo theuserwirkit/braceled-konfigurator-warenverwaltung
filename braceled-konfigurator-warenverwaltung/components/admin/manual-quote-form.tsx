@@ -3,7 +3,7 @@
 import { useId, useRef, useState, useTransition, type ComponentProps, type FormEvent, type ReactNode } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { FileText, Loader2, TriangleAlert } from "lucide-react"
+import { FileText, Info, Loader2, TriangleAlert } from "lucide-react"
 import { OfferPreparationProgress } from "@/components/admin/offer-preparation-progress"
 import { EmailOfferDispatchReview } from "@/components/admin/email-offer-dispatch-review"
 import { OfferReviewCard, OfferReviewPdfActions } from "@/components/admin/offer-review-card"
@@ -20,10 +20,11 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/hooks/use-toast"
-import { equalSplitToMenge, gruppenVerteilungGueltig, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
+import { getBillingPostalCodeRules, resolveBillingCountry } from "@/lib/konfigurator/billing-country"
+import { equalSplitToMenge, groupSizeRules, gruppenVerteilungGueltig, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
 import { applyLieferpaket, firstAllowedLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, LIEFERPAKET_OPTIONS, workdaysUntilEvent, type Lieferpaket } from "@/lib/konfigurator/lieferpaket"
 import {
-  getDruckArtOptions, getProbedruckOptions, LIEFERLAND_OPTIONS, MAX_MENGE, MENGE_STEP, MIN_MENGE,
+  getDeliveryCountryShipping, getDruckArtOptions, getProbedruckOptions, LIEFERLAND_OPTIONS, MAX_MENGE, MENGE_STEP, MIN_MENGE,
   PRODUCT_OPTIONS, STATION_OPTIONS, SZENARIO_OPTIONS, TECHNIKER_STEUERPULT_OPTIONS,
   TEXTILBAND_MAX_GRUPPEN, VARIANTE_OPTIONS, type DruckArt, type ProbedruckOption,
 } from "@/lib/konfigurator/product-info"
@@ -33,7 +34,9 @@ import type { EmailOfferFields } from "@/lib/konfigurator/email-offer-intake"
 import { submitOffer } from "@/lib/konfigurator/staff-offer-request"
 import type { OfferPaymentMode, QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import { formatEur, rechnePreis } from "@/lib/pricing/preis-engine"
-import { priceWithOfferPayment } from "@/lib/konfigurator/stripe-offer-fee"
+import {
+  DEFAULT_STRIPE_FEE_RATE_BPS, isStripeFeeRateBps, priceWithOfferPayment, STRIPE_FEE_RATE_OPTIONS, type StripeFeeRateBps,
+} from "@/lib/konfigurator/stripe-offer-fee"
 
 const products = PRODUCT_OPTIONS.filter((product) => product.available)
 const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
@@ -259,7 +262,8 @@ export function ManualOfferReview({ quoteId, status, orderNumber, title, canReje
   )
 }
 
-export function ManualQuoteForm({ stripeConfigured, configurationError, emailReview }: {
+export function ManualQuoteForm({ billingCountries, stripeConfigured, configurationError, emailReview }: {
+  billingCountries: ReadonlyArray<{ value: string; label: string }>
   stripeConfigured: boolean
   configurationError: string | null
   emailReview?: {
@@ -269,6 +273,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     subject: string
     saved: Omit<AcceptedEmailOfferData, "requestIds"> | null
     availableModes: EmailOfferMode[]
+    confirmBlocked: boolean
     reviseModes: EmailOfferMode[]
     offers: ReactNode
     source: ReactNode
@@ -293,13 +298,17 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const [variante, setVariante] = useState<string>(extracted?.variante ?? "standard")
   const [menge, setMenge] = useState(emailReview ? String(extracted?.menge ?? "") : "300")
   const [von, setVon] = useState(extracted?.von ?? "")
+  const [explicitEnd, setExplicitEnd] = useState(extracted?.eventEndDerived ? "" : extracted?.bis ?? "")
   const [station, setStation] = useState<string>(extracted?.station ?? "keine")
   const [ecoModus, setEcoModus] = useState<string>(extracted?.stationModus ?? emailReview?.extracted.modus ?? "miete")
   const [gruppen, setGruppen] = useState(extracted?.gruppen ?? 1)
+  const [fineGroups, setFineGroups] = useState(saved?.config.staffFineGroups === true)
+  const [editedGroups, setEditedGroups] = useState<{ layout: string; values: string[] } | null>(null)
   const [druck, setDruck] = useState<"none" | "optional" | DruckArt>(
     saved?.config.druckOptional ? "optional" : extracted?.druck ? extracted.druckArt ?? "logo" : "none",
   )
   const [recipientEmail, setRecipientEmail] = useState(saved?.email ?? emailReview?.email ?? "")
+  const [billingCountry, setBillingCountry] = useState(() => resolveBillingCountry(extracted?.kontaktLand, extracted?.kontaktPlz, extracted?.land))
   const [logoSelected, setLogoSelected] = useState(false)
   const [probedruckOption, setProbedruck] = useState<ProbedruckOption>(extracted?.probedruckOption ?? "none")
   const [druckTextilband, setDruckTextilband] = useState(extracted?.druckTextilband ?? false)
@@ -314,6 +323,10 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const [technikerSteuerpult, setTechnikerSteuerpult] = useState<"mitbuchen" | "vorhanden">(saved?.config.technikerSteuerpult ?? "vorhanden")
   const [vorprogrammiertZusenden, setVorprogrammiert] = useState(saved?.config.vorprogrammiertZusenden ?? false)
   const [paymentMode, setPaymentMode] = useState<OfferPaymentMode>(saved?.paymentMode ?? "manual")
+  const [stripeFeeRateBps, setStripeFeeRateBps] = useState<StripeFeeRateBps>(
+    saved?.stripeFeeRateBps ?? (saved?.paymentMode === "stripe" ? DEFAULT_STRIPE_FEE_RATE_BPS : 0),
+  )
+  const billingPostcodeRules = getBillingPostalCodeRules(billingCountry)
   const amount = Number(menge)
   const pro = station === "pro"
   const textil = produkt === "textilband"
@@ -321,17 +334,28 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
   const hasSavedLogo = Boolean(saved?.config.logoId && saved.email === recipientEmail.trim().toLowerCase())
   const logoMissing = Boolean(emailReview) && print === "logo" && !logoSelected && !hasSavedLogo
   const logoWarningId = `${formId}-logo-warning`
-  const groupLimit = Math.max(1, Math.min(maxGruppenAnzahl(amount), textil ? TEXTILBAND_MAX_GRUPPEN : 20))
+  const staffFineGroups = pro && fineGroups
+  const { min: groupMin, step: groupStep } = groupSizeRules(staffFineGroups)
+  const availableGroups = maxGruppenAnzahl(amount, staffFineGroups)
+  const groupLimit = Math.max(1, textil ? Math.min(availableGroups, TEXTILBAND_MAX_GRUPPEN) : availableGroups)
   const groupCount = pro ? Math.max(1, Math.min(gruppen, groupLimit)) : 0
+  const groupLayout = `${groupCount}:${amount}:${staffFineGroups}`
   const extractedSizes = extracted?.gruppenGroessen
-  const groupSizes = extractedSizes?.length === groupCount && gruppenVerteilungGueltig(extractedSizes, amount)
-    ? extractedSizes : equalSplitToMenge(Math.min(MAX_MENGE, amount), groupCount)
+  const initialGroupSizes = extractedSizes?.length === groupCount && gruppenVerteilungGueltig(extractedSizes, amount, staffFineGroups)
+    ? extractedSizes : equalSplitToMenge(Math.min(MAX_MENGE, amount), groupCount, staffFineGroups)
+  const groupFields = editedGroups?.layout === groupLayout ? editedGroups.values : initialGroupSizes.map(String)
+  const groupSizes = groupFields.map(Number)
+  const groupValid = !pro || gruppenVerteilungGueltig(groupSizes, amount, staffFineGroups)
   const daysToEvent = von ? workdaysUntilEvent(von) : null
   const deliveryPackage = isLieferpaketAllowed(paket, daysToEvent) ? paket : (firstAllowedLieferpaket(daysToEvent) ?? paket)
+  const shipping = getDeliveryCountryShipping(land, deliveryPackage)
   const flexAvailable = (emailReview || modus === "miete") && isFlexRueckgabeAllowed(daysToEvent, deliveryPackage)
   const config: QuoteConfig = {
     produkt, modus, variante: textil ? "standard" : variante, menge: amount, von,
-    station, stationModus: pro ? "miete" : ecoModus, gruppen: groupCount,
+    bis: explicitEnd || von || undefined,
+    eventEndDerived: von && !explicitEnd ? true : undefined,
+    station, stationModus: pro ? "miete" : ecoModus, gruppen: groupCount, gruppenGroessen: groupSizes,
+    ...(staffFineGroups ? { staffFineGroups: true as const } : {}),
     druck: print === "logo" || print === "vollflaechig",
     druckOptional: print === "optional",
     druckArt: print === "logo" || print === "vollflaechig" ? print : undefined,
@@ -344,33 +368,31 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     vorprogrammiertZusenden: pro && vorprogrammiertZusenden,
   }
   const basePrice = rechnePreis(config)
-  const price = basePrice.gueltig ? priceWithOfferPayment(basePrice, paymentMode) : basePrice
-  const sendReady = !configurationError && Boolean(land) && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
+  const price = basePrice.gueltig ? priceWithOfferPayment(basePrice, paymentMode, stripeFeeRateBps) : basePrice
+  const sendReady = !configurationError && Boolean(land) && groupValid && price.gueltig && isLieferpaketAllowed(deliveryPackage, daysToEvent)
 
   const [prepareBothModes, setPrepareBothModes] = useState(false)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting || creating || (!emailReview && (!sendReady || failure?.quoteId))) return
+    if (submitting || creating || !groupValid || emailReview?.confirmBlocked || (!emailReview && (!sendReady || failure?.quoteId))) return
     const fields = new FormData(event.currentTarget)
     const field = (name: string) => String(fields.get(name) || "").trim()
     const file = fields.get("logo")
     const submittedStation = field("station") || station
-    const submittedSizes = fields.getAll("gruppengroesse").map(Number)
     const data = {
       email: field("email"), notes: field("notes"), paymentMode,
+      ...(paymentMode === "stripe" ? { stripeFeeRateBps } : {}),
       config: {
         ...config,
         variante: textil ? "standard" : field("variante") || variante,
         station: submittedStation,
         stationModus: submittedStation === "pro" ? "miete" : ecoModus,
-        gruppen: submittedStation === "pro" ? submittedSizes.length : 0,
         kontaktName: field("kontaktName"), kontaktFirma: field("kontaktFirma"),
-        kontaktTelefon: field("kontaktTelefon"), kontaktStrasse: field("kontaktStrasse"),
-        kontaktPlz: field("kontaktPlz"), kontaktOrt: field("kontaktOrt"),
-        szenario: field("szenario"), bis: field("bis") || undefined,
+        kontaktTelefon: field("kontaktTelefon") || undefined, kontaktStrasse: field("kontaktStrasse"),
+        kontaktPlz: field("kontaktPlz"), kontaktOrt: field("kontaktOrt"), kontaktLand: billingCountry,
+        szenario: field("szenario"),
         technikerAdresse: field("technikerAdresse"),
-        gruppenGroessen: submittedSizes,
         repeaterBasisstation: submittedStation === "pro" && fields.has("repeater"),
       },
     }
@@ -387,9 +409,12 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
         setFailure(result)
         return
       }
+      const contactInfo = data.config.kontaktTelefon
+        ? undefined : "Telefonnummer fehlt. Die Daten sind gespeichert und das Angebot kann geprüft werden."
       if (emailReview && result.revision) {
         setRevision(result.revision)
         setDirty(false)
+        toast({ title: "Anfragedaten bestätigt", description: contactInfo })
         const modes = emailReview.availableModes.filter((mode) => prepareBothModes || mode === data.config.modus)
         if (!emailReview.saved && modes.length && !configurationError) {
           const drafts = await submitOffer({
@@ -402,10 +427,9 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             return
           }
         }
-        toast({ title: "Anfragedaten bestätigt" })
         router.refresh()
       } else if (result.quoteId) {
-        toast({ title: "Angebotsentwurf erstellt", description: result.orderNumber })
+        toast({ title: "Angebotsentwurf erstellt", description: [result.orderNumber, contactInfo].filter(Boolean).join(" · ") || undefined })
         router.push(`/warenverwaltung/auftraege/${result.quoteId}`)
       }
     } catch {
@@ -446,6 +470,41 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
     }
   }
 
+  const groupNotice = pro && (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
+      <span>{staffFineGroups ? "Kleine Gruppen aktiviert (mindestens 3 Bänder je Gruppe)." : "Kleine Gruppen unter 50 Bändern"}</span>
+      {staffFineGroups ? (
+        <Button type="button" size="sm" variant="outline" disabled={submitting || creating} onClick={() => {
+          setFineGroups(false)
+          setEditedGroups(null)
+          setDirty(true)
+        }}>50er-Raster verwenden</Button>
+      ) : (
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button type="button" size="sm" variant="outline" disabled={submitting || creating}><Info /> INFO</Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Kleine Gruppen für dieses Angebot freigeben?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Stimme kleine Gruppen intern ab. Nach der Freigabe kannst du ab 3 Bändern je Gruppe in Einerschritten planen.
+                Die Gesamtmenge liegt weiterhin im 50er-Raster.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Beim 50er-Raster bleiben</AlertDialogCancel>
+              <AlertDialogAction onClick={() => {
+                setFineGroups(true)
+                setEditedGroups(null)
+                setDirty(true)
+              }}>Ja, wissen wir</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </div>
+  )
   const fields = (
     <form id={formId} onSubmit={handleSubmit} onChange={emailReview ? () => setDirty(true) : undefined}
       className={emailReview ? "grid min-w-0 gap-5" : "grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]"}>
@@ -456,12 +515,21 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             <Field label="Firma"><Input name="kontaktFirma" defaultValue={extracted?.kontaktFirma ?? undefined} required maxLength={200} /></Field>
             <Field label="Ansprechpartner"><Input name="kontaktName" defaultValue={extracted?.kontaktName ?? undefined} required maxLength={200} /></Field>
             <Field label="E-Mail für den Angebotsversand"><Input name="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)} type="email" required maxLength={255} /></Field>
-            <Field label="Telefon"><Input name="kontaktTelefon" defaultValue={extracted?.kontaktTelefon ?? undefined} type="tel" required maxLength={50} /></Field>
+            <Field label="Telefon (optional)"><Input name="kontaktTelefon" defaultValue={extracted?.kontaktTelefon ?? undefined} type="tel" maxLength={50} /></Field>
             <Field label="Straße und Hausnummer"><Input name="kontaktStrasse" defaultValue={extracted?.kontaktStrasse ?? undefined} required maxLength={300} /></Field>
-            <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
-              <Field label="Firmen-PLZ"><Input name="kontaktPlz" defaultValue={extracted?.kontaktPlz ?? undefined} inputMode="numeric" pattern="[0-9]{5}" maxLength={5} required /></Field>
+            <div className="grid grid-cols-[8rem_minmax(0,1fr)] gap-3">
+              <Field label="Firmen-PLZ">
+                <Input name="kontaktPlz" defaultValue={extracted?.kontaktPlz ?? undefined}
+                  inputMode={billingPostcodeRules.inputMode} pattern={billingPostcodeRules.pattern} maxLength={billingPostcodeRules.maxLength}
+                  title={billingPostcodeRules.error} placeholder={billingPostcodeRules.example} required />
+              </Field>
               <Field label="Ort"><Input name="kontaktOrt" defaultValue={extracted?.kontaktOrt ?? undefined} required maxLength={200} /></Field>
             </div>
+            <Field label="Rechnungsland">
+              <select className={selectClass} value={billingCountry} onChange={(event) => setBillingCountry(event.target.value)} required>
+                <Options options={billingCountries} />
+              </select>
+            </Field>
           </CardContent>
         </Card>
 
@@ -477,14 +545,17 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             </Field>
             <Field label="Veranstaltungsadresse"><Input name="technikerAdresse" defaultValue={saved?.config.technikerAdresse ?? emailReview?.extracted.veranstaltungsort ?? undefined} required maxLength={500} /></Field>
             <Field label="Eventbeginn"><Input type="date" required value={von} onChange={(event) => setVon(event.target.value)} /></Field>
-            <Field label="Eventende (optional)"><Input type="date" name="bis" defaultValue={extracted?.bis ?? undefined} min={von || undefined} /></Field>
+            <Field label="Eventende (optional)">
+              <Input type="date" value={config.bis ?? ""} min={von || undefined}
+                onChange={(event) => setExplicitEnd(event.target.value)} />
+            </Field>
             <Field label="Lieferland"><select className={selectClass} value={land} onChange={(event) => setLand(event.target.value)} required>{emailReview && <option value="">Bitte auswählen</option>}<Options options={LIEFERLAND_OPTIONS} /></select></Field>
             <Field label="Lieferpaket">
               <select className={selectClass} value={deliveryPackage} onChange={(event) => setPaket(event.target.value as Lieferpaket)}>
                 {LIEFERPAKET_OPTIONS.map((item) => <option key={item.value} value={item.value} disabled={!isLieferpaketAllowed(item.value, daysToEvent)}>{item.label}</option>)}
               </select>
             </Field>
-            {land !== "DE" && <p className="text-sm text-muted-foreground">Versandkosten für dieses Lieferland nach Absprache.</p>}
+            {shipping && land !== "DE" && <p className="text-sm text-muted-foreground">{shipping.hinweis}</p>}
             {(emailReview || modus === "miete") && <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={flexAvailable && flex} disabled={!flexAvailable} onChange={(event) => setFlex(event.target.checked)} /> Flex-Rückgabe
             </label>}
@@ -499,26 +570,42 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {!emailReview && <Field label="Miete oder Kauf"><select className={selectClass} value={modus} onChange={(event) => setModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>}
             <Field label="Menge"><Input type="number" value={menge} onChange={(event) => setMenge(event.target.value)} min={MIN_MENGE} max={MAX_MENGE} step={MENGE_STEP} required /></Field>
             {!textil && <Field label="Variante"><select name="variante" className={selectClass} value={variante} onChange={(event) => setVariante(event.target.value)}><Options options={VARIANTE_OPTIONS} /></select></Field>}
-            {(emailReview || modus === "kauf") && <Field label={emailReview ? "Druck (Kaufangebot)" : "Druck"}>
-              <select className={selectClass} value={druck} onChange={(event) => {
-                setDruck(event.target.value as typeof druck)
-                setLogoSelected(false)
-              }}>
-                <option value="none">Kein Druck</option>
-                {emailReview && <option value="optional">Logo-Druck optional anbieten (3 × 2 cm)</option>}
-                <Options options={getDruckArtOptions(produkt)} />
-              </select>
-            </Field>}
-            {textil && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={druckTextilband} onChange={(event) => setDruckTextilband(event.target.checked)} /> Textilband bedrucken</label>}
-            {print === "logo" && <>
-              <Field label="Probedruck"><select className={selectClass} value={probedruckOption} onChange={(event) => setProbedruck(event.target.value as ProbedruckOption)}><Options options={getProbedruckOptions(produkt)} /></select></Field>
-              <Field label="Logo (PNG, max. 2 MB)">
-                <Input type="file" accept="image/png" name="logo" required={!emailReview}
-                  aria-describedby={logoMissing ? logoWarningId : undefined}
-                  onChange={(event) => setLogoSelected(Boolean(event.target.files?.[0]?.size))} />
-                {hasSavedLogo && <span className="text-xs font-normal text-muted-foreground">Logo bereits hinterlegt</span>}
-              </Field>
-            </>}
+            <fieldset aria-label="LED-Element bedrucken" className="grid gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2">
+              {(emailReview || modus === "kauf") ? (
+                <Field label="LED-Element bedrucken">
+                  <select className={selectClass} value={druck} onChange={(event) => {
+                    setDruck(event.target.value as typeof druck)
+                    setLogoSelected(false)
+                  }}>
+                    <option value="none">Kein Druck</option>
+                    {emailReview && <option value="optional">Logo-Druck optional anbieten (3 × 2 cm)</option>}
+                    <Options options={getDruckArtOptions(produkt)} />
+                  </select>
+                  {emailReview && <span className="text-xs font-normal text-muted-foreground">Für das Kaufangebot</span>}
+                </Field>
+              ) : (
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">LED-Element bedrucken</p>
+                  <p className="text-xs text-muted-foreground">Für Kaufangebote verfügbar.</p>
+                </div>
+              )}
+              {print === "logo" && <>
+                <Field label="Probedruck"><select className={selectClass} value={probedruckOption} onChange={(event) => setProbedruck(event.target.value as ProbedruckOption)}><Options options={getProbedruckOptions(produkt)} /></select></Field>
+                <Field label="Logo (PNG, max. 2 MB)">
+                  <Input type="file" accept="image/png" name="logo" required={!emailReview}
+                    aria-describedby={logoMissing ? logoWarningId : undefined}
+                    onChange={(event) => setLogoSelected(Boolean(event.target.files?.[0]?.size))} />
+                  {hasSavedLogo && <span className="text-xs font-normal text-muted-foreground">Logo bereits hinterlegt</span>}
+                </Field>
+              </>}
+            </fieldset>
+            {textil && <label className="flex items-start gap-2 rounded-md border p-3 text-sm sm:col-span-2">
+              <input className="mt-1" type="checkbox" checked={druckTextilband} onChange={(event) => setDruckTextilband(event.target.checked)} />
+              <span className="grid gap-1">
+                <span className="font-medium">Textilband bedrucken</span>
+                <span className="text-xs text-muted-foreground">Für Kauf und Miete verfügbar.</span>
+              </span>
+            </label>}
           </CardContent>
         </Card>
 
@@ -529,11 +616,22 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {station === "eco" && <Field label="ECO Handcontroller"><select className={selectClass} value={ecoModus} onChange={(event) => setEcoModus(event.target.value)}><option value="miete">Miete</option><option value="kauf">Kauf</option></select></Field>}
             {pro && <>
               <Field label="Anzahl Gruppen"><Input type="number" min={1} max={groupLimit} value={groupCount} onChange={(event) => setGruppen(event.target.valueAsNumber || 1)} required /></Field>
-              <div key={`${groupCount}-${amount}`} className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-4">
-                {groupSizes.map((size, index) => (
-                  <Field key={index} label={`Gruppe ${index + 1}`}><Input type="number" name="gruppengroesse" min={50} max={MAX_MENGE} step={50} defaultValue={size} required /></Field>
+              <div className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-4">
+                {groupFields.map((value, index) => (
+                  <Field key={index} label={`Gruppe ${index + 1}`}>
+                    <Input type="number" min={groupMin} max={MAX_MENGE} step={groupStep} value={value} required
+                      onChange={(event) => {
+                        const values = [...groupFields]
+                        values[index] = event.target.value
+                        setEditedGroups({ layout: groupLayout, values })
+                      }} />
+                  </Field>
                 ))}
+                {!groupValid && <p className="col-span-full text-sm text-destructive" role="status">
+                  Verteile insgesamt {amount} Bänder. Je Gruppe mindestens {groupMin} Bänder in {groupStep === 1 ? "Einerschritten" : "50er-Schritten"}.
+                </p>}
               </div>
+              {!emailReview && <div className="sm:col-span-2">{groupNotice}</div>}
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={vorprogrammiertZusenden} onChange={(event) => setVorprogrammiert(event.target.checked)} /> Szenen vorprogrammieren</label>
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="repeater" defaultChecked={saved?.config.repeaterBasisstation} /> Repeater-Basisstation</label>
               <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={techniker} onChange={(event) => setTechniker(event.target.checked)} /> Techniker vor Ort buchen</label>
@@ -569,12 +667,22 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
               </div>
             ) : <p className="text-sm text-destructive">{price.fehler.join(" · ")}</p>)}
             <Field label="Zahlungsart im Angebot">
-              <select className={selectClass} value={paymentMode} disabled={submitting || Boolean(failure?.quoteId)} onChange={(event) => setPaymentMode(event.target.value as OfferPaymentMode)}>
-                {stripeConfigured && <option value="stripe">Stripe (1,5 % Zahlungsabwicklung)</option>}
+              <select className={selectClass} value={paymentMode} disabled={submitting || creating || Boolean(failure?.quoteId)} onChange={(event) => setPaymentMode(event.target.value as OfferPaymentMode)}>
+                {stripeConfigured && <option value="stripe">Stripe</option>}
                 <option value="manual">Rechnung / Überweisung</option>
               </select>
             </Field>
-            {paymentMode === "stripe" && <p className="text-sm text-muted-foreground">1,5 % Zahlungsabwicklung auf den Nettobetrag. Der Zahlungslink steht nach der Annahme bereit.</p>}
+            {paymentMode === "stripe" && <>
+              <Field label="Stripe-Zuschlag auf den Nettobetrag">
+                <select className={selectClass} value={stripeFeeRateBps} disabled={submitting || creating || Boolean(failure?.quoteId)} onChange={(event) => {
+                  const value = Number(event.target.value)
+                  if (isStripeFeeRateBps(value)) setStripeFeeRateBps(value)
+                }}>
+                  {STRIPE_FEE_RATE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </Field>
+              <p className="text-sm text-muted-foreground">Der Stripe-Zahlungslink steht nach der Annahme bereit.</p>
+            </>}
             {!emailReview && <p className="text-sm text-muted-foreground">Versand nach Prüfung und Freigabe.</p>}
             {!emailReview && <>
               {configurationError && <Alert variant="destructive"><AlertDescription>{configurationError}</AlertDescription></Alert>}
@@ -598,7 +706,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
 
   const options = emailReview.availableModes.map((mode) => {
     const offerPrice = rechnePreis(configForEmailOfferMode(config, mode))
-    return offerPrice.gueltig ? { mode, total: priceWithOfferPayment(offerPrice, paymentMode).gesamt_netto } : { mode, errors: offerPrice.fehler }
+    return offerPrice.gueltig ? { mode, total: priceWithOfferPayment(offerPrice, paymentMode, stripeFeeRateBps).gesamt_netto } : { mode, errors: offerPrice.fehler }
   })
   return (
     <div className="space-y-5">
@@ -606,7 +714,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
         <CardContent className="grid gap-4">
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" form={formId} variant={revision && !dirty ? "outline" : "default"}
-              disabled={submitting || creating || Boolean(revision && !dirty)}>
+              disabled={submitting || creating || !groupValid || emailReview.confirmBlocked || Boolean(revision && !dirty)}>
               {submitting && <Loader2 className="size-4 animate-spin" />}
               {emailReview.saved ? "Anfragedaten bestätigen" : "Daten bestätigen und Angebot vorbereiten"}
             </Button>
@@ -621,6 +729,12 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
             {revision && !dirty && <span className="text-sm text-muted-foreground" role="status">Daten akzeptiert</span>}
             {revision && dirty && <span className="text-sm text-muted-foreground" role="status">Änderungen noch offen</span>}
           </div>
+          {emailReview.confirmBlocked && (
+            <Alert>
+              <Info />
+              <AlertDescription>Bitte klicke zuerst auf „Rückfragen erledigt“. Danach kannst du die Daten bestätigen.</AlertDescription>
+            </Alert>
+          )}
           {queued && <OfferPreparationProgress />}
           {(failure?.error || configurationError) && (
             <Alert variant="destructive"><AlertDescription>{failure?.error || configurationError}</AlertDescription></Alert>
@@ -631,6 +745,7 @@ export function ManualQuoteForm({ stripeConfigured, configurationError, emailRev
               <AlertDescription>Die Druckdatei fehlt. Du kannst den Angebotsentwurf erstellen und das Logo später ergänzen.</AlertDescription>
             </Alert>
           )}
+          {groupNotice}
           {emailReview.offers}
         </CardContent>
       </Card>

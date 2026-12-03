@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { canPrepareOrderShipping, getOrderNextStep, getOrderReopenTarget, getOrderReturnOpenQuantity, getOrderWorkflow, orderHasReturn, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
+import { canActivateOrderPrint, canPrepareOrderShipping, getOrderNextStep, getOrderReopenTarget, getOrderReturnOpenQuantity, getOrderWorkflow, orderHasReturn, orderNeedsProof, ORDER_STEPS, type OrderOperations, type PrintProof } from "../lib/konfigurator/order-workflow"
+import { buildPackingSheetData } from "../lib/konfigurator/packing-sheet"
 import { getNextFulfillmentStep } from "../lib/konfigurator/fulfillment-status"
 import { getAcceptedGrossCents, parseAcceptedGrossPrice } from "../lib/konfigurator/offer-acceptance-price"
 import { getQuoteStatusLabel } from "../lib/konfigurator/quote-status"
@@ -55,6 +56,37 @@ const beforeProof = getOrderWorkflow(packed, facts)
 assert.equal(beforeProof.probedruck, "ready")
 assert.equal(beforeProof.druck, "blocked")
 assert.equal(beforeProof.versand, "ready")
+
+const bandOnly = {
+  ...packed, config_json: { ...packed.config_json, produkt: "textilband", menge: 100,
+    gruppen: 0, station: "keine", druck: false, druckTextilband: true },
+} as const
+assert.equal(orderNeedsProof(bandOnly.config_json), true)
+assert.equal(getOrderWorkflow(bandOnly, facts).probedruck, "ready")
+assert.equal(getOrderWorkflow(bandOnly, facts).druck, "blocked")
+assert.equal(getNextFulfillmentStep("verpackt", orderNeedsProof(bandOnly.config_json), false), "bedruckt")
+assert.equal(getNextFulfillmentStep("bedruckt", orderNeedsProof(bandOnly.config_json), false), "versand_beauftragt")
+const bandOnlyPacking = buildPackingSheetData(bandOnly, { primaryBooking: null })
+assert.equal(bandOnlyPacking.druckLabel, "Textilband bedruckt")
+assert.ok(bandOnlyPacking.checklistAccessories.includes("Textilband bedruckt"))
+const both = { ...bandOnly, config_json: { ...bandOnly.config_json, druck: true } }
+const bothPacking = buildPackingSheetData(both, { primaryBooking: null })
+assert.match(bothPacking.druckLabel, /LED-Element.*Textilband/)
+assert.ok(bothPacking.checklistAccessories.includes("LED-Element bedruckt"))
+assert.ok(bothPacking.checklistAccessories.includes("Textilband bedruckt"))
+assert.equal(getOrderWorkflow(both, facts).probedruck, "ready")
+assert.equal(getOrderWorkflow(both, facts).druck, "blocked")
+
+const plain = { ...bandOnly, config_json: { ...bandOnly.config_json, druckTextilband: false } }
+const overridden = { ...plain, print_required_at: now }
+assert.equal(getOrderWorkflow(plain, facts).probedruck, "skipped")
+assert.equal(canActivateOrderPrint(plain), true)
+assert.equal(canActivateOrderPrint({ ...plain, fulfillment_status: "versandt" }), false)
+assert.equal(canActivateOrderPrint({ ...plain, archived_at: now }), false)
+assert.equal(canActivateOrderPrint(overridden), false)
+assert.equal(getOrderWorkflow(overridden, facts).probedruck, "ready")
+assert.equal(getOrderWorkflow(overridden, facts).druck, "blocked")
+assert.equal(buildPackingSheetData(overridden, { primaryBooking: null }).druckLabel, "Druck nachträglich aktiviert")
 
 const proof: PrintProof = { id: "proof", sentAt: now, approvedAt: null, comment: null }
 assert.equal(getOrderWorkflow(packed, { ...facts, proof }).probedruck, "waiting")

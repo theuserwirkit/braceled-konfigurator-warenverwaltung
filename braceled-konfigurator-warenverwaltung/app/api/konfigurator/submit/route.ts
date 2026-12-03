@@ -6,9 +6,9 @@ import type { QuoteConfig } from "@/lib/konfigurator/types"
 import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanzahl"
 import { usesArmbandLager } from "@/lib/konfigurator/product-info"
 import { checkSubmitRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit"
-import { quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
+import { publicQuoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 
-const submitBodySchema = z.object({ config: quoteConfigSchema })
+const submitBodySchema = z.object({ config: publicQuoteConfigSchema })
 
 export async function POST(request: NextRequest) {
   if (await hasLocalDesignerTestSession()) {

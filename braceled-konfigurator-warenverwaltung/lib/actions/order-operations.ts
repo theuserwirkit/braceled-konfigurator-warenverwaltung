@@ -8,7 +8,7 @@ import { getOrderOperations, getPrintProof } from "@/lib/konfigurator/order-oper
 import { sendTemplatedEmail } from "@/lib/konfigurator/email"
 import { getAppBaseUrl } from "@/lib/konfigurator/lead-auth"
 import { orderEmailMessageSchema, type OrderEmailMessage } from "@/lib/konfigurator/order-email"
-import { canPrepareOrderShipping, orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { canActivateOrderPrint, canPrepareOrderShipping, orderHasReturn, orderNeedsProof, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { isVersandDienstleister } from "@/lib/konfigurator/versand-dienstleister"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import type { QuoteRequest } from "@/lib/konfigurator/types"
@@ -19,6 +19,7 @@ type OperationAction =
   | ({ kind: "shipping" } & ShippingData)
   | ({ kind: "shipping_prepare" } & ShippingData)
   | { kind: "handover" }
+  | { kind: "activate_print" }
   | { kind: OperationMail; message: OrderEmailMessage; proofId?: string }
 
 const MAIL_COLUMNS = {
@@ -34,7 +35,7 @@ function proofLink(quote: QuoteRequest) {
 export async function previewOrderProofMail(quoteId: number, proofId: string): Promise<OrderEmailMessage | null> {
   await requireRole(["ADMIN"])
   const quote = await getQuoteByIdInternal(quoteId)
-  if (!quote || quote.status !== "paid" || quote.archived_at || !quote.config_json.druck || !quote.lead_email ||
+  if (!quote || quote.status !== "paid" || quote.archived_at || !orderNeedsProof(quote.config_json, quote.print_required_at) || !quote.lead_email ||
       !reachedStatus(quote.fulfillment_status, "verpackt") || reachedStatus(quote.fulfillment_status, "bedruckt")) return null
   const proof = await getPrintProof(quoteId)
   if (!proof || proof.id !== proofId || proof.sentAt) return null
@@ -83,12 +84,21 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
     await requireRole(["ADMIN"])
     const result = await withInteractiveTransaction(async (query) => {
       const quote = await getQuoteByIdInternal(quoteId, query)
+      if (action.kind === "activate_print") {
+        if (!quote || !canActivateOrderPrint(quote)) {
+          return { success: false, error: "Der Druck kann für diesen Auftrag nicht mehr aktiviert werden." }
+        }
+        await query(`INSERT INTO quote_order_operations (quote_id, print_required_at) VALUES ($1, NOW())
+          ON CONFLICT (quote_id) DO UPDATE SET print_required_at = EXCLUDED.print_required_at`, [quoteId])
+        return { success: true, offerPath: `/angebot/${quote.public_token}` }
+      }
       const preparing = action.kind === "shipping_prepare"
       if (!quote || (preparing ? !canPrepareOrderShipping(quote) : quote.status !== "paid" || quote.archived_at)) {
         return { success: false, error: "Der Auftrag muss bezahlt und aktiv sein." }
       }
       const packed = reachedStatus(quote.fulfillment_status, "verpackt")
       const printed = reachedStatus(quote.fulfillment_status, "bedruckt")
+      const needsPrint = orderNeedsProof(quote.config_json, quote.print_required_at)
       const handedOver = reachedStatus(quote.fulfillment_status, "versandt")
       const operations = await getOrderOperations(quote.id, query)
 
@@ -119,7 +129,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
         if (handedOver) return { success: true }
         const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
         const tracking = operations?.shippingTracking ?? quote.tracking_number
-        if (!packed || (quote.config_json.druck && !printed) || !carrier || !tracking ||
+        if (!packed || (needsPrint && !printed) || !carrier || !tracking ||
             (!operations?.shippingOrderedAt && quote.fulfillment_status !== "versand_beauftragt")) {
           return { success: false, error: "Für die Übergabe müssen Packen, erforderlicher Druck und Versandbeauftragung abgeschlossen sein." }
         }
@@ -139,7 +149,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
       if (!message.success || !quote.lead_email) return { success: false, error: "Bitte Empfänger, Betreff und Mailtext prüfen." }
 
       if (action.kind === "proof_mail") {
-        if (!packed || printed || !quote.config_json.druck || !message.data.body.includes(proofLink(quote)) ||
+        if (!packed || printed || !needsPrint || !message.data.body.includes(proofLink(quote)) ||
             typeof action.proofId !== "string") {
           return { success: false, error: "Bitte Probedruck und Link zur Freigabe prüfen." }
         }
@@ -163,7 +173,7 @@ export async function updateOrderOperations(quoteId: number, action: OperationAc
 
       const column = MAIL_COLUMNS[action.kind]
       if (!column ||
-          (action.kind === "print_mail" && (!quote.config_json.druck || !printed)) ||
+          (action.kind === "print_mail" && (!needsPrint || !printed)) ||
           (action.kind === "shipping_mail" && ((!operations?.shippingOrderedAt && !reachedStatus(quote.fulfillment_status, "versand_beauftragt")) ||
             !(operations?.shippingTracking ?? quote.tracking_number) ||
             !message.data.body.includes((operations?.shippingTracking ?? quote.tracking_number)!)))) {

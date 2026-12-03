@@ -41,8 +41,8 @@ import {
   isStripeConfigured,
   stripeCheckoutPaymentFailed,
 } from "@/lib/konfigurator/stripe"
-import { isSevdeskInvoiceCheckout, matchesStripeCheckoutPayment, type StripeCheckoutPayment } from "@/lib/konfigurator/quote-payment"
-import { getOfferDraftPaymentError } from "@/lib/konfigurator/stripe-offer-fee"
+import { getQuotePaymentAmountCents, isSevdeskInvoiceCheckout, matchesStripeCheckoutPayment, QUOTE_PAYMENT_CURRENCY, type StripeCheckoutPayment } from "@/lib/konfigurator/quote-payment"
+import { getOfferDraftPaymentError, readLateStripeLink } from "@/lib/konfigurator/stripe-offer-fee"
 import {
   canPayOnline,
   computeOfferExpiry,
@@ -70,6 +70,7 @@ import type {
 } from "@/lib/konfigurator/types"
 import {
   getProbedruckLabel,
+  getDeliveryCountryShipping,
   normalizeProbedruckOption,
   usesArmbandLager,
 } from "@/lib/konfigurator/product-info"
@@ -78,13 +79,15 @@ import { resolveKanalanzahlForConfig } from "@/lib/konfigurator/resolve-kanalanz
 import { normalizeGruppenGroessen } from "@/lib/konfigurator/gruppen-config"
 import { formatKontaktAdresse } from "@/lib/konfigurator/kontakt-adresse"
 import { getRejectionMessage, type RejectionReasonId } from "@/lib/konfigurator/rejection-reasons"
-import { priceSnapshotSchema, quoteConfigSchema, formatZodError } from "@/lib/api-schemas"
+import { priceSnapshotSchema, publicQuoteConfigSchema, formatZodError } from "@/lib/api-schemas"
 import { getQuoteOfferPdfForEmail } from "@/lib/actions/quote-offer-pdf-internal"
 import { toSafeErrorMessage } from "@/lib/safe-error"
 import { asIsoString } from "@/lib/utils/date"
 import { EMAIL_OFFER_INBOX, isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
 import { markSevdeskOfferAsEmailed } from "@/lib/konfigurator/sevdesk-offer"
 import { getOrderInvoiceReview } from "@/lib/konfigurator/order-invoice"
+import { grossCents } from "@/lib/konfigurator/invoice-review"
+import type { StaffOfferAcceptance } from "@/lib/konfigurator/offer-acceptance-price"
 import type { OrderEmailMessage } from "@/lib/konfigurator/order-email"
 export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
   const {
@@ -115,6 +118,7 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
     created_at: asIsoString(row.created_at) ?? (safeRow.created_at as string),
     updated_at: asIsoString(row.updated_at),
     packing_docs_printed_at: asIsoString(row.packing_docs_printed_at),
+    print_required_at: asIsoString(row.print_required_at),
     archived_at: asIsoString(row.archived_at),
     druckkosten_netto: row.druckkosten_netto != null ? Number(row.druckkosten_netto) : null,
     fulfillment_status: (row.fulfillment_status as QuoteRequest["fulfillment_status"]) ?? null,
@@ -144,6 +148,8 @@ export function mapQuoteRow(row: Record<string, unknown>): QuoteRequest {
 }
 
 function configSummary(config: QuoteConfig): string {
+  const lieferpaket = normalizeLieferpaket(config)
+  const deliveryCountry = getDeliveryCountryShipping(config.land, lieferpaket)
   const lines: string[] = []
   if (config.kontaktName) lines.push(`Ansprechpartner: ${config.kontaktName}`)
   if (config.kontaktFirma) lines.push(`Firma: ${config.kontaktFirma}`)
@@ -168,14 +174,11 @@ function configSummary(config: QuoteConfig): string {
   if (usesArmbandLager(config.produkt) && config.kanalanzahl) {
     lines.push(`Kanalanzahl: ${config.kanalanzahl} CH`)
   }
-  if (config.druckTextilband) {
-    lines.push("Textilband-Bedruckung: ja")
-  }
   if (config.modus === "miete" && config.von) {
     lines.push(`Zeitraum: ${config.von} – ${config.bis || config.von}`)
   }
   lines.push(
-    `Druck: ${
+    `${config.produkt === "textilband" ? "LED-Element-Druck" : "Druck"}: ${
       config.druck
         ? config.druckArt === "vollflaechig"
           ? "vollflächig"
@@ -184,9 +187,10 @@ function configSummary(config: QuoteConfig): string {
     }`,
     config.logoId ? `Logo: ${config.logoId}` : "",
     `Probedruck: ${getProbedruckLabel(normalizeProbedruckOption(config)) ?? "nein"}`,
-    `Lieferpaket: ${getLieferpaketLabel(normalizeLieferpaket(config))}`,
+    config.produkt === "textilband" ? `Textilband-Druck: ${config.druckTextilband ? "ja" : "nein"}` : "",
+    `Lieferpaket: ${getLieferpaketLabel(lieferpaket)}`,
     `Flex-Rückgabe: ${config.flexRueckgabe || config.flex ? "ja" : "nein"}`,
-    `Lieferland: Deutschland`,
+    `Lieferland: ${deliveryCountry?.label ?? config.land}`,
     `Gruppen: ${config.gruppen ?? 0}`,
     (config.gruppen ?? 0) > 0
       ? `Gruppengrößen: ${normalizeGruppenGroessen(config).map((n, i) => `G${i + 1}: ${n}`).join(", ")}`
@@ -209,7 +213,7 @@ function configSummary(config: QuoteConfig): string {
     lines.push("Vorprogrammiert zusenden: ja (bis 8 Szenen inkl. Steuerpult)")
   }
   if (config.repeaterBasisstation) {
-    lines.push("Repeater-Basisstation: gewünscht (Info, 0 €, keine Lagerbuchung)")
+    lines.push("Repeater-Basisstation: Zweites Gerät erforderlich (0 €)")
   }
   return lines.join("\n")
 }
@@ -367,7 +371,7 @@ export type ExternalQuoteInput = {
 export async function createExternalQuoteRequest(
   input: ExternalQuoteInput,
 ): Promise<{ success: boolean; error?: string; quoteId?: number }> {
-  const configResult = quoteConfigSchema.safeParse(input.config)
+  const configResult = publicQuoteConfigSchema.safeParse(input.config)
   if (!configResult.success) {
     return { success: false, error: `Ungültige Konfiguration: ${formatZodError(configResult.error)}` }
   }
@@ -384,7 +388,8 @@ export async function createExternalQuoteRequest(
 
   const supplied = priceSnapshotSchema.safeParse(input.price_snapshot ?? {})
   if (!supplied.success) return { success: false, error: `Ungültiger price_snapshot: ${formatZodError(supplied.error)}` }
-  const price = { ...computed, ...supplied.data, gueltig: true as const }
+  const { stripe_link: _untrustedStripeLink, ...suppliedPrice } = supplied.data
+  const price = { ...computed, ...suppliedPrice, gueltig: true as const }
   if (![price.gesamt_netto, price.gesamt_brutto].every((amount) => Number.isFinite(amount) && amount >= 0)) {
     return { success: false, error: "Netto- und Bruttosumme müssen gültig sein." }
   }
@@ -403,25 +408,40 @@ export async function createExternalQuoteRequest(
   })
 }
 
-export async function getQuoteByIdInternal(id: number, lockQuery?: TxQuery): Promise<QuoteRequest | null> {
-  const query = lockQuery ?? getDb().query
-  const rows = await query(`
-    SELECT qr.id, qr.lead_id, qr.public_token, qr.config_json, qr.price_snapshot_json,
+const QUOTE_PROJECTION = `qr.id, qr.lead_id, qr.public_token, qr.config_json, qr.price_snapshot_json,
       qr.status, qr.source, qr.booking_id, qr.stripe_checkout_session_id, qr.stripe_payment_link_url,
       qr.stripe_event_id, qr.rejection_reason, qr.external_ref, qr.notes, qr.submitted_at, qr.approved_at,
       qr.offer_payment_mode, qr.accepted_at, qr.accepted_ip, qr.paid_at, qr.expires_at, qr.cancelled_at,
-      qr.payment_received_at, qr.payment_booking_error, qr.stripe_uses_sevdesk_invoice,
+      qr.payment_received_at,
       qr.reservation_expires_at, qr.payment_follow_up_at,
       qr.fulfillment_status, qr.tracking_number, qr.versand_dienstleister, qr.payment_method, qr.payment_note,
       qr.return_booking_id, qr.offer_pdf_filename, qr.sevdesk_order_id, qr.sevdesk_order_number,
       qr.manual_submission_id, qr.offer_email_sent_at, qr.sevdesk_sent_at, qr.offer_draft_rejected_at, qr.offer_pdf_changed_at,
       qr.packing_docs_printed_at, qr.archived_at, qr.druckkosten_netto, qr.created_at, qr.updated_at,
-      l.email AS lead_email
+      l.email AS lead_email`
+
+export async function getQuoteByIdInternal(id: number, lockQuery?: TxQuery): Promise<QuoteRequest | null> {
+  const query = lockQuery ?? getDb().query
+  const rows = await query(`
+    SELECT ${QUOTE_PROJECTION}, qr.payment_booking_error, qr.stripe_uses_sevdesk_invoice, operations.print_required_at
     FROM quote_requests qr
     JOIN leads l ON l.id = qr.lead_id
+    LEFT JOIN quote_order_operations operations ON operations.quote_id = qr.id
     WHERE qr.id = $1
     ${lockQuery ? "FOR UPDATE OF qr" : ""}
   `, [id])
+  return rows.length ? mapQuoteRow(rows[0]) : null
+}
+
+export async function getQuoteByTokenInternal(token: string): Promise<QuoteRequest | null> {
+  const rows = await getDb().query(`
+    SELECT ${QUOTE_PROJECTION}, operations.print_required_at
+    FROM quote_requests qr
+    JOIN leads l ON l.id = qr.lead_id
+    LEFT JOIN quote_order_operations operations ON operations.quote_id = qr.id
+    WHERE qr.public_token = $1
+    LIMIT 1
+  `, [token])
   return rows.length ? mapQuoteRow(rows[0]) : null
 }
 
@@ -433,16 +453,8 @@ export async function updateQuoteByPublicToken(input: {
   availabilityLabel?: string | null
 }): Promise<{ success: boolean; error?: string; quoteId?: number }> {
   try {
-    const sql = getDb()
-    const rows = await sql`
-      SELECT qr.*, l.email AS lead_email
-      FROM quote_requests qr
-      JOIN leads l ON l.id = qr.lead_id
-      WHERE qr.public_token = ${input.publicToken}
-      LIMIT 1
-    `
-    if (!rows.length) return { success: false, error: "Anfrage nicht gefunden" }
-    const quote = mapQuoteRow(rows[0])
+    const quote = await getQuoteByTokenInternal(input.publicToken)
+    if (!quote) return { success: false, error: "Anfrage nicht gefunden" }
 
     if (!canCustomerEditQuote(quote)) {
       return { success: false, error: "Änderung in diesem Status nicht möglich" }
@@ -461,6 +473,11 @@ export async function updateQuoteByPublicToken(input: {
           (input.expectedUpdatedAt !== undefined && current.updated_at !== input.expectedUpdatedAt) ||
           current.stripe_checkout_session_id !== quote.stripe_checkout_session_id ||
           JSON.stringify(current.config_json) !== JSON.stringify(previous)) return null
+
+      if (current.booking_id) {
+        const [booking] = await query("SELECT status FROM bookings WHERE id = $1 FOR UPDATE", [current.booking_id])
+        if (booking?.status === "BESTAETIGT") return null
+      }
 
       if (current.stripe_checkout_session_id && !(await closeStripeCheckoutSession(current.stripe_checkout_session_id))) {
         return null
@@ -781,7 +798,7 @@ function scheduleOfferAcceptedNotifications(params: {
 
 class OfferAcceptanceConflict extends Error {}
 
-async function acceptOffer(quoteId: number, decision: { ip: string | null; acceptedGrossCents?: number }) {
+async function acceptOffer(quoteId: number, decision: { ip: string | null; staff?: StaffOfferAcceptance }) {
   try {
     return await withInteractiveTransaction(async (query) => {
       const [identifier] = await query("SELECT email_dispatch_key, external_ref FROM quote_requests WHERE id = $1", [quoteId])
@@ -795,11 +812,23 @@ async function acceptOffer(quoteId: number, decision: { ip: string | null; accep
       const [dispatch] = await query("SELECT email_dispatch_key, external_ref, offer_email_sent_at FROM quote_requests WHERE id = $1", [quoteId])
       if (dispatch.email_dispatch_key !== dispatchKey || dispatch.external_ref !== reference ||
           (dispatchKey && !dispatch.offer_email_sent_at)) return null
-      const eligible = decision.acceptedGrossCents === undefined
-        ? isOfferAwaitingAcceptance(quote) : canRecordStaffOfferDecision(quote)
+      const { staff } = decision
+      const eligible = staff ? canRecordStaffOfferDecision(quote) : isOfferAwaitingAcceptance(quote)
       if (!eligible) return null
       const paymentMode = quote.offer_payment_mode
-      if (paymentMode === "stripe" && decision.acceptedGrossCents !== undefined && decision.acceptedGrossCents < 50) return null
+      if (staff) {
+        const offered = grossCents(quote.price_snapshot_json.gesamt_brutto)
+        const version = (await getNextVersionNumber(quoteId, query)) - 1
+        if (staff.offerGrossCents !== offered || staff.offerVersion !== version || staff.offerUpdatedAt !== (quote.updated_at ?? null)) {
+          throw new OfferAcceptanceConflict("Das Angebot hat sich zwischenzeitlich geändert. Bitte lade die Seite neu und prüfe die aktuelle Summe.")
+        }
+        if (staff.grossCents === offered && staff.confirmedOfferGross !== true) {
+          throw new OfferAcceptanceConflict("Bitte bestätige, dass die Angebotssumme dem Angebot entspricht.")
+        }
+        if (paymentMode === "stripe" && staff.grossCents < 50) {
+          throw new OfferAcceptanceConflict("Für Stripe beträgt der Mindestbetrag 0,50 €.")
+        }
+      }
 
       const alternatives = paired ? await query(`SELECT id, booking_id, status, accepted_at, payment_received_at, public_token
         FROM quote_requests WHERE external_ref = $1 AND email_dispatch_key = $2 AND id <> $3
@@ -827,7 +856,7 @@ async function acceptOffer(quoteId: number, decision: { ip: string | null; accep
           AND email_dispatch_key IS NOT DISTINCT FROM $5::text
           AND (email_dispatch_key IS NULL OR offer_email_sent_at IS NOT NULL)
         RETURNING accepted_at, booking_id, payment_follow_up_at, price_snapshot_json`,
-      [quoteId, decision.ip, expiresAt, decision.acceptedGrossCents ?? null, dispatchKey, paymentMode])
+      [quoteId, decision.ip, expiresAt, staff?.grossCents ?? null, dispatchKey, paymentMode])
       if (!current) throw new OfferAcceptanceConflict("Das Angebot hat sich zwischenzeitlich geändert.")
 
       for (const alternative of activeAlternatives) {
@@ -859,13 +888,9 @@ function refreshAcceptedOffer(quote: Pick<QuoteRequest, "id" | "public_token">, 
   for (const id of alternativeIds) revalidatePath(`/warenverwaltung/auftraege/${id}`)
 }
 
-export async function recordStaffOfferAcceptance(quoteId: number, acceptedGrossCents: number) {
+export async function recordStaffOfferAcceptance(quoteId: number, staff: StaffOfferAcceptance) {
   try {
-    const current = await getQuoteByIdInternal(quoteId)
-    if (current?.offer_payment_mode === "stripe" && acceptedGrossCents < 50) {
-      return { success: false, error: "Für Stripe beträgt der Mindestbetrag 0,50 €." }
-    }
-    const result = await acceptOffer(quoteId, { ip: null, acceptedGrossCents })
+    const result = await acceptOffer(quoteId, { ip: null, staff })
     if (!result || "error" in result) return { success: false, error: result?.error ?? "Das Angebot ist nicht mehr zur Annahme offen." }
     refreshAcceptedOffer(result.quote, result.alternativeIds)
     return { success: true }
@@ -879,16 +904,8 @@ export async function acceptQuoteByPublicToken(input: {
   ip: string | null
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const sql = getDb()
-    const rows = await sql`
-      SELECT qr.*, l.email AS lead_email
-      FROM quote_requests qr
-      JOIN leads l ON l.id = qr.lead_id
-      WHERE qr.public_token = ${input.publicToken}
-      LIMIT 1
-    `
-    if (!rows.length) return { success: false, error: "Angebot nicht gefunden" }
-    const quote = mapQuoteRow(rows[0])
+    const quote = await getQuoteByTokenInternal(input.publicToken)
+    if (!quote) return { success: false, error: "Angebot nicht gefunden" }
 
     if (isOfferExpired(quote)) {
       return { success: false, error: "Dieses Angebot ist leider abgelaufen." }
@@ -924,7 +941,8 @@ export async function getCheckoutUrlForQuote(
         return { error: "Diese Zahlung wird bereits verarbeitet." }
       }
       if (session.status === "open") {
-        if (session.url && !isOfferExpired(quote) && isSevdeskInvoiceCheckout(session)) return { url: session.url }
+        if (session.url && !isOfferExpired(quote) && isSevdeskInvoiceCheckout(session) &&
+            session.amount_total === getQuotePaymentAmountCents(quote) && session.currency === QUOTE_PAYMENT_CURRENCY) return { url: session.url }
         if (!(await closeStripeCheckoutSession(session.id))) {
           return { error: "Diese Zahlung wird bereits verarbeitet." }
         }
@@ -947,6 +965,8 @@ export async function getCheckoutUrlForQuote(
       WHERE id = ${quote.id} AND status = 'payment_pending'
         AND payment_received_at IS NULL AND archived_at IS NULL
         AND (expires_at IS NULL OR expires_at > NOW())
+        AND offer_payment_mode IS NOT DISTINCT FROM ${quote.offer_payment_mode}
+        AND price_snapshot_json->'stripe_link' IS NOT DISTINCT FROM ${JSON.stringify(quote.price_snapshot_json.stripe_link) ?? null}::jsonb
         AND stripe_checkout_session_id IS NOT DISTINCT FROM ${quote.stripe_checkout_session_id}
       RETURNING id
     `
@@ -1250,15 +1270,17 @@ export async function finalizeQuoteAsPaid(
       } as const
     }
 
+    const paidByTransferAfterLinkRelease = !fromStripe && Boolean(readLateStripeLink(quote.price_snapshot_json))
     await query(`
       UPDATE quote_requests SET
         status = 'paid', paid_at = COALESCE(payment_received_at, NOW()), payment_method = $2, payment_note = $3,
         payment_received_at = COALESCE(payment_received_at, NOW()),
         reservation_expires_at = NULL, payment_follow_up_at = NULL,
+        offer_payment_mode = CASE WHEN $5 THEN 'manual' ELSE offer_payment_mode END,
         payment_booking_error = NULL, fulfillment_status = $4::text, updated_at = NOW(),
         notes = CASE WHEN $4::text IS NULL THEN COALESCE(notes || E'\n', '') || 'Geldeingang bestätigt, Verkaufsbuchung offen.' ELSE notes END
       WHERE id = $1
-    `, [quoteId, options.paymentMethod, options.paymentNote?.trim() || null, stockPending ? null : "angenommen"])
+    `, [quoteId, options.paymentMethod, options.paymentNote?.trim() || null, stockPending ? null : "angenommen", paidByTransferAfterLinkRelease])
 
     if (stockPending) return { success: true, lead, fulfillmentEventId: undefined, stockPending } as const
 

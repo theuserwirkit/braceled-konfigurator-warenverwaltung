@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
+import { gruppenVerteilungGueltig, maxGruppenAnzahl } from "@/lib/konfigurator/gruppen-config"
 import { showProgrammingProblem } from "@/lib/konfigurator/show-design"
 import type {
   PreisEngineInput,
@@ -10,6 +10,8 @@ import type {
 import {
   PRODUKT_ANZEIGE,
   isProductKonfiguratorAvailable,
+  getDeliveryCountryShipping,
+  LIEFERLAND_OPTIONS,
   MAX_MENGE,
   MIN_MENGE,
   MENGE_STEP,
@@ -79,8 +81,6 @@ const DRUCK_PRO_STK: [number, number, number][] = [
 const DRUCK_SETUP = 120.0
 
 const GRUPPE = 65.0
-const VERSAND: Record<string, number> = { DE: 99.0, AT: 0, CH: 0, EU: 0 }
-const VERSAND_NACH_ABSPRACHE = new Set(["AT", "CH", "EU"])
 
 const eur = (n: number) => Math.round(n * 100) / 100
 const eventDateSchema = z.iso.date()
@@ -102,6 +102,8 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
   const druck = Boolean(input.druck)
   const druckTextilband = Boolean(input.druckTextilband)
   const gruppen = Number(input.gruppen || 0)
+  const staffFineGroups = input.staffFineGroups === true
+  const groupLimit = maxGruppenAnzahl(menge, staffFineGroups)
   const station = String(input.station || "keine").toLowerCase()
   const stationModusRaw = String(input.stationModus || input.modus || "miete").toLowerCase()
   const stationModus = station === "pro" ? "miete" : stationModusRaw
@@ -144,8 +146,12 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
   }
   if (!Number.isInteger(gruppen) || gruppen < 0 || gruppen > 20) {
     fehler.push(`Gruppen ${gruppen} außerhalb 0–20`)
-  } else if (Number.isFinite(menge) && gruppen > maxGruppenAnzahl(menge)) {
-    fehler.push(`Bei ${menge} Bändern sind höchstens ${maxGruppenAnzahl(menge)} Gruppen möglich`)
+  } else if (Number.isFinite(menge) && gruppen > groupLimit) {
+    fehler.push(`Bei ${menge} Bändern sind höchstens ${groupLimit} Gruppen möglich`)
+  }
+  if (staffFineGroups && (gruppen <= 0 || !Array.isArray(input.gruppenGroessen) ||
+    input.gruppenGroessen.length !== gruppen || !gruppenVerteilungGueltig(input.gruppenGroessen, menge, true))) {
+    fehler.push("Kleine Gruppen müssen zusammen genau der Gesamtmenge entsprechen und jeweils mindestens 3 Bänder enthalten")
   }
   if (produkt === "textilband" && gruppen > TEXTILBAND_MAX_GRUPPEN) {
     fehler.push(`Textilband: maximal ${TEXTILBAND_MAX_GRUPPEN} Gruppen (nur 40 CH)`)
@@ -186,9 +192,8 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
   if (!(lieferpaket in LIEFERPAKET_PREIS)) {
     fehler.push(`Unbekanntes Lieferpaket: "${lieferpaket}"`)
   }
-  if (!Object.prototype.hasOwnProperty.call(VERSAND, land)) {
-    fehler.push(`Versand nur nach: ${Object.keys(VERSAND).join(", ")}`)
-  }
+  const shipping = getDeliveryCountryShipping(land, lieferpaket)
+  if (!shipping) fehler.push(`Versand nur nach: ${LIEFERLAND_OPTIONS.map(({ value }) => value).join(", ")}`)
   if (techniker) {
     if (!Number.isFinite(technikerTage) || technikerTage < 1) {
       fehler.push("Techniker: mindestens 1 Einsatztag erforderlich")
@@ -347,9 +352,9 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
     summe: paketPreis,
   })
 
-  const versandPreis = VERSAND[land] ?? 0
+  const versandPreis = shipping?.preisNetto ?? 0
   positionen.push({
-    pos: VERSAND_NACH_ABSPRACHE.has(land)
+    pos: shipping?.nachAbsprache
       ? `Versand ${land} (nach Absprache)`
       : `Versand ${land}`,
     menge: 1,
@@ -369,12 +374,14 @@ export function rechnePreis(input: PreisEngineInput): PreisEngineResult {
       menge,
       variante,
       druck,
+      druckTextilband,
       probedruck,
       probedruckOption,
       flex: lieferung.flex,
       lieferpaket,
       flexRueckgabe,
       gruppen,
+      ...(staffFineGroups && input.gruppenGroessen ? { gruppenGroessen: [...input.gruppenGroessen] } : {}),
       station,
       stationModus,
       lieferzeit,

@@ -1,5 +1,5 @@
 import type { AvailabilityStressLevel } from "@/lib/konfigurator/availability-stress"
-import { getAvailabilityForGroupBatchesByDateRange } from "@/lib/actions/bookings"
+import { readBandBalances, readRentalAvailability } from "@/lib/actions/rental-stock-internal"
 import {
   isWristlinkProdukt,
   resolveGroupsForProduct,
@@ -23,34 +23,40 @@ function parseDate(value: string): Date {
   return new Date(`${value.slice(0, 10)}T00:00:00`)
 }
 
+type GroupStockSnapshot = {
+  groups: Array<Pick<InventoryGroupPool, "groupId" | "name" | "kanalanzahl">>
+  balances: Array<Pick<Awaited<ReturnType<typeof readRentalAvailability>>[number], "groupId" | "batchId" | "verfuegbar">>
+}
+
 export async function getInventoryGroupPools(
   von: string,
   bis: string,
   kanalanzahl?: number,
   produkt: WristlinkProdukt = "armband",
+  { modus, excludeBookingId, snapshot }: {
+    modus?: string; excludeBookingId?: number; snapshot?: GroupStockSnapshot
+  } = {},
 ): Promise<InventoryGroupPool[]> {
   const ch = kanalanzahl != null ? normalizeKanalanzahl(kanalanzahl) : 40
-  const groups = await resolveGroupsForProduct(produkt, ch)
-  const ausgabe = parseDate(von)
-  const rueckgabe = parseDate(bis)
-  const stats = await getAvailabilityForGroupBatchesByDateRange(
-    groups.map((group) => group.id),
-    ausgabe,
-    rueckgabe,
-  )
+  const groups = snapshot?.groups ?? (await resolveGroupsForProduct(produkt, ch))
+    .map(({ id, name, kanalanzahl }) => ({ groupId: id, name, kanalanzahl }))
+  const resource = { groupIds: groups.map((group) => group.groupId) }
+  const options = { excludeBookingId }
+  const stats = snapshot?.balances ?? (modus === "kauf"
+    ? await readBandBalances(resource.groupIds, options)
+    : await readRentalAvailability(resource, parseDate(von), parseDate(bis), options))
   const freiByGroup = new Map<number, number>()
   for (const row of stats) {
+    if (row.groupId == null || row.batchId == null) continue
     freiByGroup.set(row.groupId, (freiByGroup.get(row.groupId) || 0) + row.verfuegbar)
   }
   const pools: InventoryGroupPool[] = []
 
   for (const group of groups) {
-    const frei = freiByGroup.get(group.id) || 0
+    const frei = freiByGroup.get(group.groupId) || 0
     if (frei <= 0) continue
     pools.push({
-      groupId: group.id,
-      name: group.name,
-      kanalanzahl: group.kanalanzahl,
+      ...group,
       frei,
     })
   }
@@ -64,7 +70,8 @@ export async function checkGroupProgrammingAvailability(input: {
   gruppenGroessen: number[]
   kanalanzahl?: number
   produkt?: string
-}): Promise<GroupProgrammingAvailability> {
+  modus?: string
+}, { excludeBookingId, snapshot }: { excludeBookingId?: number; snapshot?: GroupStockSnapshot } = {}): Promise<GroupProgrammingAvailability> {
   const bis = input.bis || input.von
   const sizes = input.gruppenGroessen
   const kanalanzahl = normalizeKanalanzahl(input.kanalanzahl)
@@ -82,7 +89,7 @@ export async function checkGroupProgrammingAvailability(input: {
     }
   }
 
-  const inventory = await getInventoryGroupPools(input.von, bis, kanalanzahl, produkt)
+  const inventory = await getInventoryGroupPools(input.von, bis, kanalanzahl, produkt, { modus: input.modus, excludeBookingId, snapshot })
   return allocateGroupProgramming(sizes, inventory)
 }
 
@@ -91,6 +98,7 @@ export function computeStationStress(input: {
   frei: number | null
   bestand: number | null
   belegt: number | null
+  benoetigt?: number
 }): { stressLevel: AvailabilityStressLevel; stressScore: number; stressLabel: string } {
   if (!input.verfuegbar) {
     return { stressLevel: "red", stressScore: 82, stressLabel: "Controller nicht verfügbar" }
@@ -98,7 +106,7 @@ export function computeStationStress(input: {
   const free = input.frei ?? 1
   const stock = input.bestand ?? free
   const occupancy = stock > 0 && input.belegt != null ? input.belegt / stock : 0
-  if (free <= 1 || occupancy >= 0.75) {
+  if (free <= (input.benoetigt ?? 1) || occupancy >= 0.75) {
     return { stressLevel: "yellow", stressScore: 52, stressLabel: "Controller knapp" }
   }
   return { stressLevel: "green", stressScore: 18, stressLabel: "Controller verfügbar" }

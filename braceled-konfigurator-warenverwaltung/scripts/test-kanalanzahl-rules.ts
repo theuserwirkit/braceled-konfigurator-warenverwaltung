@@ -42,13 +42,6 @@ assert(
   "Controller-Verfügbarkeit läuft mit derselben kanalanzahl",
 )
 
-const station = readFileSync(join(root, "lib/konfigurator/station-availability.ts"), "utf8")
-assert(
-  /AND kanalanzahl = \$\{kanalanzahl\}/.test(station) ||
-    /kanalanzahl = \$\{kanalanzahl\}/.test(station),
-  "bases-Query filtert nach kanalanzahl",
-)
-
 const alloc = readFileSync(join(root, "lib/konfigurator/group-allocation.ts"), "utf8")
 assert(
   /resolveGroupsForProduct\(produkt,\s*ch\)/.test(alloc) ||

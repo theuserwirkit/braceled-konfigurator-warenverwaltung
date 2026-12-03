@@ -68,21 +68,37 @@ export async function isLogoAvailableForNewQuote(logoId: string, leadId: number)
   return rows.length === 1
 }
 
+async function findLogoForQuote(
+  logoId: string,
+  quote: Pick<QuoteRequest, "id" | "lead_id" | "config_json">,
+  includePendingUpload: boolean,
+  includeFile: boolean,
+) {
+  if (!isLogoId(logoId)) return null
+  const linkedLogo = quote.config_json.logoId === logoId
+  if (!linkedLogo && !includePendingUpload) return null
+  const rows = await getDb().query(`
+    SELECT ${includeFile ? "file_data, mime_type, filename" : "id"}
+    FROM konfigurator_logos
+    WHERE id = $1::uuid AND lead_id = $2
+      AND (quote_request_id = $3 OR ($4 AND quote_request_id IS NULL))
+  `, [logoId, quote.lead_id, quote.id, linkedLogo])
+  return rows[0] ?? null
+}
+
+export async function isLogoAvailableForQuote(
+  logoId: string,
+  quote: Pick<QuoteRequest, "id" | "lead_id" | "config_json">,
+): Promise<boolean> {
+  return Boolean(await findLogoForQuote(logoId, quote, true, false))
+}
+
 export async function getLogoForQuote(
   logoId: string,
   quote: Pick<QuoteRequest, "id" | "lead_id" | "config_json">,
   includePendingUpload = false,
 ): Promise<{ data: Buffer; mimeType: string; filename: string } | null> {
-  if (!isLogoId(logoId)) return null
-  const linkedLogo = quote.config_json.logoId === logoId
-  if (!linkedLogo && !includePendingUpload) return null
-  const rows = await getDb()`
-    SELECT file_data, mime_type, filename
-    FROM konfigurator_logos
-    WHERE id = ${logoId}::uuid AND lead_id = ${quote.lead_id}
-      AND (quote_request_id = ${quote.id} OR (${linkedLogo} AND quote_request_id IS NULL))
-  `
-  const row = rows[0]
+  const row = await findLogoForQuote(logoId, quote, includePendingUpload, true)
   return row ? {
     data: row.file_data as Buffer,
     mimeType: String(row.mime_type),

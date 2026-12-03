@@ -3,7 +3,7 @@ import { formatEur } from "@/lib/pricing/preis-engine"
 import { formatPriceSummary } from "@/lib/pricing/display"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { getLieferpaketLabel, normalizeLieferpaket } from "@/lib/konfigurator/lieferpaket"
-import { getProbedruckLabel, normalizeProbedruckOption } from "@/lib/konfigurator/product-info"
+import { getProbedruckLabel, normalizeDruckArt, normalizeProbedruckOption } from "@/lib/konfigurator/product-info"
 import { SHOW_EFFECTS, SHOW_MODES } from "@/lib/konfigurator/show-design"
 import type { QuoteConfig, QuoteRequest } from "@/lib/konfigurator/types"
 import type { QuoteVersionRow } from "@/lib/konfigurator/quote-versions"
@@ -29,6 +29,13 @@ type AuftragInfoTabProps = {
 }
 
 export function AuftragInfoTab({ quote, config, price, versions = [] }: AuftragInfoTabProps) {
+  const ledPrint = config.druck
+    ? normalizeDruckArt(config) === "vollflaechig" ? "Vollflächig" : "Logo-Druck"
+    : config.druckOptional ? "Logo-Druck optional" : null
+  const printDetails = [
+    ledPrint && (config.produkt === "textilband" ? `LED-Element: ${ledPrint}` : ledPrint),
+    config.produkt === "textilband" && config.druckTextilband && "Textilband bedruckt",
+  ].filter(Boolean).join(" · ")
   return (
     <div className="space-y-4">
       {config.showDesign && (
@@ -214,7 +221,7 @@ export function AuftragInfoTab({ quote, config, price, versions = [] }: AuftragI
             )}
             <div className="flex justify-between">
               <dt>Druck</dt>
-              <dd>{config.druckOptional ? "Logo-Druck optional" : config.druck ? "ja" : "nein"}</dd>
+              <dd>{printDetails || "nein"}</dd>
             </div>
             {config.logoId && (
               <div className="flex justify-between items-start gap-4">

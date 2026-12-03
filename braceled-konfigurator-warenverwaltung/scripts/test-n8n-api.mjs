@@ -1,6 +1,7 @@
 /**
- * Tests für Produkt-Mapping und Verfügbarkeits-API-Logik (ohne DB).
+ * Tests für Produkt-Mapping und n8n-Workflow.
  * Integrationstest optional mit WRISTLINK_API_URL + WRISTLINK_API_KEY.
+ * WRISTLINK_API_TEST_DATED_FIXTURE=1 prüft zusätzlich einen lokalen Armband-Bestand.
  *
  * Ausführen: node scripts/test-n8n-api.mjs
  */
@@ -146,23 +147,66 @@ async function integrationTest() {
   }
 
   console.log("\n=== Integration: Verfügbarkeit API ===")
-  const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/availability`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      produkt: "armband",
-      modus: "kauf",
-      menge: 500,
-      missing_fields: [],
-    }),
-  })
-  assert(res.status === 200, `availability status ${res.status}`)
-  const data = await res.json()
-  assert(data.verfuegbar === true, "kauf immer verfuegbar")
-  console.log("OK – GET/POST availability (Kauf)")
+  async function checkAvailability(method, overrides = {}) {
+    const url = new URL(`${baseUrl.replace(/\/$/, "")}/api/availability`)
+    const input = { produkt: "armband", modus: "kauf", menge: 500, missing_fields: [], ...overrides }
+    const headers = { Authorization: `Bearer ${apiKey}` }
+    const init = { method, headers }
+    if (method === "GET") {
+      for (const [field, value] of Object.entries(input)) {
+        for (const entry of Array.isArray(value) ? value : [value]) url.searchParams.append(field, entry)
+      }
+    } else {
+      headers["Content-Type"] = "application/json"
+      init.body = JSON.stringify(input)
+    }
+    const response = await fetch(url, init)
+    assert(response.status === 200, `${method} availability status ${response.status}`)
+    return response.json()
+  }
+
+  for (const method of ["GET", "POST"]) {
+    const kauf = await checkAvailability(method, { missing_fields: ["von"] })
+    assert(kauf.verfuegbar === true && kauf.fehlt === 0, `${method}: Kaufanfrage ohne Termin möglich`)
+    assert(kauf.bestand === null && kauf.belegt === null && kauf.frei === null, `${method}: Kein Bestand bestätigt`)
+    assert(kauf.stressLevel === "yellow" && kauf.hinweis.includes("ungeprüft"), `${method}: Bestand als ungeprüft gekennzeichnet`)
+    assert(kauf.missing_fields.includes("von"), `${method}: Fehlende Felder für die Automation erhalten`)
+
+    for (const [overrides, reason] of [
+      [{ modus: "miete" }, "Miete braucht einen Termin"],
+      [{ bis: "2027-01-20" }, "Enddatum ohne Beginn"],
+      [{ datum_bis: "2027-01-20" }, "Legacy-Enddatum ohne Beginn"],
+      [{ von: "ungültig" }, "Ungültiger Termin"],
+      [{ von: "2027-01-20", bis: "2027-01-19" }, "Umgekehrter Zeitraum"],
+      [{ produkt: "kein-produkt" }, "Unbekanntes Produkt"],
+    ]) {
+      const rejected = await checkAvailability(method, overrides)
+      assert(rejected.verfuegbar === false, `${method}: ${reason}`)
+    }
+  }
+  console.log("OK – GET/POST: Ungeprüfte Kaufanfrage und erforderliche Datumsangaben")
+
+  if (process.env.WRISTLINK_API_TEST_DATED_FIXTURE === "1") {
+    const dateInDays = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)
+    const menge = 1_000_000_000
+    for (const method of ["GET", "POST"]) {
+      const nearDate = dateInDays(14)
+      const near = await checkAvailability(method, { menge, von: nearDate })
+      assert(Number.isFinite(near.frei) && near.frei > 0 && near.frei < menge &&
+        near.verfuegbar === false && near.fehlt === menge - near.frei,
+        `${method}: Kurzfristiger Kauf meldet den errechneten Fehlbestand`)
+      const nearAlias = await checkAvailability(method, { menge, datum_von: nearDate })
+      assert(nearAlias.von === nearDate && nearAlias.frei === near.frei && nearAlias.verfuegbar === false,
+        `${method}: Legacy-Datumsname führt zu derselben Bestandsprüfung`)
+      const far = await checkAvailability(method, { menge, von: dateInDays(180) })
+      assert(Number.isFinite(far.frei) && far.frei < menge && far.verfuegbar === true && far.langfristig && far.hinweis.includes("Vorlauf"),
+        `${method}: Langer Vorlauf erlaubt voraussichtliche Beschaffung trotz knappen Bestands`)
+      const rental = await checkAvailability(method, { modus: "miete", menge: 1, von: nearDate, bis: dateInDays(16) })
+      assert(rental.verfuegbar === true && rental.frei >= 1 && rental.fehlt === 0,
+        `${method}: Miete mit gültigem Zeitraum wird gegen den Bestand geprüft`)
+    }
+    console.log("OK – GET/POST: Bestand bei kurzfristigem Kauf und Beschaffung bei langem Vorlauf")
+  }
 }
 
 integrationTest()

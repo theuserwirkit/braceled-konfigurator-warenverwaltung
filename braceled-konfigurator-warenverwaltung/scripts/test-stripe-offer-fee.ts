@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import { getQuotePaymentAmountCents } from "../lib/konfigurator/quote-payment"
+import { canPayOnline } from "../lib/konfigurator/angebot-annahme"
 import { syncSevdeskOfferPayment } from "../lib/konfigurator/sevdesk-offer"
 import {
-  getOfferDraftPaymentError, priceWithOfferPayment, STRIPE_OFFER_FEE_LABEL,
+  getLateStripeLinkPreview, getOfferDraftPaymentError, priceWithOfferPayment, readLateStripeLink, STRIPE_OFFER_FEE_LABEL,
+  stripeOfferFeeLabel,
 } from "../lib/konfigurator/stripe-offer-fee"
 import type { QuoteRequest } from "../lib/konfigurator/types"
 
@@ -23,6 +25,26 @@ async function main() {
   assert.ok(getOfferDraftPaymentError(offer, "manual", true))
   assert.ok(getOfferDraftPaymentError(offer, "stripe", false))
   assert.equal(getOfferDraftPaymentError(offer, "stripe", true), null)
+  const withThreePercent = priceWithOfferPayment(offer, "stripe", 300)
+  assert.equal(withThreePercent.gesamt_brutto, 122.57)
+  assert.deepEqual(withThreePercent.positionen.map(({ pos }) => pos), ["LED-Armbänder", stripeOfferFeeLabel(300)])
+  const withoutFee = priceWithOfferPayment(withThreePercent, "stripe", 0)
+  assert.equal(withoutFee.stripe_offer_fee_rate_bps, 0)
+  assert.equal(withoutFee.gesamt_brutto, 119)
+  assert.equal(getOfferDraftPaymentError(withoutFee, "stripe", true), null)
+  assert.deepEqual(priceWithOfferPayment(withoutFee, "manual"), base)
+
+  const accepted = { ...base, accepted_gross_cents: 11800 }
+  const late = getLateStripeLinkPreview(accepted, 300)
+  assert.deepEqual(late, { baseGrossCents: 11800, feeNetCents: 300, feeGrossCents: 357, grossCents: 12157 })
+  assert.equal(getLateStripeLinkPreview(accepted, 150)?.grossCents, 11979)
+  assert.equal(getLateStripeLinkPreview(accepted, 0)?.grossCents, 11800)
+  const priceWithLink = { ...accepted, stripe_link: { rateBps: 300, ...late } }
+  assert.equal(getQuotePaymentAmountCents({ price_snapshot_json: priceWithLink }), 12157)
+  assert.equal(readLateStripeLink({ stripe_link: { rateBps: 500, ...late } }), null)
+  assert.equal(canPayOnline({
+    status: "payment_pending", accepted_at: "2026-01-01", offer_payment_mode: "manual", price_snapshot_json: priceWithLink,
+  }), true)
 
   type OrderPosition = { id: string; name: string; positionNumber: number; quantity: number; price: number; taxRate: number }
   const original = { id: "p1", name: "Von Hand angepasste LED-Position", positionNumber: 0, quantity: 100, price: 1, taxRate: 19 }
@@ -50,7 +72,7 @@ async function main() {
       assert.equal(data.order.id, "42")
       assert.equal(data.order.headText, "Manuell ergänzt")
       assert.equal(data.orderPosSave.length, 1)
-      assert.equal(data.orderPosSave[0].name, STRIPE_OFFER_FEE_LABEL)
+      assert.ok([STRIPE_OFFER_FEE_LABEL, stripeOfferFeeLabel(300)].includes(data.orderPosSave[0].name))
       positions.push({ ...data.orderPosSave[0], id: "pf" })
       saves++
       return Response.json({ objects: { order: { id: "42" } } })
@@ -75,13 +97,19 @@ async function main() {
     await syncSevdeskOfferPayment({ ...quote, price_snapshot_json: stripe.price }, "stripe")
     assert.equal(saves, 1)
     assert.deepEqual(positions[0], original)
-    const manual = await syncSevdeskOfferPayment({ ...quote, price_snapshot_json: stripe.price }, "manual")
+    const higher = await syncSevdeskOfferPayment({ ...quote, price_snapshot_json: stripe.price }, "stripe", undefined, 300)
+    assert.equal(higher.price.gesamt_brutto, 122.57)
+    assert.equal(positions[1].name, stripeOfferFeeLabel(300))
+    const zero = await syncSevdeskOfferPayment({ ...quote, price_snapshot_json: higher.price }, "stripe", undefined, 0)
+    assert.equal(zero.price.gesamt_brutto, 119)
+    assert.equal(zero.price.stripe_offer_fee_rate_bps, 0)
+    const manual = await syncSevdeskOfferPayment({ ...quote, price_snapshot_json: zero.price }, "manual")
     assert.equal(manual.price.gesamt_brutto, 119)
     assert.equal(manual.price.stripe_offer_fee_net_cents, undefined)
     assert.deepEqual(positions, [original])
     status = "200"
     await assert.rejects(() => syncSevdeskOfferPayment(quote, "stripe"), /verknüpften sevdesk-Nettoentwurf/)
-    assert.equal(saves, 1)
+    assert.equal(saves, 2)
   } finally {
     globalThis.fetch = realFetch
   }

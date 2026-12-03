@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { PROBEDRUCK_OPTION_VALUES } from "./konfigurator/product-info"
 import { showDesignSchema } from "./konfigurator/show-design"
+import { MAX_BILLING_POSTAL_CODE_LENGTH, normalizeBillingCountry } from "./konfigurator/billing-country"
 
 /**
  * Locker gehaltene Validierungsschemas für externe/interne API-Grenzen.
@@ -14,7 +15,8 @@ export const quoteConfigSchema = z
     kontaktFirma: z.string().max(200).optional(),
     kontaktTelefon: z.string().max(50).optional(),
     kontaktStrasse: z.string().max(300).optional(),
-    kontaktPlz: z.string().max(10).optional(),
+    kontaktPlz: z.string().max(MAX_BILLING_POSTAL_CODE_LENGTH).optional(),
+    kontaktLand: z.string().refine((value) => Boolean(normalizeBillingCountry(value)), "Ungültiges Rechnungsland").optional(),
     kontaktOrt: z.string().max(200).optional(),
     szenario: z.string().max(200).optional(),
     variante: z.string().max(100).optional(),
@@ -51,6 +53,8 @@ export const quoteConfigSchema = z
   })
   .passthrough()
 
+export const publicQuoteConfigSchema = quoteConfigSchema.transform(({ staffFineGroups: _untrusted, ...config }) => config)
+
 export const priceSnapshotSchema = z
   .object({
     gesamt_netto: z.coerce.number().optional(),
@@ -85,7 +89,7 @@ export const bookingRequestSchema = z.object({
 
 export const externalQuoteInputSchema = z.object({
   email: z.string().email("Gültige E-Mail-Adresse erforderlich"),
-  config: quoteConfigSchema,
+  config: publicQuoteConfigSchema,
   price_snapshot: priceSnapshotSchema.optional(),
   external_ref: z.string().max(200).optional(),
   notes: z.string().max(5000).optional(),

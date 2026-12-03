@@ -83,15 +83,21 @@ export function allocateAvailableBands(rows: BandCapacity[], quantity: number) {
   return remaining === 0 ? items : null
 }
 
-async function aggregateProductAvailability(
+async function readProductAvailability(
   groupIds: number[],
   modus: string,
   ausgabedatum: Date,
   rueckgabedatum: Date,
   excludeBookingId?: number,
-): Promise<{ bestand: number; belegt: number; frei: number }> {
-  const rows = modus === "kauf" ? await readBandBalances(groupIds, { excludeBookingId }) :
-    await readRentalAvailability({ groupIds }, ausgabedatum, rueckgabedatum, { excludeBookingId })
+): Promise<BandAvailabilityRows> {
+  return modus === "kauf" ? readBandBalances(groupIds, { excludeBookingId }) :
+    readRentalAvailability({ groupIds }, ausgabedatum, rueckgabedatum, { excludeBookingId })
+}
+
+type BandAvailabilityRows = Array<Pick<Awaited<ReturnType<typeof readRentalAvailability>>[number],
+  "groupId" | "batchId" | "gesamtsumme" | "inVermietung" | "verfuegbar">>
+
+function sumBandAvailability(rows: BandAvailabilityRows) {
   const allocatable = rows.filter(({ groupId, batchId }) => groupId != null && batchId != null)
   return allocatable.reduce((pool, row) => ({
     bestand: pool.bestand + row.gesamtsumme,
@@ -100,7 +106,7 @@ async function aggregateProductAvailability(
   }), { bestand: 0, belegt: 0, frei: 0 })
 }
 
-async function countPendingInquiries(produkt: string, von?: string): Promise<number> {
+export async function countPendingInquiries(produkt: string, von?: string): Promise<number> {
   const sql = getDb()
   if (von) {
     const rows = await sql`
@@ -179,7 +185,10 @@ function finalizeAvailability(
 
 export async function checkProductAvailability(
   input: AvailabilityRequest,
-  { excludeBookingId }: { excludeBookingId?: number } = {},
+  { excludeBookingId, snapshot }: {
+    excludeBookingId?: number
+    snapshot?: { groupIds: number[]; pendingInquiries: number; balances: BandAvailabilityRows }
+  } = {},
 ): Promise<AvailabilityResponse> {
   const modus = String(input.modus || "").toLowerCase()
   const menge = Number(input.menge)
@@ -229,8 +238,8 @@ export async function checkProductAvailability(
 
   const kanalanzahl = resolveLagerKanalanzahl(produkt, input.kanalanzahl)
 
-  const groups = await resolveGroupsForProduct(produkt, kanalanzahl)
-  if (groups.length === 0) {
+  const groupIds = snapshot?.groupIds ?? (await resolveGroupsForProduct(produkt, kanalanzahl)).map(({ id }) => id)
+  if (groupIds.length === 0) {
     return {
       ...input,
       von,
@@ -254,10 +263,13 @@ export async function checkProductAvailability(
     }
   }
 
-  const pendingInquiries = await countPendingInquiries(produkt, von)
-  const ausgabe = parseDate(von)
-  const rueckgabe = parseDate(bis!)
-  const pool = await aggregateProductAvailability(groups.map(({ id }) => id), modus, ausgabe, rueckgabe, excludeBookingId)
+  const [pendingInquiries, balances] = snapshot
+    ? [snapshot.pendingInquiries, snapshot.balances]
+    : await Promise.all([
+      countPendingInquiries(produkt, von),
+      readProductAvailability(groupIds, modus, parseDate(von), parseDate(bis), excludeBookingId),
+    ])
+  const pool = sumBandAvailability(balances)
 
   const modusLabel = modus === "kauf" ? "Kauf" : "Miete"
   const poolName =

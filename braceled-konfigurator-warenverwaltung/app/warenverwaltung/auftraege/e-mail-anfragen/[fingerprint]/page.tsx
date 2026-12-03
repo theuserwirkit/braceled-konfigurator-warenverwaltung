@@ -44,7 +44,8 @@ export default async function EmailAnfragePage({ params, searchParams }: {
   const activeOffer = intake.offers.find((offer) => String(offer.id) === auftrag)
     ?? intake.offers.findLast((offer) => offer.email_sent)
     ?? intake.offers.findLast((offer) => offer.status === "submitted")
-  const pipelineSteps = getOrderPipelineSteps(activeOffer?.has_print ?? Boolean(config.druck), true)
+  const requestedPrint = Boolean(config.druck || (config.produkt === "textilband" && config.druckTextilband))
+  const pipelineSteps = getOrderPipelineSteps(activeOffer?.has_print ?? requestedPrint, true)
   const closed = Boolean(intake.review_closed_at) || intake.status === "ready"
   const archived = Boolean(intake.archived_at) || intake.offer_sent
   const subject = intake.subject || "E-Mail ohne Betreff"

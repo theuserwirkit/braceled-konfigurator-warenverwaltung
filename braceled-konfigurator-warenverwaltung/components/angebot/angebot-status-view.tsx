@@ -2,6 +2,7 @@ import type { ReactNode } from "react"
 import Link from "next/link"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
 import { getQuotePaymentAmountCents } from "@/lib/konfigurator/quote-payment"
+import { readLateStripeLink } from "@/lib/konfigurator/stripe-offer-fee"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import { formatPriceSummary } from "@/lib/pricing/display"
 import { PRICING_NOTICE_B2B } from "@/lib/konfigurator/consent"
@@ -23,7 +24,7 @@ import { CheckCircle2, Circle, Clock, CreditCard, FileText, Package, Pencil, XCi
 import { AngebotAnnehmenCard } from "@/components/angebot/angebot-annehmen-card"
 import { LegacyOfferEditButton } from "@/components/angebot/legacy-offer-edit-button"
 import { canPayOnline, isOfferAwaitingAcceptance, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
-import { orderHasReturn, reachedStatus } from "@/lib/konfigurator/order-workflow"
+import { orderHasReturn, orderNeedsProof, reachedStatus } from "@/lib/konfigurator/order-workflow"
 import { getVersandDienstleisterLabel } from "@/lib/konfigurator/versand-dienstleister"
 import { formatDate } from "@/lib/utils/date"
 
@@ -41,7 +42,7 @@ const CUSTOMER_FULFILLMENT_HINTS: Partial<Record<FulfillmentStatus, string>> = {
   angenommen: "Wir haben deine Bestellung angenommen",
   vorbereitet: "Material wird vorbereitet",
   verpackt: "Sets sind zusammengepackt",
-  bedruckt: "Dein Logo wurde auf die Bänder gedruckt",
+  bedruckt: "Der Druck für deinen Auftrag ist fertig",
   versand_beauftragt: "Versand ist beauftragt",
   versandt: "Paket ist unterwegs",
   ruecksendung_angekommen: "Rücksendung eingegangen",
@@ -98,6 +99,7 @@ export function AngebotStatusView({
   const acceptedGrossCents = getAcceptedGrossCents(quote.price_snapshot_json)
   const payableGross = acceptedGrossCents === null ? price.gesamt_brutto || 0 : acceptedGrossCents / 100
   const stripeAmountCents = getQuotePaymentAmountCents(quote)
+  const lateStripeLink = readLateStripeLink(quote.price_snapshot_json)
   const agreedPriceDiffers = Boolean(quote.accepted_at) && acceptedGrossCents !== null &&
     acceptedGrossCents !== Math.round(Number(price.gesamt_brutto) * 100)
 
@@ -109,13 +111,13 @@ export function AngebotStatusView({
     ? { label: "Zahlung eingegangen", variant: "default" as const }
     : STATUS_LABELS[displayStatus] || { label: displayStatus, variant: "outline" as const }
   const config = quote.config_json as QuoteConfig
-  const hasDruck = Boolean(config.druck)
-  const fulfillmentSteps = getActiveFulfillmentSteps(hasDruck).filter((step) =>
+  const fulfillmentSteps = getActiveFulfillmentSteps(orderNeedsProof(config, quote.print_required_at)).filter((step) =>
     orderHasReturn(quote.config_json) || (step !== "ruecksendung_angekommen" && step !== "zurueckgepackt"))
   const currentFulfillment = quote.fulfillment_status
   const showFulfillment = quote.status === "paid" && currentFulfillment
   const awaitingAcceptance = !quote.archived_at && isOfferAwaitingAcceptance(quote)
   const payOnline = stripeAvailable && stripeAmountCents > 0 && canPayOnline(quote)
+  const showLateStripePrice = payOnline && lateStripeLink !== null
   const tokenPath = `/angebot/${quote.public_token}`
   const auftragsNr = formatAuftragsNr(quote)
   const gueltigBis = quote.expires_at ? formatDate(quote.expires_at) : null
@@ -208,7 +210,9 @@ export function AngebotStatusView({
             <p className="mt-4 text-sm text-muted-foreground">
               Angenommen am {formatDate(quote.accepted_at)}.{" "}
               {payOnline
-                ? `Bitte schließe die Zahlung${gueltigBis ? ` bis zum ${gueltigBis}` : ""} ab – dann ist dein Termin fest gebucht.`
+                ? lateStripeLink
+                  ? "Du kannst die Online-Zahlung über Stripe nutzen."
+                  : `Bitte schließe die Zahlung${gueltigBis ? ` bis zum ${gueltigBis}` : ""} ab – dann ist dein Termin fest gebucht.`
                 : invoice ? "Deine Rechnung steht zum Download bereit."
                   : quote.offer_payment_mode === "stripe"
                     ? "Die Online-Zahlung ist derzeit nicht verfügbar. Bei Fragen erreichst du uns unter info@wirkung-digital.de."
@@ -236,6 +240,23 @@ export function AngebotStatusView({
                   )}
                 </div>
               </div>
+            )}
+
+            {showLateStripePrice && (
+              <dl className="space-y-2 rounded-md border p-3 text-sm">
+                <div className="flex justify-between gap-4">
+                  <dt>Vereinbarter Betrag inkl. MwSt.</dt>
+                  <dd className="shrink-0">{formatEur(lateStripeLink.baseGrossCents / 100)}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt>Stripe-Aufschlag ({new Intl.NumberFormat("de-DE", { style: "percent", maximumFractionDigits: 1 }).format(lateStripeLink.rateBps / 10_000)}) inkl. MwSt.</dt>
+                  <dd className="shrink-0">{formatEur((stripeAmountCents - lateStripeLink.baseGrossCents) / 100)}</dd>
+                </div>
+                <div className="flex justify-between gap-4 border-t pt-2 font-semibold">
+                  <dt>Online-Zahlungsbetrag inkl. MwSt.</dt>
+                  <dd className="shrink-0">{formatEur(stripeAmountCents / 100)}</dd>
+                </div>
+              </dl>
             )}
 
             {payOnline && (
@@ -440,7 +461,7 @@ export function AngebotStatusView({
                       <span>{summary.mwstLabel}</span>
                     </div>
                     <div className="flex justify-between font-bold">
-                      <span>{agreedPriceDiffers ? "Gesamtbetrag laut Angebot" : "Zahlungsbetrag"}</span>
+                      <span>{agreedPriceDiffers || showLateStripePrice ? "Gesamtbetrag laut Angebot" : "Zahlungsbetrag"}</span>
                       <span>{summary.bruttoLabel}</span>
                     </div>
                   </div>

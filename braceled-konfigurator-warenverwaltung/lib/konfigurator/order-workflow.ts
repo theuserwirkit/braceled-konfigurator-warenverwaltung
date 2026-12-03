@@ -1,4 +1,4 @@
-import { canRecordStaffOfferDecision } from "./angebot-annahme"
+import { canRecordStaffOfferDecision, isOfferExpired } from "./angebot-annahme"
 import { FULFILLMENT_STEPS } from "./fulfillment-status"
 import { warehouseStationMode } from "./warehouse-material"
 import type { FulfillmentStatus, QuoteRequest, VersandDienstleister } from "./types"
@@ -63,8 +63,14 @@ export function orderHasReturn(config: QuoteRequest["config_json"]) {
   return config.modus === "miete" || Boolean(station && station !== "keine" && warehouseStationMode(config) === "miete")
 }
 
-export function orderNeedsProof(config: QuoteRequest["config_json"]) {
-  return Boolean(config.druck)
+export function orderNeedsProof(config: QuoteRequest["config_json"], printRequiredAt?: string | null) {
+  return Boolean(printRequiredAt || config.druck || (config.produkt === "textilband" && config.druckTextilband))
+}
+
+export function canActivateOrderPrint(quote: Pick<QuoteRequest, "config_json" | "status" | "archived_at" | "expires_at" | "fulfillment_status" | "print_required_at">) {
+  return !quote.archived_at && ["approved", "payment_pending", "paid"].includes(quote.status) &&
+    (quote.status !== "approved" || !isOfferExpired(quote)) &&
+    !reachedStatus(quote.fulfillment_status, "bedruckt") && !orderNeedsProof(quote.config_json, quote.print_required_at)
 }
 
 export function canPrepareOrderShipping(quote: Pick<QuoteRequest, "status" | "archived_at" | "fulfillment_status">) {
@@ -103,7 +109,7 @@ export function getOrderWorkflow(
   const paymentReceived = Boolean(quote.payment_received_at)
   const needsInvoice = quote.offer_payment_mode === "manual"
   const needsStripeInvoice = quote.stripe_uses_sevdesk_invoice === true
-  const needsProof = orderNeedsProof(quote.config_json)
+  const needsProof = orderNeedsProof(quote.config_json, quote.print_required_at)
   const reached = (status: FulfillmentStatus) => reachedStatus(quote.fulfillment_status, status)
   const prepared = reached("vorbereitet") && allocationComplete
   const packed = reached("verpackt")

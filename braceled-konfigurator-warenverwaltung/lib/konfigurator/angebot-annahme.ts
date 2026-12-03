@@ -1,4 +1,5 @@
 import type { QuoteRequest } from "@/lib/konfigurator/types"
+import { readLateStripeLink } from "./stripe-offer-fee"
 
 /** Wie lange ein versendetes Angebot bzw. ein angenommenes Stripe-Angebot reserviert bleibt. */
 export const OFFER_VALIDITY_DAYS = 7
@@ -29,14 +30,15 @@ export function canRecordStaffOfferDecision(
 }
 
 export function canPayOnline(
-  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> & Partial<Pick<QuoteRequest, "expires_at" | "payment_received_at" | "archived_at">>,
+  quote: Pick<QuoteRequest, "status" | "offer_payment_mode" | "accepted_at"> &
+    Partial<Pick<QuoteRequest, "expires_at" | "payment_received_at" | "archived_at" | "price_snapshot_json">>,
 ): boolean {
   return (
     quote.status === "payment_pending" &&
-    quote.offer_payment_mode === "stripe" &&
+    (quote.offer_payment_mode === "stripe" || Boolean(quote.price_snapshot_json && readLateStripeLink(quote.price_snapshot_json))) &&
     quote.accepted_at != null &&
     !quote.payment_received_at && !quote.archived_at &&
-    !isOfferExpired({ expires_at: quote.expires_at ?? null })
+    !isOfferExpired({ ...quote, expires_at: quote.expires_at ?? null })
   )
 }
 

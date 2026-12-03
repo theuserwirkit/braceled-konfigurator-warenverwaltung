@@ -1,40 +1,14 @@
 "use client"
 
 import { createContext, useContext, useState, type ReactNode } from "react"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { Settings, Package, Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { BookingModal } from "@/components/booking/booking-modal"
 import { exportBookingsToCSV } from "@/lib/actions/bookings"
-import type {
-  BookingWithRelations,
-  BookingType,
-  GroupRow,
-  BatchRow,
-  CustomerRow,
-  BaseRow,
-} from "@/lib/types"
+import type { BookingWithRelations, BookingType } from "@/lib/types"
 
-interface OpenRental {
-  id: number
-  [key: string]: unknown
-}
-
-interface InventoryLot {
-  id: number
-  [key: string]: unknown
-}
-
-export interface BookingModalProps {
-  groups: GroupRow[]
-  batches: BatchRow[]
-  bases: BaseRow[]
-  customers: CustomerRow[]
-  openRentals: OpenRental[]
-  inventoryLots: InventoryLot[]
-  userCanEdit: boolean
-  userCanAdmin: boolean
-}
+const BookingModal = dynamic(() => import("@/components/booking/booking-modal").then((module) => module.BookingModal))
 
 interface BookingModalContextValue {
   openReturn: (booking: BookingWithRelations) => void
@@ -51,15 +25,7 @@ export function useBookingReturnModal() {
   return ctx
 }
 
-export function BookingModalProvider({
-  children,
-  groups,
-  batches,
-  bases,
-  customers,
-  openRentals,
-  inventoryLots,
-}: Omit<BookingModalProps, "userCanEdit" | "userCanAdmin"> & { children: ReactNode }) {
+export function BookingModalProvider({ children }: { children: ReactNode }) {
   const [selectedRental, setSelectedRental] = useState<BookingWithRelations | null>(null)
   const [selectedBookingType, setSelectedBookingType] = useState<BookingType | null>(null)
 
@@ -83,12 +49,6 @@ export function BookingModalProvider({
       {children}
       {(selectedBookingType || selectedRental) && (
         <BookingModal
-          groups={groups}
-          batches={batches}
-          customers={customers}
-          bases={bases}
-          inventoryLots={inventoryLots}
-          openRentals={openRentals}
           prefilledBooking={selectedRental}
           prefilledBookingType={selectedBookingType}
           onClose={handleModalClose}
@@ -104,7 +64,7 @@ const outlineClassName =
 export function OperationsHeaderActions({
   userCanEdit,
   userCanAdmin,
-}: Pick<BookingModalProps, "userCanEdit" | "userCanAdmin">) {
+}: { userCanEdit: boolean; userCanAdmin: boolean }) {
   const [isExporting, setIsExporting] = useState(false)
   const modal = useContext(BookingModalContext)
 

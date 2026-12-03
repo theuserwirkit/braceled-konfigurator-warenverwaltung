@@ -18,20 +18,22 @@ import { OfferDecision } from "@/components/admin/offer-decision"
 import { OrderOfferSummary } from "@/components/admin/order-offer-summary"
 import { StripePaymentLink } from "@/components/admin/stripe-payment-link"
 import { QuoteOfferPaymentSettings } from "@/components/admin/quote-offer-payment-settings"
-import { readStripeOfferFeeNetCents } from "@/lib/konfigurator/stripe-offer-fee"
+import { QuoteReleaseStripeLink } from "@/components/admin/quote-release-stripe-link"
+import { getStripeOfferFeeGrossCents, readLateStripeLink, readStripeOfferFeeNetCents, readStripeOfferFeeRateBps, STRIPE_FEE_RATE_OPTIONS } from "@/lib/konfigurator/stripe-offer-fee"
 import { OrderMailForm } from "@/components/admin/order-mail-form"
 import { OrderProofStep, OrderShippingStep, OrderStepAction } from "@/components/admin/order-step-actions"
 import { advanceFulfillmentStep, reopenOrderFulfillmentStep } from "@/lib/actions/fulfillment"
 import { updateOrderOperations } from "@/lib/actions/order-operations"
 import { confirmPackingDocsPrinted } from "@/lib/actions/quote-warehouse"
-import { canPrepareOrderShipping, getOrderNextStep, getOrderReturnOpenQuantity, getOrderWorkflow, getOrderReopenTarget, ORDER_STEPS, PACKING_PRINT_SKIPPED_NOTE, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
-import { canRecordStaffOfferDecision } from "@/lib/konfigurator/angebot-annahme"
+import { canActivateOrderPrint, canPrepareOrderShipping, getOrderNextStep, getOrderReturnOpenQuantity, getOrderWorkflow, getOrderReopenTarget, ORDER_STEPS, orderNeedsProof, PACKING_PRINT_SKIPPED_NOTE, reachedStatus, type OrderOperations, type OrderStep, type OrderStepStatus, type PrintProof } from "@/lib/konfigurator/order-workflow"
+import { canRecordStaffOfferDecision, isOfferExpired } from "@/lib/konfigurator/angebot-annahme"
 import { buildOrderContext } from "@/lib/konfigurator/order-context"
 import { formatAuftragsNr } from "@/lib/konfigurator/quote-reference"
 import { buildOrderPaymentMailDraft, buildOrderPrintMailDraft } from "@/lib/konfigurator/order-email"
 import { isForwardedEmailReference } from "@/lib/konfigurator/email-offer-reference"
-import { type InvoiceReview } from "@/lib/konfigurator/invoice-review"
+import { grossCents, type InvoiceReview } from "@/lib/konfigurator/invoice-review"
 import { getAcceptedGrossCents } from "@/lib/konfigurator/offer-acceptance-price"
+import { getQuotePaymentAmountCents } from "@/lib/konfigurator/quote-payment"
 import { PACKING_DOCUMENTS, type PackingDocument } from "@/lib/konfigurator/packing-sheet"
 import { formatEur } from "@/lib/pricing/preis-engine"
 import type { FulfillmentStatus, QuoteFulfillmentEvent, QuoteRequest } from "@/lib/konfigurator/types"
@@ -79,6 +81,7 @@ export type QuoteOrderWorkflowProps = {
   approvalHistory?: ReactNode
   invoiceReview: InvoiceReview | null
   offerSent: boolean
+  offerVersion: number
   stripePaymentUrl?: string
   operations: OrderOperations | null
   proof: PrintProof | null
@@ -87,7 +90,7 @@ export type QuoteOrderWorkflowProps = {
 
 export function QuoteOrderWorkflow({
   quote, userCanAdmin, leadEmail, events, stripeConfigured, sevdeskConfigured, allocationComplete,
-  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, stripePaymentUrl, operations, proof, initialStep,
+  warehousePanelProps, inquiry, offerReview, approvalHistory, invoiceReview, offerSent, offerVersion, stripePaymentUrl, operations, proof, initialStep,
 }: QuoteOrderWorkflowProps) {
   const legacyPaymentMail = events.some((event) => event.to_status === "angenommen" && event.mail_sent)
   const legacyPrintMail = events.some((event) => event.to_status === "bedruckt" && event.mail_sent)
@@ -97,6 +100,7 @@ export function QuoteOrderWorkflow({
     allocationComplete, invoiceSent: Boolean(invoiceReview?.sentAt), proof, operations, offerSent, legacyPaymentMail, legacyPrintMail, legacyShippingMail, returnOpenQuantity,
   })
   const paymentBlocked = quote.status !== "paid" && Boolean(quote.payment_received_at)
+  const needsPrintProof = orderNeedsProof(quote.config_json, quote.print_required_at)
   const next = getOrderNextStep(state, paymentBlocked)
   const defaultStep = state.annahme === "declined" ? "annahme" : next?.step ?? "anfrage"
   const [selected, setSelected] = useState<OrderStep | undefined>(initialStep)
@@ -130,7 +134,10 @@ export function QuoteOrderWorkflow({
   const carrier = operations?.shippingCarrier ?? quote.versand_dienstleister
   const acceptedGross = getAcceptedGrossCents(quote.price_snapshot_json)
   const orderNumber = formatAuftragsNr(quote)
-  const paidGross = acceptedGross ?? Number(quote.price_snapshot_json.gesamt_brutto) * 100
+  const lateLink = readLateStripeLink(quote.price_snapshot_json)
+  const paidGross = quote.payment_method === "stripe" && lateLink
+    ? getQuotePaymentAmountCents(quote)
+    : acceptedGross ?? Number(quote.price_snapshot_json.gesamt_brutto) * 100
   const nextBlocker = paymentBlocked ? "Bestandsbuchung offen." : next?.status === "waiting" ? "Wartet auf Kunden" :
     next?.step === "vorbereitung" && !primaryBooking ? "Bestandsbuchung fehlt." :
     next?.step === "vorbereitung" && !allocationComplete ? "Materialzuordnung offen." :
@@ -179,15 +186,32 @@ export function QuoteOrderWorkflow({
   }
 
   const offerSummary = <OrderOfferSummary quote={quote} canOpenPdf={userCanAdmin} />
+  const activatePrint = editable && canActivateOrderPrint(quote) && <OrderStepAction variant="outline"
+    action={() => updateOrderOperations(quote.id, { kind: "activate_print" })}>Druck trotzdem aktivieren</OrderStepAction>
+  const offerGrossCents = grossCents(quote.price_snapshot_json.gesamt_brutto)
   const decisionForm = editable && canRecordStaffOfferDecision(quote) &&
-    <OfferDecision quoteId={quote.id} stripe={quote.offer_payment_mode === "stripe"} />
+    <OfferDecision key={`${quote.id}:${offerVersion}:${quote.updated_at}:${offerGrossCents}`} quoteId={quote.id}
+      stripe={quote.offer_payment_mode === "stripe"} offerGrossCents={offerGrossCents}
+      offerVersion={offerVersion} offerUpdatedAt={quote.updated_at ?? null} />
   const paymentLink = stripePaymentUrl && <StripePaymentLink url={stripePaymentUrl} />
+  const stripeRelease = editable && stripeConfigured && !stripePaymentUrl && !lateLink &&
+    quote.status === "payment_pending" && quote.accepted_at && quote.offer_payment_mode !== "stripe" &&
+    !quote.payment_received_at && !quote.stripe_checkout_session_id && !isOfferExpired(quote) && (
+      <QuoteReleaseStripeLink key={`${quote.id}:${quote.updated_at}`} quoteId={quote.id}
+        updatedAt={quote.updated_at ?? null} price={quote.price_snapshot_json} invoice={invoiceReview} />
+    )
+  const lateLinkTotal = paymentLink && lateLink && <p className="text-sm">
+    {STRIPE_FEE_RATE_OPTIONS.find(({ value }) => value === lateLink.rateBps)?.label}
+    {` · ${formatEur(lateLink.feeNetCents / 100)} netto · Gesamtbetrag brutto `}
+    <strong>{formatEur((lateLink.baseGrossCents + getStripeOfferFeeGrossCents(lateLink.feeNetCents)) / 100)}</strong>
+  </p>
   const feeNetCents = readStripeOfferFeeNetCents(quote.price_snapshot_json)
+  const feeRateBps = readStripeOfferFeeRateBps(quote.price_snapshot_json)
   const paymentMode = quote.offer_payment_mode ?? "manual"
   const paymentSettings = editable && quote.status === "submitted" &&
     (quote.source !== "n8n_email" || isForwardedEmailReference(quote.external_ref)) && (
-      <QuoteOfferPaymentSettings key={`${quote.id}:${paymentMode}:${feeNetCents}`} quoteId={quote.id}
-        payment={paymentMode} stripeConfigured={stripeConfigured} feeNetCents={feeNetCents} hasSevdesk={Boolean(quote.sevdesk_order_id)}
+      <QuoteOfferPaymentSettings key={`${quote.id}:${paymentMode}:${feeRateBps}:${feeNetCents}`} quoteId={quote.id}
+        payment={paymentMode} stripeConfigured={stripeConfigured} feeNetCents={feeNetCents} feeRateBps={feeRateBps} hasSevdesk={Boolean(quote.sevdesk_order_id)}
         pdfNeedsRefresh={quote.price_snapshot_json.stripe_offer_fee_needs_sync === true ||
           (Boolean(quote.sevdesk_order_id && !quote.offer_pdf_filename) && quote.manual_offer_delivery !== "draft_rejected")} />
     )
@@ -202,13 +226,17 @@ export function QuoteOrderWorkflow({
       {inquiry}
     </>
     if (status === "blocked" && !(step === "versand" && canPrepare)) {
-      return <p className="text-sm text-muted-foreground">{closed ? "Der Auftrag ist geschlossen." : PREREQUISITES[step]}</p>
+      return <>
+        <p className="text-sm text-muted-foreground">{closed ? "Der Auftrag ist geschlossen." : PREREQUISITES[step]}</p>
+        {step === "geldeingang" && <>{stripeRelease}{lateLinkTotal}{paymentLink}</>}
+      </>
     }
     if (status === "skipped") return <>
       <p className="text-sm text-muted-foreground">
-        {step === "probedruck" && quote.config_json.druck ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
+        {step === "probedruck" && needsPrintProof ? "Der Auftrag war bei Einführung der Probedruckfreigabe bereits bedruckt." : "Dieser Schritt entfällt bei diesem Auftrag."}
       </p>
       {step === "annahme" && <>{offerSummary}{renderReservation()}</>}
+      {(step === "probedruck" || step === "druck") && activatePrint}
     </>
 
     switch (step) {
@@ -217,11 +245,12 @@ export function QuoteOrderWorkflow({
           {offerSummary}
           {paymentSettings}
           {decisionForm}
+          {activatePrint}
           {paymentLink}
           {approvalHistory}
           {editable && (offerReview || (quote.status === "submitted" && <QuoteApprovalActions key={`${paymentMode}:${quote.price_snapshot_json.gesamt_brutto}`} quoteId={quote.id}
             status={quote.status} source={quote.source} forwardedEmail={isForwardedEmailReference(quote.external_ref)}
-            stripeConfigured={stripeConfigured} paymentMode={paymentMode} stripeOfferPrepared={Boolean(feeNetCents)}
+            stripeConfigured={stripeConfigured} paymentMode={paymentMode} stripeOfferPrepared={feeNetCents !== null}
             paymentSettingsPending={quote.price_snapshot_json.stripe_offer_fee_needs_sync === true}
             offerPdfFilename={quote.offer_pdf_filename}
             sevdeskConfigured={sevdeskConfigured} sevdeskOrderNumber={quote.sevdesk_order_number} embedded />))}
@@ -267,6 +296,8 @@ export function QuoteOrderWorkflow({
             {quote.payment_follow_up_at && <p className="text-sm text-muted-foreground">
               Wiedervorlage Zahlung am {formatDateTime(quote.payment_follow_up_at)}.
             </p>}
+            {stripeRelease}
+            {lateLinkTotal}
             {paymentLink}
             <QuotePaymentActions quoteId={quote.id} status={quote.status} stripePaymentLinkUrl={stripePaymentUrl ? undefined : quote.stripe_payment_link_url} recordOnly embedded />
           </>
@@ -334,7 +365,7 @@ export function QuoteOrderWorkflow({
         return <OrderShippingStep key={`${carrier}:${tracking}:${operations?.pickupDate}`} quoteId={quote.id} customer={leadEmail}
           operations={operations} carrier={carrier} tracking={tracking}
           ordered={Boolean(operations?.shippingOrderedAt) || reached("versand_beauftragt")}
-          handedOver={reached("versandt")} readyToHandOver={!quote.config_json.druck || reached("bedruckt")}
+          handedOver={reached("versandt")} readyToHandOver={!needsPrintProof || reached("bedruckt")}
           mailed={Boolean(operations?.shippingMailSentAt) || legacyShippingMail} editable={editable} canOrder={reached("verpackt")} />
       case "rueckgabe":
         return <>

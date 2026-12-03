@@ -13,6 +13,8 @@ export type PreisEngineInput = {
   druckTextilband?: boolean
   druckArt?: string
   gruppen?: number
+  gruppenGroessen?: number[]
+  staffFineGroups?: true
   station?: WristlinkStation | string
   stationModus?: WristlinkModus | string
   lieferpaket?: string
@@ -49,12 +51,14 @@ export type PreisEngineSuccess = {
     menge: number
     variante: string
     druck: boolean
+    druckTextilband: boolean
     probedruck: boolean
     probedruckOption: string
     flex: boolean
     lieferpaket: string
     flexRueckgabe: boolean
     gruppen: number
+    gruppenGroessen?: number[]
     station: string
     stationModus: string
     lieferzeit: string

@@ -1,5 +1,13 @@
 export const MAX_ACCEPTED_GROSS_CENTS = 99_999_999
 
+export type StaffOfferAcceptance = {
+  grossCents: number
+  offerGrossCents: number | null
+  offerVersion: number
+  offerUpdatedAt: string | null
+  confirmedOfferGross: boolean
+}
+
 export function isAcceptedGrossCents(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_ACCEPTED_GROSS_CENTS
 }

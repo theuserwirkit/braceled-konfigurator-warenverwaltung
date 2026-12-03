@@ -1,3 +1,4 @@
+import type { StripeFeeRateBps } from "./stripe-offer-fee"
 import type { OfferPaymentMode, QuoteConfig } from "./types"
 
 export const EMAIL_OFFER_MODES = ["miete", "kauf"] as const
@@ -12,6 +13,7 @@ export type EmailOfferData = {
   email: string
   notes: string
   paymentMode: OfferPaymentMode
+  stripeFeeRateBps?: StripeFeeRateBps
   config: QuoteConfig
 }
 

@@ -3,7 +3,7 @@ import "server-only"
 import { getDb } from "@/lib/db"
 import { readRentalReturnProgress } from "@/lib/actions/rental-stock-internal"
 import { mapQuoteRow } from "@/lib/quotes-internal"
-import { getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, orderHasReturn, reachedStatus } from "./order-workflow"
+import { getOrderReturnOpenQuantity, getOrderWorkflow, ORDER_STEPS, orderHasReturn, orderNeedsProof, reachedStatus } from "./order-workflow"
 import { asIsoString, formatDate } from "@/lib/utils/date"
 import { getFulfillmentDueDate, getVersandDeadlineForPacking } from "./fulfillment-timing"
 import { PRODUCT_OPTIONS, modusAnzeige } from "./product-info"
@@ -39,7 +39,7 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       proof.approved_at AS proof_approved_at, proof.customer_comment AS proof_comment,
       proof.commented_at AS proof_commented_at, customer_edit.changed_at AS customer_edit_at,
       operations.shipping_ordered_at, operations.pickup_date::text AS pickup_date, operations.shipping_tracking,
-      operations.shipping_mail_sent_at, operations.print_mail_sent_at, operations.payment_mail_sent_at,
+      operations.shipping_mail_sent_at, operations.print_mail_sent_at, operations.payment_mail_sent_at, operations.print_required_at,
       history.payment_mail, history.print_mail, history.shipping_mail,
       history.printed_at, history.handed_over_at, history.returned_at
     FROM quote_requests AS qr JOIN leads AS l ON l.id = qr.lead_id
@@ -189,7 +189,7 @@ export async function listOrderTodos(emailIntakes: Promise<OrderEmailIntake[]>, 
       if (state[step] !== "ready") continue
       if (!admin && step !== "vorbereitung") continue
       if (step === "versand" && row.shipping_ordered_at && row.shipping_mail_sent_at &&
-          quote.config_json.druck && !reachedStatus(quote.fulfillment_status, "bedruckt")) continue
+          orderNeedsProof(quote.config_json, quote.print_required_at) && !printed) continue
       const urgency = orderTodoUrgency(deadlines[step], today)
       if (step === "rueckgabe" && !arrived && urgency.priority === "scheduled") continue
       if (step === "geldeingang" && !paymentAt && quote.status !== "paid") continue

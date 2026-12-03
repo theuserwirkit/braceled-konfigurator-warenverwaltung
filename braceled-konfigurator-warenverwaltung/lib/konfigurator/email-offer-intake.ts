@@ -1,13 +1,14 @@
 import "server-only"
 
 import { z } from "zod"
+import { MAX_BILLING_POSTAL_CODE_LENGTH, normalizeBillingCountry } from "./billing-country"
 import { revalidatePath } from "next/cache"
 import { getDb, withInteractiveTransaction } from "@/lib/db"
 import { checkProductAvailability } from "@/lib/actions/n8n-api"
 import { getOrCreateVerifiedLeadForEmail } from "@/lib/actions/leads-internal"
 import { createQuoteWithHold, ensureQuoteReservation, getQuoteByIdInternal } from "@/lib/quotes-internal"
 import { rechnePreis } from "@/lib/pricing/preis-engine"
-import { PROBEDRUCK_OPTION_VALUES } from "./product-info"
+import { getDeliveryCountryShipping, PROBEDRUCK_OPTION_VALUES } from "./product-info"
 import { EMAIL_OFFER_MODE_LABELS, type AcceptedEmailOfferData } from "./email-offer-draft"
 import { EMAIL_OFFER_INBOX, emailFingerprintPattern, forwardedEmailReference } from "./email-offer-reference"
 import { applyLieferpaket, isFlexRueckgabeAllowed, isLieferpaketAllowed, workdaysUntilEvent } from "./lieferpaket"
@@ -19,6 +20,7 @@ import { ensureInitialQuoteVersion } from "./quote-versions"
 import { buildOfferHeader } from "./sevdesk-offer"
 import { prepareSevdeskDraft, SevdeskCreationPending } from "./sevdesk-draft"
 import type { QuoteConfig, QuoteRequest } from "./types"
+import { withDefaultEventEnd } from "./event-period"
 
 const optionalText = (max: number) => z.string().trim().max(max).nullish()
 
@@ -34,12 +36,14 @@ export const forwardedEmailSchema = z.object({
     menge: z.number().int().positive().nullish(),
     von: z.iso.date().nullish(),
     bis: z.iso.date().nullish(),
+    eventEndDerived: z.literal(true).optional(),
     land: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/).nullish(),
     kontaktName: optionalText(200),
     kontaktFirma: optionalText(200),
     kontaktTelefon: optionalText(50),
     kontaktStrasse: optionalText(300),
-    kontaktPlz: optionalText(10),
+    kontaktPlz: optionalText(MAX_BILLING_POSTAL_CODE_LENGTH),
+    kontaktLand: z.string().nullish().transform(normalizeBillingCountry),
     kontaktOrt: optionalText(200),
     veranstaltungsort: optionalText(500),
     szenario: optionalText(200),
@@ -54,18 +58,19 @@ export const forwardedEmailSchema = z.object({
     probedruckOption: z.enum(PROBEDRUCK_OPTION_VALUES).nullish(),
     lieferpaket: z.enum(["regulaer", "express", "eil"]).nullish(),
     flexRueckgabe: z.boolean().nullish(),
-  }),
+  }).transform(withDefaultEventEnd),
 })
 
 export type ForwardedEmail = z.infer<typeof forwardedEmailSchema>
 type IntakeStatus = "preparing" | "needs_review" | "ready" | "error"
 
-export type EmailOfferFields = ForwardedEmail["config"]
+export type EmailOfferFields = z.input<typeof forwardedEmailSchema>["config"]
 
 type EmailOfferIntake = {
   subject: string
   source_text: string | null
   accepted_data: AcceptedEmailOfferData | null
+  clarification_notes: string | null
   customer_email: string | null
   reasons: string[]
   external_ref: string
@@ -171,7 +176,8 @@ export async function getEmailOfferIntake(fingerprint: string) {
   const sql = getDb()
   const [[intake], offers] = await Promise.all([
     sql.query(`
-      SELECT (${activeImport}) AS active_job_id, subject, source_text, accepted_data, customer_email, external_ref, extracted_config, created_at,
+      SELECT (${activeImport}) AS active_job_id, subject, source_text, accepted_data, clarification_notes,
+        customer_email, external_ref, extracted_config, created_at,
         review_closed_at, archived_at, ${intakeOfferSent} AS offer_sent,
         CASE WHEN ${interruptedImport}
           THEN ARRAY['Der letzte Import wurde unterbrochen.'] ELSE reasons END AS reasons,
@@ -186,7 +192,9 @@ export async function getEmailOfferIntake(fingerprint: string) {
           AND qr.email_dispatch_key IS NULL AND (qr.offer_draft_rejected_at IS NULL OR qr.offer_pdf_changed_at IS NOT NULL
             OR (qr.offer_pdf_filename IS NOT NULL AND qr.offer_pdf_data IS NOT NULL))) AS can_manage_pdf,
         qr.status, l.email AS recipient, qr.email_dispatch_key, qr.manual_submission_id AS manual_request_id,
-        COALESCE(qr.config_json->>'druck' = 'true', false) AS has_print,
+        COALESCE(qr.config_json->>'druck' = 'true' OR (
+          qr.config_json->>'produkt' = 'textilband' AND qr.config_json->>'druckTextilband' = 'true'
+        ), false) AS has_print,
         (qr.source = 'manual' AND qr.status = 'submitted' AND qr.archived_at IS NULL
           AND qr.offer_email_sent_at IS NULL AND qr.email_dispatch_key IS NULL AND qr.manual_submission_id IS NOT NULL
           AND qr.sevdesk_order_id IS NOT NULL) AS revisable,
@@ -228,6 +236,17 @@ export async function setEmailOfferReviewClosed(fingerprint: string, closed: boo
   revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
 }
 
+export async function setEmailOfferClarificationNotes(fingerprint: string, notes: string, previous: string | null) {
+  const [updated] = await getDb().query(`
+    UPDATE email_offer_intakes SET clarification_notes = NULLIF($2, '')
+    WHERE external_ref = $1 AND clarification_notes IS NOT DISTINCT FROM $3::text
+    RETURNING clarification_notes
+  `, [forwardedEmailReference(fingerprint), notes, previous])
+  if (!updated) return { success: false, error: "Die Notiz wurde inzwischen geändert oder die Anfrage ist nicht mehr verfügbar. Sichere deinen Text und lade die Seite neu." } as const
+  revalidatePath(`${EMAIL_OFFER_INBOX}/${fingerprint}`)
+  return { success: true, notes: updated.clarification_notes as string | null } as const
+}
+
 export async function setEmailOfferArchived(fingerprint: string, archived: boolean) {
   if (!emailFingerprintPattern.test(fingerprint)) return { success: false, error: "E-Mail-Anfrage nicht gefunden." }
   const [changed] = await getDb().query(`
@@ -263,21 +282,23 @@ export async function getRetryEmailOfferInput(externalRef: string) {
   return input.success ? input.data : undefined
 }
 
-function configurationFromEmail(input: ForwardedEmail): { config: QuoteConfig } | { reasons: string[] } {
+export function configurationFromEmail(input: ForwardedEmail): { config: QuoteConfig } | { reasons: string[] } {
   const raw = input.config
   const { produkt, modus, menge, land } = raw
+  const lieferpaket = raw.lieferpaket ?? "regulaer"
   const reasons = [...input.review]
   if (!input.email) reasons.push("Die ursprüngliche Kundenadresse fehlt.")
   if (!produkt) reasons.push("Das gewünschte LED-Armband ist unklar.")
   if (!modus) reasons.push("Kauf oder Miete klären.")
   if (!menge) reasons.push("Stückzahl klären.")
-  if (land && land !== "DE") reasons.push("Lieferung außerhalb Deutschlands manuell kalkulieren.")
+  if (land && getDeliveryCountryShipping(land, lieferpaket)?.nachAbsprache !== false) {
+    reasons.push("Lieferung außerhalb Deutschlands manuell kalkulieren.")
+  }
   if ((modus === "miete" || raw.stationModus === "miete" || raw.station === "pro") && !raw.von) {
     reasons.push("Eventtermin für die Mietanfrage klären.")
   }
   if (raw.bis && (!raw.von || raw.bis < raw.von)) reasons.push("Eventzeitraum prüfen.")
 
-  const lieferpaket = raw.lieferpaket ?? "regulaer"
   const days = raw.von ? workdaysUntilEvent(raw.von) : null
   if (days !== null && !isLieferpaketAllowed(lieferpaket, days)) {
     reasons.push("Das gewünschte Lieferpaket hat zu wenig Vorlauf.")
@@ -301,12 +322,14 @@ function configurationFromEmail(input: ForwardedEmail): { config: QuoteConfig } 
       kontaktTelefon: raw.kontaktTelefon || undefined,
       kontaktStrasse: raw.kontaktStrasse || undefined,
       kontaktPlz: raw.kontaktPlz || undefined,
+      kontaktLand: raw.kontaktLand || undefined,
       kontaktOrt: raw.kontaktOrt || undefined,
       technikerAdresse: raw.veranstaltungsort || undefined,
       szenario: raw.szenario || undefined,
       variante: raw.variante ?? "standard",
       von: raw.von ?? undefined,
       bis: raw.bis ?? raw.von ?? undefined,
+      eventEndDerived: raw.eventEndDerived,
       station: raw.station ?? "keine",
       stationModus: raw.stationModus ?? (raw.station === "pro" ? "miete" : modus),
       gruppen: raw.gruppen ?? 0,
